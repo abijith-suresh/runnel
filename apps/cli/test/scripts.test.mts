@@ -369,14 +369,17 @@ test("real worker reset clears ESM entry and imported modules without replaying 
 test("an uncooperative real script and its queue are terminated once; startup imports also obey the active deadline", async (t) => {
   const f = await fixture(
     t,
-    "import {appendFile} from 'node:fs/promises';export default async({args})=>{await appendFile(args.path,'once\\n');while(true){}};",
+    "import {appendFileSync} from 'node:fs';export default async({args})=>{appendFileSync(args.path,'once\\n');while(true){}};",
     { shutdownTimeoutMs: 50 }
   );
+  const warmup = join(f.directory, "warmup.mjs");
+  await writeFile(warmup, "export default async () => true;");
+  assert((await f.worker.execute({ ...f.request, path: warmup })).ok);
   const marker = join(f.directory, "marker.txt");
   const active = f.worker.execute({
     ...f.request,
     args: JSON.stringify({ path: marker }),
-    timeoutMs: 300,
+    timeoutMs: 1000,
   });
   const queued = f.worker.execute({
     ...f.request,

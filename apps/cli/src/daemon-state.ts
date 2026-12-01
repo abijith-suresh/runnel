@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants, readFileSync } from "node:fs";
 import { chmod, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { type DaemonDescriptor, decodeDescriptor } from "./daemon-protocol.js";
 
 export const daemonStateError = () => ({
@@ -129,6 +130,24 @@ export async function readDaemonState(directory: string): Promise<DaemonDescript
     await file?.close();
   }
 }
+/** Windows readers can briefly hold handles that prevent replacing a file. */
+async function updateStateFile(update: () => Promise<void>) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await update();
+      return;
+    } catch (error) {
+      if (
+        process.platform !== "win32" ||
+        attempt >= 10 ||
+        !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")
+      )
+        throw error;
+      await delay(25 * (attempt + 1));
+    }
+  }
+}
+
 export async function writeDaemonState(
   runtime: string,
   descriptor: DaemonDescriptor
@@ -149,13 +168,14 @@ export async function writeDaemonState(
     } finally {
       await file.close();
     }
-    await rename(temporary, destination);
+    await updateStateFile(() => rename(temporary, destination));
   } finally {
     await rm(temporary, { force: true }).catch(() => undefined);
   }
 }
 export async function removeDaemonState(directory: string, instance: string): Promise<void> {
   const descriptor = await readDaemonState(directory);
-  if (descriptor?.instance === instance)
-    await rm(join(await runtimeDirectory(directory), "daemon.json"), { force: true });
+  if (descriptor?.instance !== instance) return;
+  const path = join(await runtimeDirectory(directory), "daemon.json");
+  await updateStateFile(() => rm(path, { force: true }));
 }

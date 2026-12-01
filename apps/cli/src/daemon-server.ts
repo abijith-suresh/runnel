@@ -296,6 +296,9 @@ export async function startDaemon(
     });
     if (await probeEndpoint(previous?.endpoint ?? descriptor.endpoint))
       throw new Error("A Runnel server already owns the endpoint.");
+    // Under the ownership lock, remove the retired descriptor before publishing the new one.
+    // Windows can reject renaming over an existing file during a concurrent read.
+    if (previous) await removeDaemonState(directory, previous.instance);
     const catalog = await Effect.runPromise(readCatalog(directory));
     idleTimeoutMs = catalog.settings.idleTimeoutMs;
     poolIdleTimeoutMs = catalog.settings.poolIdleTimeoutMs ?? 300000;
