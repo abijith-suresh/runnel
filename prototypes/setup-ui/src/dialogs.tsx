@@ -1,24 +1,27 @@
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import {
-  discovered,
-  NAME_RE,
-  proto,
+  applyTest,
+  type Connection,
+  fakeTest,
+  inspectConnectionString,
+  nameProblem,
   setState,
-  setTestResult,
   state,
-  TEST_STEPS,
+  type TestResult,
   toast,
+  updateConn,
 } from "./data";
 import { go, href } from "./router";
 import { Button, Dialog, Icon } from "./ui";
 
 export type DialogState =
-  | { kind: "new-env" }
   | { kind: "rename-env"; envId: string }
   | { kind: "remove-env"; envId: string }
   | { kind: "rename-conn"; envId: string; connId: string }
   | { kind: "remove-conn"; envId: string; connId: string }
   | { kind: "replace"; envId: string; connId: string };
+
+type Ids = { envId: string; connId: string };
 
 export const [dialog, setDialog] = createSignal<DialogState | null>(null);
 const close = () => setDialog(null);
@@ -28,52 +31,37 @@ const connById = (envId: string, id: string) =>
   envById(envId)?.connections.find((c) => c.id === id);
 
 export function Dialogs() {
+  const d = () => dialog();
   return (
     <Switch>
-      <Match when={dialog()?.kind === "new-env"}>
-        <NewEnv />
+      <Match when={d()?.kind === "rename-env" && (d() as { envId: string })}>
+        {(x) => <RenameEnv envId={x().envId} />}
       </Match>
-      <Match when={dialog()?.kind === "rename-env" && (dialog() as { envId: string })}>
-        {(d) => <RenameEnv envId={d().envId} />}
+      <Match when={d()?.kind === "remove-env" && (d() as { envId: string })}>
+        {(x) => <RemoveEnv envId={x().envId} />}
       </Match>
-      <Match when={dialog()?.kind === "remove-env" && (dialog() as { envId: string })}>
-        {(d) => <RemoveEnv envId={d().envId} />}
+      <Match when={d()?.kind === "rename-conn" && (d() as Ids)}>
+        {(x) => <RenameConn envId={x().envId} connId={x().connId} />}
       </Match>
-      <Match
-        when={dialog()?.kind === "rename-conn" && (dialog() as { envId: string; connId: string })}
-      >
-        {(d) => <RenameConn envId={d().envId} connId={d().connId} />}
+      <Match when={d()?.kind === "remove-conn" && (d() as Ids)}>
+        {(x) => <RemoveConn envId={x().envId} connId={x().connId} />}
       </Match>
-      <Match
-        when={dialog()?.kind === "remove-conn" && (dialog() as { envId: string; connId: string })}
-      >
-        {(d) => <RemoveConn envId={d().envId} connId={d().connId} />}
-      </Match>
-      <Match when={dialog()?.kind === "replace" && (dialog() as { envId: string; connId: string })}>
-        {(d) => <ReplaceCredential envId={d().envId} connId={d().connId} />}
+      <Match when={d()?.kind === "replace" && (d() as Ids)}>
+        {(x) => <ReplaceCredential envId={x().envId} connId={x().connId} />}
       </Match>
     </Switch>
   );
 }
 
-function nameProblem(value: string, taken: string[], current?: string) {
-  if (!value) return "Enter a name.";
-  if (!NAME_RE.test(value)) return "Use lowercase letters, digits and dashes.";
-  if (value !== current && taken.includes(value)) return `“${value}” is already used here.`;
-  return null;
-}
-
-function NameInput(props: {
+function NameField(props: {
   id: string;
-  label: string;
   value: string;
   onInput: (v: string) => void;
   problem: string | null;
-  touched: boolean;
 }) {
   return (
     <div class="field">
-      <label for={props.id}>{props.label}</label>
+      <label for={props.id}>Name</label>
       <input
         id={props.id}
         class="input mono"
@@ -83,67 +71,17 @@ function NameInput(props: {
         onInput={(e) => props.onInput(e.currentTarget.value)}
         ref={(el) => queueMicrotask(() => el.select())}
       />
-      <Show when={props.touched && props.problem}>
+      <Show when={props.problem}>
         <p class="field-error">{props.problem}</p>
       </Show>
     </div>
   );
 }
 
-function NewEnv() {
-  const [name, setName] = createSignal("");
-  const [touched, setTouched] = createSignal(false);
-  const problem = createMemo(() =>
-    nameProblem(
-      name(),
-      state.envs.map((e) => e.name)
-    )
-  );
-  const save = () => {
-    setTouched(true);
-    if (problem()) return;
-    const n = name();
-    setState((s) => {
-      s.envs.push({ id: `env-${Date.now()}`, name: n, defaultConnection: null, connections: [] });
-    });
-    close();
-    go(href.add(n));
-  };
-  return (
-    <Dialog
-      title="New environment"
-      onClose={close}
-      footer={
-        <>
-          <Button kind="ghost" onClick={close}>
-            Cancel
-          </Button>
-          <Button kind="primary" onClick={save}>
-            Create and add a connection
-          </Button>
-        </>
-      }
-    >
-      <p class="muted">
-        An environment groups connections, like <code>work</code> or <code>personal</code>. Agents
-        pass it as <code>-e</code>.
-      </p>
-      <NameInput
-        id="env-name"
-        label="Name"
-        value={name()}
-        onInput={setName}
-        problem={problem()}
-        touched={touched()}
-      />
-    </Dialog>
-  );
-}
-
 function RenameEnv(props: { envId: string }) {
   const env = () => envById(props.envId);
   const [name, setName] = createSignal(() => envById(props.envId)?.name ?? "");
-  const [touched, setTouched] = createSignal(false);
+  const [tried, setTried] = createSignal(false);
   const problem = createMemo(() =>
     nameProblem(
       name(),
@@ -152,17 +90,15 @@ function RenameEnv(props: { envId: string }) {
     )
   );
   const save = () => {
-    setTouched(true);
-    const e = env();
-    if (problem() || !e) return;
-    const old = e.name;
+    setTried(true);
+    if (problem()) return;
     const next = name();
     setState((s) => {
       const t = s.envs.find((x) => x.id === props.envId);
       if (t) t.name = next;
     });
     close();
-    toast(`Renamed ${old} to ${next}.`, { code: `-e ${next}` });
+    toast(`Renamed to ${next}`);
   };
   return (
     <Dialog
@@ -179,46 +115,35 @@ function RenameEnv(props: { envId: string }) {
         </>
       }
     >
-      <NameInput
+      <NameField
         id="env-rename"
-        label="Name"
         value={name()}
         onInput={setName}
-        problem={problem()}
-        touched={touched()}
+        problem={tried() ? problem() : null}
       />
-      <p class="note">
-        Agents that pass <code>-e {env()?.name}</code> will need the new name. The old one stops
-        working; there are no aliases.
-      </p>
     </Dialog>
   );
 }
 
-function RenameConn(props: { envId: string; connId: string }) {
+function RenameConn(props: Ids) {
   const env = () => envById(props.envId);
   const conn = () => connById(props.envId, props.connId);
   const [name, setName] = createSignal(() => connById(props.envId, props.connId)?.name ?? "");
-  const [touched, setTouched] = createSignal(false);
+  const [tried, setTried] = createSignal(false);
   const problem = createMemo(() =>
     nameProblem(name(), env()?.connections.map((c) => c.name) ?? [], conn()?.name)
   );
   const save = () => {
-    setTouched(true);
+    setTried(true);
     const e = env();
-    const c = conn();
-    if (problem() || !e || !c) return;
+    if (problem() || !e) return;
     const next = name();
-    const old = c.name;
-    setState((s) => {
-      const t = s.envs
-        .find((x) => x.id === props.envId)
-        ?.connections.find((x) => x.id === props.connId);
-      if (t) t.name = next;
+    updateConn(props.connId, (c) => {
+      c.name = next;
     });
     close();
     go(href.conn(e.name, next));
-    toast(`Renamed ${old} to ${next}.`, { code: `-c ${next}` });
+    toast(`Renamed to ${next}`);
   };
   return (
     <Dialog
@@ -235,53 +160,21 @@ function RenameConn(props: { envId: string; connId: string }) {
         </>
       }
     >
-      <NameInput
+      <NameField
         id="conn-rename"
-        label={`Name in ${env()?.name}`}
         value={name()}
         onInput={setName}
-        problem={problem()}
-        touched={touched()}
+        problem={tried() ? problem() : null}
       />
-      <p class="note">
-        The credential stays as it is. Agents that pass <code>-c {conn()?.name}</code> will need the
-        new name.
-      </p>
     </Dialog>
   );
 }
 
-function ConfirmName(props: { name: string; value: string; onInput: (v: string) => void }) {
-  return (
-    <Show when={proto.confirmStyle === "typed"}>
-      <div class="field">
-        <label for="confirm-name">
-          Type <code>{props.name}</code> to confirm
-        </label>
-        <input
-          id="confirm-name"
-          class="input mono"
-          autocomplete="off"
-          spellcheck={false}
-          value={props.value}
-          onInput={(e) => props.onInput(e.currentTarget.value)}
-        />
-      </div>
-    </Show>
-  );
-}
-
-function RemoveConn(props: { envId: string; connId: string }) {
+function RemoveConn(props: Ids) {
   const env = () => envById(props.envId);
   const conn = () => connById(props.envId, props.connId);
-  const [typed, setTyped] = createSignal("");
-  const ready = () => proto.confirmStyle === "simple" || typed() === conn()?.name;
-  const isDefault = () => env()?.defaultConnection === props.connId;
-  const others = () => env()?.connections.filter((c) => c.id !== props.connId) ?? [];
   const remove = () => {
-    const e = env();
-    const c = conn();
-    if (!ready() || !e || !c) return;
+    const name = conn()?.name;
     setState((s) => {
       const t = s.envs.find((x) => x.id === props.envId);
       if (!t) return;
@@ -290,149 +183,92 @@ function RemoveConn(props: { envId: string; connId: string }) {
     });
     close();
     go(href.overview());
-    toast(`Removed ${c.name} from ${e.name}. Its credential is gone from the keychain.`);
+    toast(`Removed ${name}`);
   };
   return (
     <Dialog
-      title={`Remove ${conn()?.name}?`}
-      tone="danger"
+      title={`Remove ${env()?.name} / ${conn()?.name}?`}
       onClose={close}
       footer={
         <>
           <Button kind="ghost" onClick={close}>
             Cancel
           </Button>
-          <Button kind="danger" disabled={!ready()} onClick={remove}>
-            Remove connection
+          <Button kind="danger" onClick={remove}>
+            Remove
           </Button>
         </>
       }
     >
-      <ul class="consequences">
-        <li>
-          Deletes the saved credential from the OS keychain. You'd need the connection string to add
-          it back.
-        </li>
-        <li>
-          Agents that use{" "}
-          <code>
-            -e {env()?.name} -c {conn()?.name}
-          </code>{" "}
-          get <code>UNKNOWN_CONNECTION</code>.
-        </li>
-        <Show when={isDefault() && others().length > 0}>
-          <li>
-            <code>{others()[0]?.name}</code> becomes the default connection for{" "}
-            <code>{env()?.name}</code>.
-          </li>
-        </Show>
-        <li>Past operations stay in the history.</li>
-      </ul>
-      <ConfirmName name={conn()?.name ?? ""} value={typed()} onInput={setTyped} />
+      <p>Its saved credential is deleted.</p>
     </Dialog>
   );
 }
 
 function RemoveEnv(props: { envId: string }) {
   const env = () => envById(props.envId);
-  const [typed, setTyped] = createSignal("");
-  const ready = () => proto.confirmStyle === "simple" || typed() === env()?.name;
-  const count = () => env()?.connections.length ?? 0;
+  const names = () => env()?.connections.map((c) => c.name) ?? [];
   const remove = () => {
-    const e = env();
-    if (!ready() || !e) return;
+    const name = env()?.name;
     setState((s) => {
       s.envs = s.envs.filter((x) => x.id !== props.envId);
     });
     close();
     go(href.overview());
-    toast(`Removed ${e.name}.`);
+    toast(`Removed ${name}`);
   };
   return (
     <Dialog
       title={`Remove ${env()?.name}?`}
-      tone="danger"
       onClose={close}
       footer={
         <>
           <Button kind="ghost" onClick={close}>
             Cancel
           </Button>
-          <Button kind="danger" disabled={!ready()} onClick={remove}>
-            {count()
-              ? `Remove environment and ${count()} connection${count() > 1 ? "s" : ""}`
-              : "Remove environment"}
+          <Button kind="danger" onClick={remove}>
+            Remove
           </Button>
         </>
       }
     >
-      <Show when={count() > 0} fallback={<p class="muted">This environment has no connections.</p>}>
-        <p>These connections and their saved credentials are removed too:</p>
-        <ul class="chips-list">
-          <For each={env()?.connections ?? []}>{(c) => <li class="mono">{c.name}</li>}</For>
-        </ul>
+      <Show when={names().length > 0}>
+        <p>
+          {names().length === 1 ? "Its connection " : "Its connections "}
+          <span class="mono">{names().join(", ")}</span>
+          {names().length === 1 ? " and its credential are" : " and their credentials are"} deleted.
+        </p>
       </Show>
-      <ul class="consequences">
-        <li>
-          Agents that pass <code>-e {env()?.name}</code> get <code>UNKNOWN_ENVIRONMENT</code>.
-        </li>
-      </ul>
-      <ConfirmName name={env()?.name ?? ""} value={typed()} onInput={setTyped} />
     </Dialog>
   );
 }
 
-function ReplaceCredential(props: { envId: string; connId: string }) {
-  const env = () => envById(props.envId);
+function ReplaceCredential(props: Ids) {
   const conn = () => connById(props.envId, props.connId);
   const [value, setValue] = createSignal("");
   const [reveal, setReveal] = createSignal(false);
-  const [testFirst, setTestFirst] = createSignal(true);
-  const [step, setStep] = createSignal(-1);
-  const [failed, setFailed] = createSignal<string | null>(null);
-  const bad = () =>
-    value().trim() && !/^mongodb(\+srv)?:\/\//.test(value().trim())
-      ? "A MongoDB string starts with mongodb:// or mongodb+srv://"
-      : null;
-
-  const commit = () => {
-    const c = conn();
-    const e = env();
-    if (!c || !e) return;
-    setState((s) => {
-      const t = s.envs
-        .find((x) => x.id === props.envId)
-        ?.connections.find((x) => x.id === props.connId);
-      if (!t) return;
-      t.credentialSavedAt = Date.now();
-      t.fake = "ok";
-      if (testFirst()) {
-        setTestResult(t, { ok: true, at: Date.now(), ms: 131, version: "MongoDB 8.0.4" });
-        if (!t.databases) t.databases = discovered(t.defaultDb);
-      }
-    });
-    setValue("");
-    close();
-    toast(`Replaced the credential for ${c.name}. The old one is deleted.`);
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal<TestResult["error"] | null>(null);
+  const bad = () => {
+    const i = inspectConnectionString(value());
+    return i && !i.ok ? i.error : null;
   };
 
+  // Test first; keep the old credential if the new one fails.
   const save = async () => {
     if (!value().trim() || bad()) return;
     setFailed(null);
-    if (!testFirst()) return commit();
-    const fail = proto.failNextTest;
-    for (let i = 0; i < TEST_STEPS.length; i++) {
-      setStep(i);
-      await new Promise((r) => setTimeout(r, fail && i === 1 ? 1200 : 220));
-      if (fail && i === 1) {
-        setFailed("No response from the host within 10 seconds.");
-        setStep(-1);
-        return;
-      }
-    }
-    setStep(TEST_STEPS.length);
-    await new Promise((r) => setTimeout(r, 350));
-    commit();
+    setBusy(true);
+    const result = await fakeTest("ok");
+    setBusy(false);
+    if (!result.ok) return setFailed(result.error ?? null);
+    updateConn(props.connId, (c: Connection) => {
+      c.fake = "ok";
+      applyTest(c, result);
+    });
+    setValue("");
+    close();
+    toast("Credential replaced");
   };
 
   return (
@@ -446,73 +282,66 @@ function ReplaceCredential(props: { envId: string; connId: string }) {
           </Button>
           <Button
             kind="primary"
-            icon="key"
-            disabled={!value().trim() || Boolean(bad()) || step() >= 0}
+            disabled={!value().trim() || Boolean(bad()) || busy()}
             onClick={save}
           >
-            {testFirst() ? "Test and replace" : "Replace"}
+            {busy() ? "Testing…" : "Replace"}
           </Button>
         </>
       }
     >
-      <p class="muted">
-        Paste the new connection string for <code>{env()?.name}</code> / <code>{conn()?.name}</code>
-        . Name, default database and history stay the same.
-      </p>
       <div class="field">
-        <label for="replace-uri">New connection string</label>
-        <div class="secret-input">
-          <input
-            id="replace-uri"
-            class="input mono"
-            type={reveal() ? "text" : "password"}
-            autocomplete="off"
-            spellcheck={false}
-            placeholder="mongodb+srv://…"
-            value={value()}
-            onInput={(e) => setValue(e.currentTarget.value)}
-          />
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label={reveal() ? "Hide" : "Show while typing"}
-            onClick={() => setReveal((r) => !r)}
-          >
-            <Icon name={reveal() ? "eyeOff" : "eye"} />
-          </button>
-        </div>
+        <label for="replace-uri">Connection string</label>
+        <SecretInput
+          id="replace-uri"
+          value={value()}
+          onInput={setValue}
+          reveal={reveal()}
+          onReveal={() => setReveal((r) => !r)}
+        />
         <Show when={bad()}>
           <p class="field-error">{bad()}</p>
         </Show>
+        <Show when={failed()}>
+          {(f) => (
+            <p class="field-error">
+              <span class="mono">{f().code}</span> {f().message}
+            </p>
+          )}
+        </Show>
       </div>
-      <label class="check">
-        <input
-          type="checkbox"
-          checked={testFirst()}
-          onChange={(e) => setTestFirst(e.currentTarget.checked)}
-        />
-        <span>Test it first, and keep the old credential if the test fails</span>
-      </label>
-      <Show when={step() >= 0}>
-        <ol class="steps steps-inline">
-          <For each={TEST_STEPS as unknown as string[]}>
-            {(s, i) => (
-              <li class={i() < step() ? "step-done" : i() === step() ? "step-run" : "step-wait"}>
-                {s}
-              </li>
-            )}
-          </For>
-        </ol>
-      </Show>
-      <Show when={failed()}>
-        <div class="callout callout-error">
-          <Icon name="alert" />
-          <div>
-            <strong>{failed()}</strong>
-            <p>Nothing changed. The old credential is still saved.</p>
-          </div>
-        </div>
-      </Show>
     </Dialog>
+  );
+}
+
+export function SecretInput(props: {
+  id: string;
+  value: string;
+  onInput: (v: string) => void;
+  reveal: boolean;
+  onReveal: () => void;
+  placeholder?: string;
+}) {
+  return (
+    <div class="secret-input">
+      <input
+        id={props.id}
+        class="input mono"
+        type={props.reveal ? "text" : "password"}
+        autocomplete="off"
+        spellcheck={false}
+        placeholder={props.placeholder ?? "mongodb+srv://…"}
+        value={props.value}
+        onInput={(e) => props.onInput(e.currentTarget.value)}
+      />
+      <button
+        type="button"
+        class="icon-btn"
+        aria-label={props.reveal ? "Hide" : "Show"}
+        onClick={() => props.onReveal()}
+      >
+        <Icon name={props.reveal ? "eyeOff" : "eye"} />
+      </button>
+    </div>
   );
 }

@@ -16,16 +16,13 @@ npm start
 `npm start` installs the dependencies, starts Vite and opens the page in your browser
 (usually http://localhost:5199).
 
-## What to click
+## Screens
 
-- **Connections**: environments with their connections, default connection and known
-  databases. Rename or remove an environment from its header.
-- **Add connection**: pick an environment, pick MongoDB, paste a string, check the name.
-  Saving opens the connection and runs a test.
-- **A connection** (for example `work / atlas-main`): test it, choose the default database,
-  replace the credential, rename or remove it. `personal / cluster0` shows a failed test.
-- **Status**: server facts, memory over 30 minutes, recent operations and settings.
-
-The dashed **Prototype** pill in the bottom-right corner switches the remove confirmation
-between two variants (one click, or type the name). It can also make the next test time
-out, or reset the fake data. The pill is not part of the design.
+- **Connections**: environments and their connections. Rename or remove an environment
+  from its header.
+- **Add connection**: pick an environment or create one inline, paste the string, name it.
+  Saving opens the connection and tests it.
+- **A connection**: test, default database, replace credential, make default, rename,
+  remove. `personal / cluster0` shows a failed test.
+- **Activity**: recent operations.
+- **Settings**: idle timeouts, history size, theme, stop the server.
