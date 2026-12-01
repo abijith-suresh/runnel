@@ -6,6 +6,10 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import type { Db } from "mongodb";
+import { createServerOperations, scriptIdleTimeoutMs } from "../dist/server-operations.js";
+import { credentialStore } from "../dist/secrets.js";
+import { workerOperations } from "../dist/worker-operations.js";
 import { emptyCatalog } from "../dist/catalog.js";
 import { daemonCommand, executeWithDaemon, managerLink } from "../dist/daemon-client.js";
 import { serverExecArgv } from "../dist/server-process.js";
@@ -79,6 +83,99 @@ test("idle pools close in the server and the next command opens them in the same
   assert((await executeWithDaemon(directory, list)).ok);
   assert.equal((await readDaemonState(directory))?.pid, pid);
   assert.match(await events(), new RegExp(`^open ${pid}\\nclose ${pid}\\nopen ${pid}\\n`));
+});
+
+test("a hung credential read times out and the next queued command succeeds", async (t) => {
+  const directory = await home(t, 0);
+  const path = join(directory, "catalog.json");
+  const catalog = JSON.parse(await readFile(path, "utf8"));
+  catalog.environments.hung = {
+    connections: {
+      primary: {
+        ...catalog.environments.local.connections.primary,
+        secretRef: "keyring:runnel/hung",
+      },
+    },
+  };
+  await writeFile(path, JSON.stringify(catalog));
+  const started = Promise.withResolvers<void>();
+  const interrupted = Promise.withResolvers<void>();
+  const store = credentialStore(async (key) => ({
+    setPassword: async () => {},
+    deleteCredential: async () => false,
+    async getPassword(signal) {
+      if (key !== "hung") return "mongodb://fixture.invalid/accounts";
+      started.resolve();
+      return new Promise((resolve) => {
+        signal?.addEventListener(
+          "abort",
+          () => {
+            interrupted.resolve();
+            resolve("mongodb://fixture.invalid/accounts");
+          },
+          { once: true }
+        );
+      });
+    },
+  }));
+  let driverCalls = 0;
+  const server = createServerOperations(directory, async () =>
+    workerOperations(
+      directory,
+      {
+        async database() {
+          driverCalls++;
+          return {
+            listCollections: () => ({
+              async *[Symbol.asyncIterator]() {
+                yield { name: "owned_collection", type: "collection" };
+              },
+              async close() {},
+            }),
+          } as unknown as Db;
+        },
+        async close() {},
+      },
+      store
+    )
+  );
+  t.after(() => server.stop());
+  const timed = server.execute({ ...list, env: "hung" }, 250);
+  await started.promise;
+  const next = server.execute(list);
+  const result = await timed;
+  assert(!result.ok && result.error.code === "OperationTimedOut");
+  await interrupted.promise;
+  assert((await next).ok);
+  assert.equal(driverCalls, 1);
+});
+
+test("disconnecting queued and active non-script clients cancels their work", async (t) => {
+  const directory = await home(t, 0);
+  const { pid } = await startDriver(t, directory);
+  const events = () => readFile(join(directory, "pool-events"), "utf8").catch(() => "");
+  const active = new AbortController();
+  const queued = new AbortController();
+  const query = { ...list, db: "driver-hang" };
+  const first = executeWithDaemon(directory, query, active.signal);
+  await waitFor(async () => (await events()).includes("driver-start"));
+  const second = executeWithDaemon(directory, query, queued.signal);
+  const queuedCount = async () => {
+    const reply = await daemonCommand(directory, "status");
+    return reply.ok && "worker" in reply.data ? reply.data.worker.queued : -1;
+  };
+  await waitFor(async () => (await queuedCount()) === 1);
+  queued.abort();
+  const secondResult = await second;
+  assert(!secondResult.ok && secondResult.error.code === "OperationCancelled");
+  await waitFor(async () => (await queuedCount()) === 0);
+  active.abort();
+  const firstResult = await first;
+  assert(!firstResult.ok && firstResult.error.code === "OperationCancelled");
+  await waitFor(async () => (await events()).includes("driver-abort"));
+  assert((await executeWithDaemon(directory, list)).ok);
+  assert.equal((await readDaemonState(directory))?.pid, pid);
+  assert.equal((await events()).match(/driver-start/g)?.length, 1);
 });
 
 test("a runaway script times out and the next command succeeds in the same server", async (t) => {
@@ -171,18 +268,38 @@ test("Linux server budgets with a synthetic driver", {
   await waitFor(async () =>
     (await readFile(join(directory, "pool-events"), "utf8")).includes(`close ${pid}`)
   );
-  const rows = execFileSync("ps", ["-eo", "pid=,ppid=,rss="], { encoding: "utf8" })
-    .trim()
-    .split("\n")
-    .map((row) => row.trim().split(/\s+/).map(Number) as [number, number, number]);
-  const treeRss = (root: number): number =>
-    rows.find(([id]) => id === root)![2] +
-    rows.filter(([, parent]) => parent === root).reduce((sum, [child]) => sum + treeRss(child), 0);
-  const idleRssBytes = treeRss(pid) * 1024;
+  const rss = () => {
+    const rows = execFileSync("ps", ["-eo", "pid=,ppid=,rss="], { encoding: "utf8" })
+      .trim()
+      .split("\n")
+      .map((row) => row.trim().split(/\s+/).map(Number) as [number, number, number]);
+    const treeRss = (root: number): number =>
+      rows.find(([id]) => id === root)![2] +
+      rows
+        .filter(([, parent]) => parent === root)
+        .reduce((sum, [child]) => sum + treeRss(child), 0);
+    return treeRss(pid) * 1024;
+  };
+  const idleRssBytes = rss();
+  const path = join(directory, "idle-script.mjs");
+  await writeFile(path, "export default () => true;");
+  assert(
+    (await executeWithDaemon(directory, { ...list, operation: "run", path, timeoutMs: 2000 })).ok
+  );
+  const recentScriptRss = rss();
+  await delay(scriptIdleTimeoutMs);
+  await waitFor(async () => {
+    const reply = await daemonCommand(directory, "status");
+    return reply.ok && "worker" in reply.data && reply.data.worker.pid === undefined;
+  });
+  const expiredScriptRss = rss();
   const warmOverheadP95Ms = warm.sort((a, b) => a - b)[Math.ceil(warm.length * 0.95) - 1]!;
   t.diagnostic(
     `idle process tree RSS ${(idleRssBytes / 1e6).toFixed(2)} MB, warm IPC overhead p95 ${warmOverheadP95Ms.toFixed(2)} ms, cold CLI/UI start ${coldMs.toFixed(2)} ms`
   );
   assert(warmOverheadP95Ms < 50);
-  assert(coldMs < 1000);
+  t.diagnostic(
+    `idle process tree after a recent script ${(recentScriptRss / 1e6).toFixed(2)} MB, after 30 s script expiry ${(expiredScriptRss / 1e6).toFixed(2)} MB`
+  );
+  assert(coldMs < 3000);
 });

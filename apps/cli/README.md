@@ -293,7 +293,8 @@ unknown outcome.
 
 Scripts have a separate process and use native MongoDB handles. After editing a
 loaded entry or its imports, run `runnel server reset` to reload them. Changed
-entries fail with `ScriptChanged` until the script process is reset or expires.
+entries fail with `ScriptChanged` until the script process is reset or expires after
+30 seconds without queued or running scripts.
 Coordinate resets with anyone using the same catalog.
 
 ## Local operation history
@@ -382,7 +383,7 @@ Solid/Vite JavaScript, CSS and fonts ship inside the CLI tarball.
 A link pairs one browser within 60 seconds. Its random code is in the URL
 fragment, which the page removes before making requests. Pairing creates a
 15-minute session held only in browser memory. Run `runnel ui` again for a fresh
-link. A new link invalidates the prior unused link. Sessions do not renew on
+link. The manager keeps up to eight unused links. Sessions do not renew on
 polling. Treat the pairing link as a temporary secret.
 
 The HTTP listener accepts only its exact `127.0.0.1:port` Host and matching Origin.

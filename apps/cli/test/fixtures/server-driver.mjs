@@ -16,9 +16,21 @@ const server = await startDaemon(home, {
       createMongoPool(() => {
         record("open");
         return {
-          db: () => ({
-            listCollections: () => ({
+          db: (name) => ({
+            listCollections: (_filter, options) => ({
               async *[Symbol.asyncIterator]() {
+                if (name === "driver-hang") {
+                  record("driver-start");
+                  const signal = options.signal;
+                  await new Promise((_resolve, reject) => {
+                    const abort = () => {
+                      record("driver-abort");
+                      reject(signal.reason);
+                    };
+                    if (signal.aborted) abort();
+                    else signal.addEventListener("abort", abort, { once: true });
+                  });
+                }
                 yield* documents();
               },
               async close() {},

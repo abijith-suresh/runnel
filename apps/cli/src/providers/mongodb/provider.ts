@@ -57,20 +57,27 @@ export function mongoFailure(error: unknown): WorkerResult {
 
 export function createMongoProvider(pool: MongoPool): Provider {
   const scripts = createScriptRunner();
-  const admin = async (target: ProviderConnection) =>
-    pool.database(target.key, await target.credential(), "admin");
-  const database = async (target: ProviderDatabase) =>
-    pool.database(target.key, await target.credential(), target.db);
+  const handle = async (target: ProviderConnection, db: string, signal?: AbortSignal) => {
+    const uri = await target.credential();
+    signal?.throwIfAborted();
+    const result = await pool.database(target.key, uri, db);
+    signal?.throwIfAborted();
+    return result;
+  };
+  const admin = (target: ProviderConnection, signal?: AbortSignal) =>
+    handle(target, "admin", signal);
+  const database = (target: ProviderDatabase, signal?: AbortSignal) =>
+    handle(target, target.db, signal);
   return {
     ...mongoRegistration,
     async test(target, signal) {
-      await (await admin(target)).command(
+      await (await admin(target, signal)).command(
         { ping: 1 },
         { timeoutMS: 10000, ...(signal ? { signal } : {}) }
       );
     },
     async listDatabases(target, signal) {
-      const result = await (await admin(target)).admin().listDatabases({
+      const result = await (await admin(target, signal)).admin().listDatabases({
         nameOnly: true,
         authorizedDatabases: true,
         ...(signal ? { signal } : {}),
@@ -79,10 +86,15 @@ export function createMongoProvider(pool: MongoPool): Provider {
       const names = result.databases.map(({ name }) => name).sort();
       return { databases: names.slice(0, nameLimit), truncated: names.length > nameLimit };
     },
-    async listCollections(target) {
-      const cursor = (await database(target)).listCollections(
+    async listCollections(target, signal) {
+      const cursor = (await database(target, signal)).listCollections(
         {},
-        { nameOnly: true, authorizedCollections: true, timeoutMS: 10000 }
+        {
+          nameOnly: true,
+          authorizedCollections: true,
+          timeoutMS: 10000,
+          ...(signal ? { signal } : {}),
+        }
       );
       try {
         const collections: Array<{ name: string; type: string }> = [];
@@ -103,13 +115,27 @@ export function createMongoProvider(pool: MongoPool): Provider {
         await cursor.close();
       }
     },
-    async describe(target, request) {
-      return executeQuery(await database(target), request, target.env, target.db, {});
+    async describe(target, request, signal) {
+      return executeQuery(
+        await database(target, signal),
+        request,
+        target.env,
+        target.db,
+        {},
+        signal
+      );
     },
-    async query(request, resolve) {
+    async query(request, resolve, signal) {
       const prepared = prepareQuery(request);
       const target = await resolve();
-      return executeQuery(await database(target), request, target.env, target.db, prepared);
+      return executeQuery(
+        await database(target, signal),
+        request,
+        target.env,
+        target.db,
+        prepared,
+        signal
+      );
     },
     async runScript(target, request, connect) {
       const args = prepareScript(request);

@@ -25,9 +25,17 @@ export interface ProviderDatabase extends ProviderConnection {
 export interface Provider extends RegistrationProvider {
   test(connection: ProviderConnection, signal?: AbortSignal): Promise<void>;
   listDatabases(connection: ProviderConnection, signal?: AbortSignal): Promise<DatabaseNames>;
-  listCollections(database: ProviderDatabase): Promise<WorkerResult>;
-  describe(database: ProviderDatabase, request: Operation<"describe">): Promise<WorkerResult>;
-  query(request: NativeQuery, database: () => Promise<ProviderDatabase>): Promise<WorkerResult>;
+  listCollections(database: ProviderDatabase, signal?: AbortSignal): Promise<WorkerResult>;
+  describe(
+    database: ProviderDatabase,
+    request: Operation<"describe">,
+    signal?: AbortSignal
+  ): Promise<WorkerResult>;
+  query(
+    request: NativeQuery,
+    database: () => Promise<ProviderDatabase>,
+    signal?: AbortSignal
+  ): Promise<WorkerResult>;
   runScript(
     database: ProviderDatabase,
     request: Operation<"run">,

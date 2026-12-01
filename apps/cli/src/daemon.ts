@@ -12,6 +12,8 @@ try {
   process.on("SIGTERM", () => void daemon.stop());
   process.on("SIGINT", () => void daemon.stop());
   await daemon.closed;
+  // A timed-out native credential call can retain a handle after application cleanup.
+  process.exit(0);
 } catch {
   process.exitCode = 1;
 }

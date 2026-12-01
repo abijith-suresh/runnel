@@ -100,7 +100,7 @@ export function workerOperations(
     if (Result.isFailure(result)) throw new QueryError(result.failure.code, result.failure.message);
     return result.success;
   };
-  const operationDatabase = () => {
+  const operationDatabase = (signal?: AbortSignal) => {
     let snapshot: Promise<Catalog> | undefined;
     // The shared promise owns the actual reference and its bounded retry, so a
     // parallel caller cannot mistake another read's failure for its own reference.
@@ -115,7 +115,10 @@ export function workerOperations(
     ): Promise<string> => {
       let reference = initialReference;
       for (let refreshes = 0; ; refreshes++) {
-        const secret = await Effect.runPromise(secrets.read(reference).pipe(Effect.result));
+        const secret = await Effect.runPromise(
+          secrets.read(reference).pipe(Effect.result),
+          signal ? { signal } : {}
+        );
         if (Result.isSuccess(secret)) return secret.success;
         if (secret.failure.code !== "SecretNotFound" || refreshes === 2)
           throw new QueryError(secret.failure.code, secret.failure.message);
@@ -143,6 +146,7 @@ export function workerOperations(
       // Every target in an operation uses the same catalog snapshot.
       snapshot ??= catalogSnapshot();
       const catalog = await snapshot;
+      signal?.throwIfAborted();
       const selected = resolveCatalogTarget(catalog, target);
       if (Result.isFailure(selected)) {
         const description = targetError(catalog, selected.failure);
@@ -181,7 +185,7 @@ export function workerOperations(
         );
       // worker.ts serializes operations. Keep mappings and credentials local to
       // one operation so a later connect cannot retire an already acquired handle.
-      const database = operationDatabase();
+      const database = operationDatabase(signal);
       let provider = mongodb;
       try {
         let request: WorkerOperation;
@@ -231,7 +235,7 @@ export function workerOperations(
               "ProviderOperationUnsupported",
               operationMessages.ProviderOperationUnsupported
             );
-          return boundedResult(await provider.query(request, () => resolution));
+          return boundedResult(await provider.query(request, () => resolution, signal));
         }
         const target = await database(request);
         provider = target.provider;
@@ -249,8 +253,8 @@ export function workerOperations(
           );
         }
         if (request.operation === "list")
-          return boundedResult(await provider.listCollections(target));
-        return boundedResult(await provider.describe(target, request));
+          return boundedResult(await provider.listCollections(target, signal));
+        return boundedResult(await provider.describe(target, request, signal));
       } catch (error) {
         const result = databaseFailure(error, provider.mapError);
         return input.operation === "run" &&

@@ -413,10 +413,59 @@ test("server stop --force terminates a hung instance and the next command recove
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.deepEqual(JSON.parse(result.stdout), { ok: true, data: { stopped: true } });
     await exited;
+    await assert.rejects(stat(`${await runtimeDirectory(directory)}.lock`), { code: "ENOENT" });
     uiOrigin(await run(directory, ["ui"]));
     assert.notEqual(status(await daemonCommand(directory, "status")).pid, child.pid);
   } finally {
     child.kill("SIGKILL");
+    await daemonCommand(directory, "stop");
+    await cleanup();
+  }
+});
+
+test("a crashed server releases its ownership lock on the next start", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  const { directory, cleanup } = await fixture();
+  try {
+    uiOrigin(await run(directory, ["ui"]));
+    const previous = await readDaemonState(directory);
+    assert(previous);
+    process.kill(previous.pid, "SIGKILL");
+    const started = performance.now();
+    uiOrigin(await run(directory, ["ui"]));
+    const elapsed = performance.now() - started;
+    assert.notEqual((await readDaemonState(directory))?.pid, previous.pid);
+    t.diagnostic(`Crash recovery ${elapsed.toFixed(2)} ms`);
+    assert(elapsed < 1000, `Crash recovery took ${elapsed.toFixed(2)} ms`);
+  } finally {
+    await daemonCommand(directory, "stop");
+    await cleanup();
+  }
+});
+
+test("two separate UI invocations each produce a usable one-time link", async () => {
+  const { directory, cleanup } = await fixture();
+  try {
+    const urls = [];
+    for (let i = 0; i < 2; i++) {
+      const result = await run(directory, ["ui"]);
+      const origin = uiOrigin(result);
+      const code = result.stdout.match(/#pair=([a-f0-9]{64})/)?.[1];
+      assert(code);
+      urls.push({ origin, code });
+    }
+    for (const { origin, code } of urls) {
+      const redeem = () =>
+        fetch(`${origin}/api/session`, {
+          method: "POST",
+          headers: { Origin: origin, "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+      assert.equal((await redeem()).status, 200);
+      assert.equal((await redeem()).status, 401);
+    }
+  } finally {
     await daemonCommand(directory, "stop");
     await cleanup();
   }
@@ -437,6 +486,9 @@ test("server launch strips NODE_OPTIONS but keeps allowlisted variables", async 
     const result = await run(directory, ["ui"], {
       NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
       NODE_NO_WARNINGS: "1",
+      NODE_EXTRA_CA_CERTS: log,
+      SSL_CERT_FILE: "synthetic-ca.pem",
+      SSL_CERT_DIR: "synthetic-cas",
       RUNNEL_DROPPED_TEST: "synthetic",
       XDG_RUNNEL_TEST: "preserved",
     });
@@ -447,7 +499,12 @@ test("server launch strips NODE_OPTIONS but keeps allowlisted variables", async 
       assert(descriptor);
       const env = (await readFile(`/proc/${descriptor.pid}/environ`, "utf8")).split("\0");
       assert(env.includes("XDG_RUNNEL_TEST=preserved"));
-      assert(!env.some((entry) => /^(NODE_|RUNNEL_DROPPED_TEST=)/.test(entry)));
+      assert(env.includes(`NODE_EXTRA_CA_CERTS=${log}`));
+      assert(env.includes("SSL_CERT_FILE=synthetic-ca.pem"));
+      assert(env.includes("SSL_CERT_DIR=synthetic-cas"));
+      assert(
+        !env.some((entry) => /^(NODE_OPTIONS=|NODE_NO_WARNINGS=|RUNNEL_DROPPED_TEST=)/.test(entry))
+      );
     }
   } finally {
     await daemonCommand(directory, "stop");

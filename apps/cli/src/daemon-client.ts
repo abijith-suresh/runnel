@@ -223,7 +223,7 @@ async function readyDaemon(
   );
   child.on("error", () => {});
   child.unref();
-  let keepChild = false;
+  let foundServer = false;
   try {
     for (let attempt = 0; attempt < 300; attempt++) {
       if (signal?.aborted) return cancelled();
@@ -236,14 +236,14 @@ async function readyDaemon(
         candidate.instance !== current?.instance &&
         (await compatible(candidate, signal))
       ) {
-        keepChild = candidate.instance === instance;
+        foundServer = true;
         return candidate;
       }
       await delay(50, undefined, signal ? { signal } : {}).catch(() => undefined);
     }
   } finally {
     // A winning instance may already be serving another CLI even if this caller aborts.
-    if (!keepChild && !signal?.aborted) child.kill();
+    if (!foundServer && !signal?.aborted) child.kill();
   }
   return failure(
     "DaemonUnavailable",
@@ -260,8 +260,11 @@ export async function daemonCommand(
     const descriptor = await readDaemonState(directory);
     const offline = { ok: true as const, data: { running: false as const } };
     if (!descriptor) return offline;
-    if (force && action === "stop" && (await forceServer(descriptor)))
+    if (force && action === "stop" && (await forceServer(descriptor))) {
+      const { releaseForcedOwner } = await import("./server-ownership.js");
+      await releaseForcedOwner(directory, descriptor);
       return { ok: true, data: { stopped: true } };
+    }
     try {
       return await daemonExchange(descriptor, { action });
     } catch (error) {

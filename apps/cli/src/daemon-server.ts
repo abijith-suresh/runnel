@@ -3,7 +3,6 @@ import { chmod, lstat, rm, rmdir } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { dirname } from "node:path";
 import * as Effect from "effect/Effect";
-import lockfile from "proper-lockfile";
 import { readCatalog } from "./catalog.js";
 import { probeEndpoint } from "./daemon-client.js";
 import { readFrame } from "./daemon-frame.js";
@@ -15,12 +14,12 @@ import {
   readDaemonState,
   removeDaemonState,
   runtimeDirectory,
-  serverLockStaleMs,
   socketPath,
   writeDaemonState,
 } from "./daemon-state.js";
 import { createOperationHistory } from "./history.js";
 import { createServerOperations } from "./server-operations.js";
+import { acquireServerOwnership } from "./server-ownership.js";
 import type { startManager } from "./ui-server.js";
 import { bounded, failure } from "./worker-protocol.js";
 import { createWorkerSupervisor } from "./worker-supervisor.js";
@@ -46,14 +45,9 @@ export async function startDaemon(
   };
   let stop: ((afterWorker?: () => void) => Promise<void>) | undefined;
   let compromised = false;
-  const release = await lockfile.lock(runtime, {
-    stale: serverLockStaleMs,
-    update: 1500,
-    retries: { retries: 120, minTimeout: 100, maxTimeout: 100, factor: 1 },
-    onCompromised: () => {
-      compromised = true;
-      void stop?.();
-    },
+  const release = await acquireServerOwnership(directory, runtime, () => {
+    compromised = true;
+    void stop?.();
   });
   const worker = options.workerEntrypoint
     ? createWorkerSupervisor(directory, { entrypoint: options.workerEntrypoint })
@@ -130,13 +124,7 @@ export async function startDaemon(
             } else if (command.action === "execute") {
               const controller = new AbortController();
               const disconnected = () => controller.abort();
-              if (
-                typeof command.request === "object" &&
-                command.request !== null &&
-                "operation" in command.request &&
-                ["run", "inspect", "inspectConnection"].includes(String(command.request.operation))
-              )
-                socket.once("close", disconnected);
+              socket.once("close", disconnected);
               if (socket.destroyed) controller.abort();
               try {
                 const { result, historyFailed } = await history.execute(
@@ -225,9 +213,12 @@ export async function startDaemon(
     if (poolIdle) clearTimeout(poolIdle);
     if (closing || inFlight !== 0 || poolIdleTimeoutMs === 0) return;
     poolIdle = setTimeout(() => {
-      poolReset = worker.reset().finally(() => {
-        poolReset = undefined;
-      });
+      if ("closeIdlePools" in worker) void worker.closeIdlePools();
+      else {
+        poolReset = worker.reset().finally(() => {
+          poolReset = undefined;
+        });
+      }
     }, poolIdleTimeoutMs);
   };
   const status = (): DaemonResponse => {

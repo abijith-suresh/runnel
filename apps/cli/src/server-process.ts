@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { DaemonDescriptor } from "./daemon-protocol.js";
 
@@ -12,6 +14,9 @@ const allowed = new Set([
   "USER",
   "LOGNAME",
   "DBUS_SESSION_BUS_ADDRESS",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
   "APPDATA",
   "LOCALAPPDATA",
   "SYSTEMROOT",
@@ -42,6 +47,21 @@ export function serverEnvironment(directory: string): NodeJS.ProcessEnv {
 }
 
 export const instanceArgument = (instance: string) => `--runnel-server-instance=${instance}`;
+
+/** Only used to reclaim an ownership lock after the endpoint has gone away. */
+export async function serverProcessGone(pid: number): Promise<boolean> {
+  if (process.platform === "linux") {
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => "");
+    // An unreaped process has no open endpoints and cannot update the lock.
+    if (["Z", "X"].includes(stat.charAt(stat.lastIndexOf(")") + 2))) return true;
+  }
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return ["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
 
 /** A descriptor PID alone cannot identify a process after PID reuse. */
 export async function forceServer(descriptor: DaemonDescriptor): Promise<boolean> {
@@ -90,7 +110,11 @@ export async function forceServer(descriptor: DaemonDescriptor): Promise<boolean
   if (!command.split(/\s+/).includes(marker)) return false;
   try {
     process.kill(group === String(pid) ? -pid : pid, "SIGKILL");
-    return true;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await serverProcessGone(pid)) return true;
+      await delay(20);
+    }
+    return false;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
     throw error;

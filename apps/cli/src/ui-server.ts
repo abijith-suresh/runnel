@@ -119,7 +119,7 @@ export async function startManager(directory: string, options: ManagerOptions = 
   const sessionMs = duration(options.sessionTimeoutMs, 15 * 60 * 1000);
   const pairingMs = duration(options.pairingTimeoutMs, 60 * 1000);
   const sessions = new Map<string, number>();
-  let pairing: { digest: string; expires: number } | undefined;
+  const pairing = new Map<string, number>();
   let origin = "";
   let stopping = false;
   let closing: Promise<void> | undefined;
@@ -199,16 +199,12 @@ export async function startManager(directory: string, options: ManagerOptions = 
         fail(res, 400, "RequestInvalid");
         return;
       }
-      if (
-        !pairing ||
-        pairing.expires <= Date.now() ||
-        hash(code) !== pairing.digest ||
-        sessions.size >= 8
-      ) {
+      const digest = hash(code);
+      if ((pairing.get(digest) ?? 0) <= Date.now() || sessions.size >= 8) {
         fail(res, 401, "Unauthorized");
         return;
       }
-      pairing = undefined;
+      pairing.delete(digest);
       const token = random(),
         expiresAt = Date.now() + sessionMs;
       sessions.set(hash(token), expiresAt);
@@ -344,7 +340,7 @@ export async function startManager(directory: string, options: ManagerOptions = 
     stopping = true;
     clearTimeout(idle);
     sessions.clear();
-    pairing = undefined;
+    pairing.clear();
     // Cancel validation/inspection and close the listener, but let atomic vault/catalog commits finish.
     for (const controller of active.keys()) controller.abort();
     const listenerClosed = new Promise<void>((resolve) => server.close(() => resolve()));
@@ -362,13 +358,17 @@ export async function startManager(directory: string, options: ManagerOptions = 
     closed,
     stop,
     activeUntil() {
-      return Math.max(pairing?.expires ?? 0, ...sessions.values());
+      return Math.max(0, ...pairing.values(), ...sessions.values());
     },
     hasRequests: () => active.size > 0,
     pairingUrl() {
       if (stopping) throw new Error("Manager is stopped");
       const code = random();
-      pairing = { digest: hash(code), expires: Date.now() + pairingMs };
+      const now = Date.now();
+      for (const [digest, expires] of pairing) if (expires <= now) pairing.delete(digest);
+      const oldest = pairing.keys().next().value;
+      if (pairing.size >= 8 && oldest) pairing.delete(oldest);
+      pairing.set(hash(code), now + pairingMs);
       touch();
       return `${origin}/#pair=${code}`;
     },
