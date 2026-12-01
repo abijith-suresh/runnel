@@ -30,8 +30,8 @@ jobs:
           set -euo pipefail
           files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')"
           printf '%s\n' "$files"
-          # The CLI, the scripts that verify it, and root config it builds with.
-          pattern='^(apps/cli/|scripts/|package\.json$|package-lock\.json$|tsconfig\.base\.json$|biome\.json$|mise\.toml$|\.npmrc$|\.github/workflows/ci\.yml$)'
+          # The CLI, the UI kit it will bundle, the scripts that verify it, and root config.
+          pattern='^(apps/cli/|packages/ui/|scripts/|package\.json$|package-lock\.json$|tsconfig\.base\.json$|biome\.json$|mise\.toml$|\.npmrc$|\.github/workflows/ci\.yml$)'
           if grep -Eq "$pattern" <<< "$files"; then
             echo "cli=true" >> "$GITHUB_OUTPUT"
           else

@@ -1,0 +1,185 @@
+/*
+ * Tailwind v4 entry for apps built on the kit. Import it from the app's own stylesheet:
+ *
+ *   @import "@runnel/ui/theme.css";
+ *
+ * It maps the tokens to Tailwind utilities (bg-surface, text-fg-muted, border-line, ...),
+ * replaces Tailwind's default palette and type scale with ours, and scans the kit's
+ * components for class names.
+ */
+
+@import "tailwindcss";
+@import "./tokens.css";
+@import "./fonts.css";
+
+@source "./";
+
+@theme inline {
+  --color-*: initial;
+  --color-bg: var(--rn-bg);
+  --color-surface: var(--rn-surface);
+  --color-raised: var(--rn-raised);
+  --color-hover: var(--rn-hover);
+  --color-active: var(--rn-active);
+  --color-overlay: var(--rn-overlay);
+  --color-line: var(--rn-line);
+  --color-line-strong: var(--rn-line-strong);
+  --color-fg: var(--rn-fg);
+  --color-fg-muted: var(--rn-fg-muted);
+  --color-fg-subtle: var(--rn-fg-subtle);
+  --color-primary: var(--rn-primary);
+  --color-primary-hover: var(--rn-primary-hover);
+  --color-primary-fg: var(--rn-primary-fg);
+  --color-accent: var(--rn-accent);
+  --color-accent-soft: var(--rn-accent-soft);
+  --color-success: var(--rn-success);
+  --color-success-soft: var(--rn-success-soft);
+  --color-danger: var(--rn-danger);
+  --color-danger-hover: var(--rn-danger-hover);
+  --color-danger-fg: var(--rn-danger-fg);
+  --color-danger-soft: var(--rn-danger-soft);
+  --color-warning: var(--rn-warning);
+  --color-warning-soft: var(--rn-warning-soft);
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --font-sans: var(--rn-font-sans);
+  --font-mono: var(--rn-font-mono);
+
+  --text-*: initial;
+  --text-xs: var(--rn-text-xs);
+  --text-xs--line-height: 1rem;
+  --text-sm: var(--rn-text-sm);
+  --text-sm--line-height: 1rem;
+  --text-base: var(--rn-text-base);
+  --text-base--line-height: 1.25rem;
+  --text-md: var(--rn-text-md);
+  --text-md--line-height: 1.25rem;
+  --text-lg: var(--rn-text-lg);
+  --text-lg--line-height: 1.5rem;
+  --text-xl: var(--rn-text-xl);
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: var(--rn-text-2xl);
+  --text-2xl--line-height: 2rem;
+
+  --radius-sm: var(--rn-radius-sm);
+  --radius-md: var(--rn-radius);
+  --radius-lg: var(--rn-radius-lg);
+
+  --shadow-popover: var(--rn-shadow-popover);
+  --shadow-dialog: var(--rn-shadow-dialog);
+
+  --ease-out: var(--rn-ease);
+
+  --spacing-control-sm: var(--rn-control-sm);
+  --spacing-control: var(--rn-control);
+  --spacing-row: var(--rn-row);
+  --spacing-topbar: var(--rn-topbar);
+  --spacing-sidebar: var(--rn-sidebar);
+}
+
+@layer base {
+  html {
+    background: var(--rn-bg);
+    color: var(--rn-fg);
+    font-family: var(--rn-font-sans);
+    font-size: 100%;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
+    /* Keep focused elements clear of the sticky top bar. */
+    scroll-padding-top: calc(var(--rn-topbar) + var(--rn-space-2));
+  }
+
+  a,
+  button,
+  input,
+  label,
+  select,
+  textarea,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
+  body {
+    min-height: 100dvh;
+    font-size: var(--rn-text-base);
+    line-height: var(--rn-leading);
+    background: var(--rn-bg);
+    color: var(--rn-fg);
+  }
+
+  ::selection {
+    background: var(--rn-accent-soft);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--rn-accent);
+    outline-offset: 2px;
+  }
+
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: var(--rn-font-mono);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      /* biome-ignore-start lint/complexity/noImportantStyles: reduced motion must beat component animations */
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      /* biome-ignore-end lint/complexity/noImportantStyles: reduced motion must beat component animations */
+    }
+  }
+}
+
+@keyframes rn-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes rn-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+@keyframes rn-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes rn-drawer-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes rn-drawer-out {
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes rn-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes rn-toast-out {
+  to {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}

@@ -17,8 +17,8 @@ If mise is activated in your shell, drop the `mise exec --` prefix. Commit
 
 ## Layout
 
-The root is a private npm workspace (`apps/*`). `apps/cli` is the only
-published package, `@abijith-suresh/runnel`. Its internal modules live under
+The root is a private npm workspace (`apps/*`, `packages/*`). `apps/cli` is the
+only published package, `@abijith-suresh/runnel`. Its internal modules live under
 `apps/cli/src`:
 
 | Path | What it is |
@@ -27,6 +27,17 @@ published package, `@abijith-suresh/runnel`. Its internal modules live under
 | `src/providers/mongodb/` | MongoDB connection parsing and worker-owned client pools. |
 | `src/` | Catalog, daemon, worker, UI server and the `runnel` executable. |
 | `ui/` | The Solid manager page, bundled by Vite into `dist/ui`. |
+
+`packages/ui` is `@runnel/ui`, the private UI kit that the local UI and the site
+build from. It is never published on its own:
+
+| Path | What it is |
+| --- | --- |
+| `src/tokens.css` | Colours, type, spacing and radius as plain CSS custom properties. Follows the OS by default; `data-theme="dark"` or `"light"` picks one. Needs no Tailwind or Solid. |
+| `src/fonts.css` | Geist Sans and Geist Mono (OFL-1.1), Latin subsets, bundled locally. |
+| `src/theme.css` | Tailwind v4 entry: maps the tokens to utilities and scans the components. |
+| `src/components/` | Solid 2 components on Kobalte 2. |
+| `gallery/` | Every component in both themes: `npm run gallery -w packages/ui`. |
 
 Use `.js` import specifiers for relative ESM imports. Effect v4 is the effect
 system: model fallible work with typed Effects and resource scopes. The official

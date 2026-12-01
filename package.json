@@ -7,10 +7,11 @@
   },
   "packageManager": "npm@11.16.0",
   "workspaces": [
-    "apps/*"
+    "apps/*",
+    "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace @abijith-suresh/runnel",
+    "build": "npm run build --workspace @abijith-suresh/runnel && npm run build --workspace @runnel/ui",
     "clean": "node scripts/clean.mjs",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "biome lint .",

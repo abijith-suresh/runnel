@@ -2,3 +2,4 @@ import { rmSync } from "node:fs";
 
 rmSync("apps/cli/dist", { recursive: true, force: true });
 rmSync("apps/cli/tsconfig.tsbuildinfo", { force: true });
+rmSync("packages/ui/dist", { recursive: true, force: true });
