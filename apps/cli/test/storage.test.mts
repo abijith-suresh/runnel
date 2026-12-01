@@ -284,12 +284,18 @@ test("credential operations validate references and values before accessing the 
       assert.doesNotMatch(JSON.stringify(result.failure), /private.invalid/);
     }
   }
-  for (const value of ["", "x".repeat(1024 * 1024 + 1)]) {
+  for (const [value, expectedCode] of [
+    ["", "SecretInvalid"],
+    [
+      "x".repeat(1024 * 1024 + 1),
+      process.platform === "win32" ? "WindowsCredentialTooLarge" : "SecretInvalid",
+    ],
+  ] as const) {
     const result = await Effect.runPromise(
       store.withStored(value, Effect.succeed).pipe(Effect.result)
     );
     assert(Result.isFailure(result));
-    assert.equal(result.failure.code, "SecretInvalid");
+    assert.equal(result.failure.code, expectedCode);
   }
   assert.equal(touched, false);
 });
