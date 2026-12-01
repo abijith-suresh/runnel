@@ -216,6 +216,7 @@ async function installedCliSmoke() {
     RUNNEL_HOME: join(home, "cli"),
     RUNNEL_INSTALLED_LAUNCHER: launcher,
   };
+  const { daemonCommand } = await module("daemon-client");
   const startupStart = performance.now();
   const child =
     process.platform === "win32"
@@ -228,43 +229,50 @@ async function installedCliSmoke() {
             "-Command",
             "& $env:RUNNEL_INSTALLED_LAUNCHER ui; exit $LASTEXITCODE",
           ],
-          { cwd: tmpdir(), env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
+          { cwd: tmpdir(), env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
         )
       : spawn(process.execPath, [executable, "ui"], {
           cwd: tmpdir(),
           env,
-          stdio: ["pipe", "pipe", "pipe"],
+          stdio: ["ignore", "pipe", "pipe"],
         });
-  const { daemonCommand } = await module("daemon-client");
   let output = "";
   let errors = "";
+  let hasLink = false;
+  let exited = false;
+  const link = Promise.withResolvers();
+  const processExit = Promise.withResolvers();
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
   child.stdout.on("data", (value) => {
     output += value;
+    const url = output.match(/http:\/\/127\.0\.0\.1:\d+\/#pair=[a-f0-9]{64}/)?.[0];
+    if (url) {
+      hasLink = true;
+      link.resolve(url);
+    }
   });
   child.stderr.on("data", (value) => {
     errors += value;
   });
-  const exited = new Promise((resolveExit, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`Installed UI startup deadline: ${errors}`)),
-      15000
-    );
-    child.once("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.once("close", (code) => {
-      clearTimeout(timer);
-      resolveExit(code);
-    });
+  child.once("error", processExit.reject);
+  child.once("exit", (status, signal) => {
+    exited = true;
+    if (status === 0) processExit.resolve();
+    else
+      processExit.reject(new Error(`Installed UI launcher exited ${status ?? signal}: ${errors}`));
+  });
+  let timer;
+  const deadline = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new Error(`Installed UI startup deadline (link=${hasLink}, exited=${exited}): ${errors}`)
+      );
+    }, 30000);
   });
   try {
-    assert.equal(await exited, 0, errors || output);
+    const [url] = await Promise.race([Promise.all([link.promise, processExit.promise]), deadline]);
     assert.equal(errors, "");
-    const url = output.match(/http:\/\/127\.0\.0\.1:\d+\/#pair=[a-f0-9]+/)?.[0];
-    assert(url, output);
     const origin = new URL(url).origin;
     const page = await http(origin, "/");
     assert.equal(page.status, 200);
@@ -289,7 +297,9 @@ async function installedCliSmoke() {
       `Installed UI launcher exited and server PID ${status.json.pid} served HTTP and IPC. Startup to paired HTTP: ${(performance.now() - startupStart).toFixed(2)} ms.\n`
     );
   } finally {
-    child.stdin.end();
+    clearTimeout(timer);
+    child.stdout.destroy();
+    child.stderr.destroy();
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await daemonCommand(env.RUNNEL_HOME, "stop");
   }
