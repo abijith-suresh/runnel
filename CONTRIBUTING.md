@@ -52,8 +52,11 @@ MongoDB driver stays inside the provider and the worker.
 
 `verify` needs no database or credentials and never publishes or installs
 anything globally. Run repository scripts through npm so they get npm's entry
-point. Keep credentials, real URIs, returned documents, catalogs and histories
-out of the repository.
+point. Locally, `verify`, `test`, `pack:check` and `test:ui` share a per-user
+lock and local test/typecheck parallelism is capped at 4; set
+`RUNNEL_NO_TEST_LOCK=1` to bypass the lock (`CI` always skips both). Keep
+credentials, real URIs, returned documents, catalogs and histories out of the
+repository.
 
 Keep detailed cases with the module they test. CLI and packaging checks should
 prove commands are wired and shipped, not repeat the unit matrix. Add a
