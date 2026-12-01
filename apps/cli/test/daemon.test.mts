@@ -118,29 +118,46 @@ test("daemon authenticates private requests, retains a worker, resets and shuts 
     await cleanup();
   }
 });
-test("idle shutdown waits for active and queued work and status does not keep it alive", async () => {
-  const { directory, cleanup } = await fixture(100);
-  const daemon = await startDaemon(directory, { workerEntrypoint });
+test("idle shutdown waits for active and queued work and status does not keep it alive", {
+  timeout: 8000,
+}, async () => {
+  const idleTimeout = 500;
+  const { directory, cleanup } = await fixture(idleTimeout);
+  const active = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const daemon = await startDaemon(directory, {
+    openOperations: async () => ({
+      async execute() {
+        active.resolve();
+        await release.promise;
+        return { ok: true, data: { databases: [], truncated: false } };
+      },
+      async close() {},
+    }),
+  });
+  const operation = { action: "execute", request: { operation: "list", env: "slow" } } as const;
   try {
-    const first = daemonExchange(daemon.descriptor, {
-      action: "execute",
-      request: { operation: "list", env: "slow" },
-    });
-    const second = daemonExchange(daemon.descriptor, {
-      action: "execute",
-      request: { operation: "list", env: "slow" },
-    });
-    await delay(180);
-    assert(status(await daemonCommand(directory, "status")).worker.active);
-    assert((await first).ok);
-    assert((await second).ok);
-    for (let attempt = 0; attempt < 20 && (await readDaemonState(directory)); attempt++) {
-      await daemonCommand(directory, "status");
-      await delay(20);
+    const first = daemonExchange(daemon.descriptor, operation);
+    void first.catch(() => active.resolve());
+    await active.promise;
+    const second = daemonExchange(daemon.descriptor, operation);
+    const pending = Promise.all([first, second]);
+    void pending.catch(() => {});
+    await delay(idleTimeout + 50);
+    const work = status(await daemonCommand(directory, "status")).worker;
+    assert(work.active);
+    assert.equal(work.queued, 1);
+    release.resolve();
+    assert((await pending).every((result) => result.ok));
+    const polling = setInterval(() => void daemonCommand(directory, "status"), 25);
+    try {
+      await daemon.closed;
+    } finally {
+      clearInterval(polling);
     }
-    await daemon.closed;
     assert.equal(await readDaemonState(directory), undefined);
   } finally {
+    release.resolve();
     await daemon.stop();
     await cleanup();
   }
