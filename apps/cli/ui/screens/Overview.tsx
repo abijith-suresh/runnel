@@ -136,7 +136,7 @@ function ConnectionRow(props: { env: string; conn: Connection }) {
       <TD class="max-md:w-full max-md:max-w-0">
         <a
           href={href.conn(props.env, props.conn.name)}
-          class="block truncate font-mono text-[0.8rem] text-fg outline-none after:absolute after:inset-0 after:content-[''] focus-visible:underline"
+          class="block truncate font-mono text-[0.8rem] text-fg outline-none after:absolute after:inset-0 after:rounded-sm after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent"
         >
           {props.conn.name}
         </a>

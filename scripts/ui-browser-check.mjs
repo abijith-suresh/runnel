@@ -418,6 +418,18 @@ try {
   await page.getByRole("dialog").waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Actions for environment work", exact: true }).waitFor();
   process.stdout.write("Rename and lost-response recovery passed\n");
+  // Keyboard focus on a row draws a ring around the whole row.
+  await page.keyboard.press("Tab");
+  const rowLink = page.getByRole("link", { name: "atlas-main", exact: true });
+  await rowLink.focus();
+  assert.deepEqual(
+    await rowLink.evaluate((el) => {
+      const ring = getComputedStyle(el, "::after");
+      return [el.matches(":focus-visible"), ring.outlineStyle, ring.outlineWidth];
+    }),
+    [true, "solid", "2px"]
+  );
+  await rowLink.blur();
   await capture("connections");
   await capture("menu", async () => {
     await page.getByRole("button", { name: "Actions for atlas-main", exact: true }).click();
@@ -541,6 +553,22 @@ try {
   await page.getByRole("link", { name: "Settings", exact: true }).first().click();
   await page.getByText(/^\d+ MB$/).waitFor();
   assert.equal(await idleAgain.inputValue(), "30");
+  // A change made elsewhere shows in the open page's inputs once the page refreshes.
+  const before = (await api("/api/configuration")).body;
+  assert.equal(
+    (
+      await api("/api/operation", {
+        action: "settings",
+        patch: { historyLimit: 500 },
+        revision: before.revision,
+      })
+    ).status,
+    200
+  );
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForFunction(
+    () => document.getElementById("setting-historyLimit")?.value === "500"
+  );
   await capture("settings");
   if (shots) {
     for (const colorScheme of ["dark", "light"]) {

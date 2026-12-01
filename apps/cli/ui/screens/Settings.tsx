@@ -1,19 +1,22 @@
 import {
   Button,
+  cn,
+  Icon,
+  inputClass,
   Page,
   PageHeader,
   Panel,
   PanelRow,
   SegmentedControl,
-  TextField,
   toast,
 } from "@runnel/ui";
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import {
   ApiError,
   data,
   lock,
   operate,
+  refresh,
   refreshStatus,
   type Settings as SettingsData,
   type Theme,
@@ -63,12 +66,18 @@ async function save(patch: Partial<SettingsData>) {
 }
 
 function NumberSetting(props: { field: Field; settings: SettingsData }) {
+  const id = `setting-${props.field.key}`;
   const shown = () => {
     const value = props.settings[props.field.key] / props.field.scale;
     return String(Math.round(value * 100) / 100);
   };
   const [error, setError] = createSignal<string | null>(null);
   let input: HTMLInputElement | undefined;
+  let editing = false;
+  // Follow the saved value (a change from the terminal, say) unless the field is being edited.
+  createEffect(shown, (value) => {
+    if (input && !editing) input.value = value;
+  });
   // Saved on commit (Enter or leaving the field), not on every keystroke.
   const commit = async () => {
     if (!input) return;
@@ -81,27 +90,56 @@ function NumberSetting(props: { field: Field; settings: SettingsData }) {
     }
     setError(null);
     const stored = Math.round(value * scale);
-    if (stored === props.settings[key]) return;
-    if (!(await save({ [key]: stored }))) input.value = shown();
+    if (stored !== props.settings[key]) await save({ [key]: stored });
+    if (!editing) input.value = shown();
   };
   return (
     <PanelRow>
-      <span>{props.field.label}</span>
-      <TextField
-        aria-label={props.field.label}
-        type="number"
-        min={props.field.min}
-        max={props.field.max}
-        mono
-        class="w-32"
-        suffix={props.field.unit}
-        defaultValue={shown()}
-        error={error()}
-        ref={(el) => {
-          input = el;
-          el.addEventListener("change", () => void commit());
-        }}
-      />
+      <label for={id}>{props.field.label}</label>
+      <div class="flex flex-col items-end gap-1.5">
+        <div class="relative flex w-32 items-center">
+          <input
+            ref={(el) => {
+              input = el;
+              el.value = shown();
+            }}
+            id={id}
+            type="number"
+            inputmode="decimal"
+            min={props.field.min}
+            max={props.field.max}
+            step="any"
+            autocomplete="off"
+            aria-invalid={error() ? "true" : undefined}
+            aria-describedby={error() ? `${id}-error` : undefined}
+            data-invalid={error() ? "" : undefined}
+            class={cn(inputClass, "pr-10 font-mono text-[0.8rem]")}
+            onFocus={() => {
+              editing = true;
+            }}
+            onBlur={() => {
+              editing = false;
+              if (!error() && input) input.value = shown();
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && input) {
+                input.value = shown();
+                setError(null);
+              }
+            }}
+            onChange={() => void commit()}
+          />
+          <span class="pointer-events-none absolute right-2.5 text-sm text-fg-subtle">
+            {props.field.unit}
+          </span>
+        </div>
+        <Show when={error()}>
+          <p id={`${id}-error`} class="flex items-center gap-1.5 text-sm text-danger">
+            <Icon name="alert" size={14} />
+            {error()}
+          </p>
+        </Show>
+      </div>
     </PanelRow>
   );
 }
@@ -111,7 +149,9 @@ export function Settings() {
   const [stopping, setStopping] = createSignal(false);
   void refreshStatus().catch(() => undefined);
   const timer = setInterval(() => {
-    if (document.visibilityState === "visible") void refreshStatus().catch(() => undefined);
+    if (document.visibilityState !== "visible") return;
+    void refreshStatus().catch(() => undefined);
+    void refresh().catch(() => undefined);
   }, 10000);
   onCleanup(() => clearInterval(timer));
   const stop = async () => {
