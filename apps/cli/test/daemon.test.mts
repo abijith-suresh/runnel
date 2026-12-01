@@ -14,6 +14,7 @@ import type { DaemonResponse } from "../dist/daemon-protocol.js";
 import { startDaemon } from "../dist/daemon-server.js";
 import {
   packageVersion,
+  privateDirectory,
   readDaemonState,
   runtimeDirectory,
   socketPath,
@@ -207,6 +208,7 @@ test("a long TMPDIR falls back to a private /tmp socket the daemon can serve", {
     assert.equal(status(await daemonCommand(directory, "status")).worker.state, "idle");
     assert.deepEqual(await daemonCommand(directory, "stop"), { ok: true, data: { stopped: true } });
     await daemon.closed;
+    await assert.rejects(stat(dirname(endpoint)), { code: "ENOENT" });
   } finally {
     if (original === undefined) delete process.env["TMPDIR"];
     else process.env["TMPDIR"] = original;
@@ -250,6 +252,7 @@ test("a lost result reports an unknown outcome and never replays the submitted r
       .catch(() => socket.destroy());
   });
   try {
+    if (process.platform !== "win32") await privateDirectory(dirname(descriptor.endpoint));
     await new Promise<void>((resolve) => server.listen(descriptor.endpoint, resolve));
     if (process.platform !== "win32") await chmod(descriptor.endpoint, 0o600);
     await writeDaemonState(runtime, descriptor);
@@ -263,6 +266,8 @@ test("a lost result reports an unknown outcome and never replays the submitted r
     assert(!JSON.stringify(result).includes(descriptor.token));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (dirname(descriptor.endpoint) !== runtime)
+      await rm(dirname(descriptor.endpoint), { recursive: true, force: true });
     await cleanup();
   }
 });

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmod, lstat, rm } from "node:fs/promises";
+import { chmod, lstat, rm, rmdir } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { dirname } from "node:path";
 import * as Effect from "effect/Effect";
@@ -172,6 +172,12 @@ export async function startDaemon(directory: string, options: { workerEntrypoint
         await listening;
       } finally {
         await removeDaemonState(directory, instance).catch(() => undefined);
+        // A /tmp fallback socket lives outside the runtime directory; remove it and its
+        // now-empty private directory so normal exits leave nothing behind.
+        if (process.platform !== "win32" && dirname(descriptor.endpoint) !== runtime) {
+          await rm(descriptor.endpoint, { force: true }).catch(() => undefined);
+          await rmdir(dirname(descriptor.endpoint)).catch(() => undefined);
+        }
         await release().catch(() => undefined);
         closed();
       }
