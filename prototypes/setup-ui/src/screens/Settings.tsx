@@ -1,6 +1,6 @@
-import { createSignal, For, Show } from "solid-js";
-import { type Settings as S, setState, state } from "../data";
-import { Button } from "../ui";
+import { createSignal, Show } from "solid-js";
+import { type Settings as S, setState, state, type Theme } from "../data";
+import { Button, Page, PageHeader, Panel, PanelRow, SegmentedControl, TextField } from "../kit";
 
 export const [stopped, setStopped] = createSignal(false);
 
@@ -8,37 +8,35 @@ type NumKey = "idlePoolMinutes" | "idleExitMinutes" | "historyLimit";
 
 function NumberSetting(props: { field: NumKey; label: string; unit: string; min: number }) {
   return (
-    <label class="setting">
-      <span>{props.label}</span>
-      <span class="unit-input">
-        <input
-          type="number"
-          min={props.min}
-          class="input mono"
-          value={state.settings[props.field]}
-          onChange={(e) => {
-            const v = Number(e.currentTarget.value);
-            if (Number.isFinite(v) && v >= props.min) {
-              setState((s) => {
-                s.settings[props.field] = v;
-              });
-            }
-          }}
-        />
-        <span>{props.unit}</span>
-      </span>
-    </label>
+    <PanelRow>
+      <span id={`label-${props.field}`}>{props.label}</span>
+      <TextField
+        aria-label={props.label}
+        type="number"
+        min={props.min}
+        mono
+        class="w-32"
+        suffix={props.unit}
+        defaultValue={String(state.settings[props.field])}
+        onChange={(raw) => {
+          const v = Number(raw);
+          if (Number.isFinite(v) && v >= props.min) {
+            setState((s) => {
+              s.settings[props.field] = v;
+            });
+          }
+        }}
+      />
+    </PanelRow>
   );
 }
 
 export function Settings() {
   const [confirm, setConfirm] = createSignal(false);
   return (
-    <div class="page page-narrow">
-      <header class="page-head">
-        <h1>Settings</h1>
-      </header>
-      <div class="panel settings">
+    <Page>
+      <PageHeader title="Settings" />
+      <Panel class="max-w-2xl" aria-label="Settings">
         <NumberSetting field="idlePoolMinutes" label="Close idle pools after" unit="min" min={1} />
         <NumberSetting
           field="idleExitMinutes"
@@ -46,57 +44,61 @@ export function Settings() {
           unit="min"
           min={1}
         />
-        <NumberSetting field="historyLimit" label="History size" unit="entries" min={10} />
-        <div class="setting">
-          <span id="theme-label">Theme</span>
-          <div class="filter" role="radiogroup" aria-labelledby="theme-label">
-            <For each={["system", "light", "dark"] as S["theme"][]}>
-              {(t) => (
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={state.settings.theme === t ? "true" : "false"}
-                  class={state.settings.theme === t ? "on" : ""}
-                  onClick={() =>
-                    setState((s) => {
-                      s.settings.theme = t;
-                    })
-                  }
-                >
-                  {t[0].toUpperCase() + t.slice(1)}
-                </button>
-              )}
-            </For>
-          </div>
-        </div>
-        <div class="setting">
+        <NumberSetting field="historyLimit" label="History size" unit="ops" min={10} />
+        <PanelRow>
+          <span>Theme</span>
+          <SegmentedControl
+            aria-label="Theme"
+            value={state.settings.theme}
+            onChange={(t) =>
+              setState((s) => {
+                s.settings.theme = t as Theme;
+              })
+            }
+            options={(["dark", "light", "system"] as S["theme"][]).map((t) => ({
+              value: t,
+              label: t[0]?.toUpperCase() + t.slice(1),
+            }))}
+          />
+        </PanelRow>
+        <PanelRow>
           <span>Server</span>
           <Show
             when={confirm()}
-            fallback={<Button onClick={() => setConfirm(true)}>Stop server</Button>}
+            fallback={
+              <Button size="sm" onClick={() => setConfirm(true)}>
+                Stop server
+              </Button>
+            }
           >
-            <span class="inline-confirm">
-              <Button kind="ghost" onClick={() => setConfirm(false)}>
+            <span class="flex items-center gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
                 Cancel
               </Button>
-              <Button kind="danger" onClick={() => setStopped(true)}>
+              <Button size="sm" variant="danger" onClick={() => setStopped(true)}>
                 Stop
               </Button>
             </span>
           </Show>
-        </div>
-      </div>
-    </div>
+        </PanelRow>
+      </Panel>
+    </Page>
   );
 }
 
 export function StoppedScreen() {
   return (
-    <div class="stopped">
-      <div class="stopped-card panel">
-        <h1>Server stopped</h1>
-        <pre class="cmd">$ runnel ui</pre>
-      </div>
+    <div class="flex min-h-dvh items-center justify-center p-4">
+      <Panel class="w-full max-w-sm" aria-labelledby="stopped-title">
+        <div class="flex flex-col gap-3 p-4">
+          <h1 id="stopped-title" class="text-md font-semibold">
+            Server stopped
+          </h1>
+          <pre class="rounded-md border border-line bg-bg px-3 py-2 font-mono text-[0.8rem] text-fg">
+            <span class="text-fg-subtle select-none">$ </span>runnel ui
+          </pre>
+        </div>
+      </Panel>
     </div>
   );
 }

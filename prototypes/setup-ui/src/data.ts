@@ -1,6 +1,6 @@
-// Fake, in-memory state for the prototype. Nothing here touches a server,
-// the catalog or the OS keychain. Reload the page to start over.
-import { createSignal, createStore } from "solid-js";
+// Fake, in-memory state for the prototype. Nothing here touches a server, the catalog or
+// the OS keychain. Reload the page to start over.
+import { createStore } from "solid-js";
 
 export interface TestResult {
   ok: boolean;
@@ -11,8 +11,7 @@ export interface Connection {
   id: string;
   name: string;
   host: string;
-  defaultDb: string | null;
-  /** User databases found by the last successful test; null until then. */
+  /** Databases found by the last successful test; null until one succeeds. */
   databases: string[] | null;
   lastTest: TestResult | null;
   /** Prototype only: what the fake test does for this connection. */
@@ -22,7 +21,6 @@ export interface Connection {
 export interface Environment {
   id: string;
   name: string;
-  defaultConnection: string | null;
   connections: Connection[];
 }
 
@@ -38,18 +36,19 @@ export interface Operation {
   result: "ok" | "truncated" | string;
 }
 
+export type Theme = "dark" | "light" | "system";
+
 export interface Settings {
   idlePoolMinutes: number;
   idleExitMinutes: number;
   historyLimit: number;
-  theme: "system" | "light" | "dark";
+  theme: Theme;
 }
 
 const now = Date.now();
 const min = 60_000;
 const hour = 60 * min;
 const day = 24 * hour;
-export const T0 = now;
 
 const AUTH_FAILED = {
   code: "AUTH_FAILED",
@@ -60,14 +59,20 @@ const seed = (): Environment[] => [
   {
     id: "env-work",
     name: "work",
-    defaultConnection: "c-atlas",
     connections: [
       {
         id: "c-atlas",
         name: "atlas-main",
         host: "main-cluster.x7k2p.mongodb.net",
-        defaultDb: "app",
         databases: ["app", "identity"],
+        lastTest: { ok: true },
+        fake: "ok",
+      },
+      {
+        id: "c-reports",
+        name: "reports",
+        host: "reports.k1d9a.mongodb.net",
+        databases: ["reporting"],
         lastTest: { ok: true },
         fake: "ok",
       },
@@ -76,13 +81,11 @@ const seed = (): Environment[] => [
   {
     id: "env-personal",
     name: "personal",
-    defaultConnection: "c-local",
     connections: [
       {
         id: "c-local",
         name: "local",
         host: "localhost:27017",
-        defaultDb: "blog",
         databases: ["blog", "scratch"],
         lastTest: { ok: true },
         fake: "ok",
@@ -91,7 +94,6 @@ const seed = (): Environment[] => [
         id: "c-free",
         name: "cluster0",
         host: "cluster0.qm3fz.mongodb.net",
-        defaultDb: null,
         databases: null,
         lastTest: { ok: false, error: { ...AUTH_FAILED } },
         fake: "auth",
@@ -149,7 +151,17 @@ const seedOps = (): Operation[] => {
       db: null,
       op: "ls",
       target: "",
-      detail: "3 connections",
+      detail: "4 connections",
+      result: "ok",
+    },
+    {
+      at: now - 31 * min,
+      env: "work",
+      conn: "reports",
+      db: "reporting",
+      op: "list",
+      target: "",
+      detail: "23 collections",
       result: "ok",
     },
     {
@@ -176,7 +188,7 @@ const seedOps = (): Operation[] => {
       at: now - 3 * hour,
       env: "personal",
       conn: "cluster0",
-      db: null,
+      db: "blog",
       op: "find",
       target: "posts",
       detail: "",
@@ -203,7 +215,7 @@ export const [state, setState] = createStore({
     idlePoolMinutes: 5,
     idleExitMinutes: 30,
     historyLimit: 500,
-    theme: "system",
+    theme: "dark",
   } as Settings,
 });
 
@@ -229,7 +241,7 @@ export const [testing, setTesting] = createStore<Record<string, true>>({});
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Fake test. Resolves to the result after a short, realistic delay. */
+/** Fake test. Resolves after a short, realistic delay. */
 export async function fakeTest(mode: "ok" | "auth"): Promise<TestResult> {
   await wait(mode === "ok" ? 650 : 900);
   return mode === "ok" ? { ok: true } : { ok: false, error: { ...AUTH_FAILED } };
@@ -241,7 +253,9 @@ export async function runTest(connId: string) {
     const c = e.connections.find((x) => x.id === connId);
     if (c) mode = c.fake;
   }
-  setTesting((t) => void (t[connId] = true));
+  setTesting((t) => {
+    t[connId] = true;
+  });
   const result = await fakeTest(mode);
   setTesting((t) => void delete t[connId]);
   updateConn(connId, (c) => applyTest(c, result));
@@ -254,33 +268,32 @@ export function applyTest(c: Connection, r: TestResult) {
     c.lastTest.ok = r.ok;
     c.lastTest.error = r.error;
   }
-  if (r.ok && !c.databases) {
-    const main = c.defaultDb ?? "main";
-    c.databases = [main, `${main}-archive`];
-  }
+  if (r.ok && !c.databases) c.databases = ["main", "main-archive"];
 }
 
-// ---- Toasts ---------------------------------------------------------------
+export type ConnStatus = "ok" | "error" | "pending" | "idle";
 
-export interface Toast {
-  id: number;
-  text: string;
-  undo?: () => void;
+export function connStatus(c: Connection): ConnStatus {
+  if (testing[c.id]) return "pending";
+  if (!c.lastTest) return "idle";
+  return c.lastTest.ok ? "ok" : "error";
 }
-let toastId = 0;
-export const [toasts, setToasts] = createSignal<Toast[]>([]);
-export function toast(text: string, undo?: () => void) {
-  const id = ++toastId;
-  setToasts((t) => [...t.slice(-2), { id, text, undo }]);
-  setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
-}
+
+export const statusLabel: Record<ConnStatus, string> = {
+  ok: "OK",
+  error: "Failed",
+  pending: "Testing…",
+  idle: "Not tested",
+};
 
 // ---- Helpers --------------------------------------------------------------
 
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+
 export function when(t: number) {
-  const time = new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (now - t < 20 * hour) return time;
-  return `${new Date(t).toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+  if (now - t < 20 * hour) return timeFormat.format(t);
+  return `${dateFormat.format(t)}, ${timeFormat.format(t)}`;
 }
 
 export const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -292,7 +305,7 @@ export function nameProblem(value: string, taken: string[], current?: string) {
   return null;
 }
 
-/** Local-only reading of a pasted string, used to suggest a name. */
+/** Local-only reading of a pasted string, used to suggest a name and show the host. */
 export function inspectConnectionString(raw: string) {
   const v = raw.trim();
   if (!v) return null;
@@ -302,13 +315,11 @@ export function inspectConnectionString(raw: string) {
   try {
     const u = new URL(v.replace(/^mongodb(\+srv)?:/, "http:"));
     if (!u.host) return { ok: false as const, error: "No host in this string." };
-    const db = decodeURIComponent(u.pathname.replace(/^\//, "")) || null;
-    const first = u.host.split(",")[0].split(":")[0].split(".")[0].toLowerCase();
+    const first = (u.host.split(",")[0] ?? "").split(":")[0]?.split(".")[0]?.toLowerCase() ?? "";
     const suggested = first === "localhost" || first === "127" ? "local" : first;
     return {
       ok: true as const,
       host: u.host,
-      defaultDb: db,
       suggested: suggested.replace(/[^a-z0-9-]/g, "-").slice(0, 32),
     };
   } catch {

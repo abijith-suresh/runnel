@@ -1,8 +1,22 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
-import { findConn, runTest, setState, state, testing, toast, updateConn } from "../data";
+import { connStatus, findConn, runTest, state, statusLabel } from "../data";
 import { setDialog } from "../dialogs";
+import { Button, Icon, Page, PageHeader, Panel, PanelRow, Status } from "../kit";
 import { href } from "../router";
-import { Button, Icon, TestState } from "../ui";
+
+function Crumbs(props: { env: string }) {
+  return (
+    <nav aria-label="Breadcrumb" class="flex items-center gap-1.5">
+      <a href={href.overview()} class="inline-flex items-center gap-1 hover:text-fg">
+        <Icon name="arrow-left" size={14} />
+        Connections
+      </a>
+      <span aria-hidden="true">/</span>
+      <span class="font-mono">{props.env}</span>
+    </nav>
+  );
+}
 
 export function ConnectionView(props: { env: string; conn: string }) {
   const found = createMemo(() => findConn(props.env, props.conn));
@@ -10,16 +24,10 @@ export function ConnectionView(props: { env: string; conn: string }) {
     <Show
       when={found()}
       fallback={
-        <div class="page page-narrow">
-          <BackLink />
-          <p class="muted">
-            No connection{" "}
-            <span class="mono">
-              {props.env} / {props.conn}
-            </span>
-            .
-          </p>
-        </div>
+        <Page>
+          <PageHeader eyebrow={<Crumbs env={props.env} />} title={props.conn} mono />
+          <p class="text-fg-muted">No such connection.</p>
+        </Page>
       }
     >
       {(f) => <Detail envId={f().env.id} connId={f().conn.id} />}
@@ -27,132 +35,96 @@ export function ConnectionView(props: { env: string; conn: string }) {
   );
 }
 
-function BackLink() {
+function Field(props: { label: string; children?: JSX.Element; action?: JSX.Element }) {
   return (
-    <a class="back" href={href.overview()}>
-      <Icon name="back" /> Connections
-    </a>
+    <PanelRow class="flex-nowrap items-start">
+      <div class="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-4">
+        <span class="w-28 shrink-0 text-fg-muted">{props.label}</span>
+        <Show when={props.children}>
+          <div class="min-w-0">{props.children}</div>
+        </Show>
+      </div>
+      <Show when={props.action}>
+        <div class="shrink-0">{props.action}</div>
+      </Show>
+    </PanelRow>
   );
 }
 
 function Detail(props: { envId: string; connId: string }) {
   const env = createMemo(() => state.envs.find((e) => e.id === props.envId));
   const conn = createMemo(() => env()?.connections.find((c) => c.id === props.connId));
-  const isTesting = () => Boolean(testing[props.connId]);
-  const shared = () => (env()?.connections.length ?? 0) > 1;
-  const isDefault = () => env()?.defaultConnection === props.connId;
   const ids = () => ({ envId: props.envId, connId: props.connId });
-
-  const makeDefault = () => {
-    setState((s) => {
-      const e = s.envs.find((x) => x.id === props.envId);
-      if (e) e.defaultConnection = props.connId;
-    });
-    toast(`Default for ${env()?.name}`);
-  };
-
-  const chooseDb = (db: string | null) => {
-    const prev = conn()?.defaultDb ?? null;
-    if (prev === db) return;
-    const set = (v: string | null) =>
-      updateConn(props.connId, (c) => {
-        c.defaultDb = v;
-      });
-    set(db);
-    toast(db ? `Default database: ${db}` : "No default database", () => set(prev));
-  };
-
   return (
     <Show when={conn()}>
       {(c) => (
-        <div class="page page-narrow">
-          <BackLink />
-
-          <header class="detail-head">
-            <div class="detail-title">
-              <p class="crumb">
-                <span class="env-label">Environment</span> <span class="mono">{env()?.name}</span>
-              </p>
-              <h1 class="mono">
-                {c().name}
-                <Show when={shared() && isDefault()}>
-                  <span class="tag">default</span>
-                </Show>
-              </h1>
-              <p class="conn-host">MongoDB · {c().host}</p>
-            </div>
-            <div class="page-actions">
-              <Show when={shared() && !isDefault()}>
-                <Button kind="ghost" onClick={makeDefault}>
-                  Make default
+        <Page>
+          <PageHeader
+            eyebrow={<Crumbs env={env()?.name ?? ""} />}
+            title={c().name}
+            mono
+            meta={
+              <>
+                MongoDB · <span class="font-mono">{c().host}</span>
+              </>
+            }
+            actions={
+              <>
+                <Button onClick={() => setDialog({ kind: "rename-conn", ...ids() })}>Rename</Button>
+                <Button
+                  class="text-danger!"
+                  onClick={() => setDialog({ kind: "remove-conn", ...ids() })}
+                >
+                  Remove
                 </Button>
+              </>
+            }
+          />
+
+          <Panel aria-label="Connection">
+            <Field
+              label="Status"
+              action={
+                <Button
+                  size="sm"
+                  disabled={connStatus(c()) === "pending"}
+                  onClick={() => runTest(props.connId)}
+                >
+                  Test
+                </Button>
+              }
+            >
+              <div class="flex flex-col gap-1" aria-live="polite">
+                <Status status={connStatus(c())}>{statusLabel[connStatus(c())]}</Status>
+                <Show when={connStatus(c()) === "error" && c().lastTest?.error}>
+                  {(err) => (
+                    <p class="text-sm text-fg-muted">
+                      <span class="font-mono text-danger">{err().code}</span> {err().message}
+                    </p>
+                  )}
+                </Show>
+              </div>
+            </Field>
+            <Field label="Databases">
+              <Show
+                when={(c().databases?.length ?? 0) > 0}
+                fallback={<span class="text-fg-subtle">None known</span>}
+              >
+                <ul class="flex flex-col gap-0.5 font-mono text-[0.8rem] text-fg">
+                  <For each={c().databases ?? []}>{(db) => <li>{db}</li>}</For>
+                </ul>
               </Show>
-              <Button kind="ghost" onClick={() => setDialog({ kind: "rename-conn", ...ids() })}>
-                Rename
-              </Button>
-              <Button kind="ghost" onClick={() => setDialog({ kind: "remove-conn", ...ids() })}>
-                Remove
-              </Button>
-            </div>
-          </header>
-
-          <section class="panel row-panel" aria-label="Connection test">
-            <div class="row-main">
-              <TestState testing={isTesting()} ok={c().lastTest?.ok} />
-              <Show when={!isTesting() && c().lastTest?.error}>
-                {(err) => (
-                  <p class="test-error">
-                    <span class="mono">{err().code}</span> {err().message}
-                  </p>
-                )}
-              </Show>
-            </div>
-            <Button disabled={isTesting()} onClick={() => runTest(props.connId)}>
-              Test
-            </Button>
-          </section>
-
-          <section class="panel" aria-labelledby="dbs-title">
-            <h2 id="dbs-title" class="panel-title">
-              Default database
-            </h2>
-            <div class="db-list" role="radiogroup" aria-labelledby="dbs-title">
-              <For each={c().databases ?? (c().defaultDb ? [c().defaultDb as string] : [])}>
-                {(db) => (
-                  <label class={`db-row ${c().defaultDb === db ? "db-row-on" : ""}`}>
-                    <input
-                      type="radio"
-                      name="default-db"
-                      checked={c().defaultDb === db}
-                      onChange={() => chooseDb(db)}
-                    />
-                    <span class="db-node" aria-hidden="true" />
-                    <span class="mono">{db}</span>
-                  </label>
-                )}
-              </For>
-              <label class={`db-row ${c().defaultDb ? "" : "db-row-on"}`}>
-                <input
-                  type="radio"
-                  name="default-db"
-                  checked={!c().defaultDb}
-                  onChange={() => chooseDb(null)}
-                />
-                <span class="db-node" aria-hidden="true" />
-                <span>No default</span>
-              </label>
-            </div>
-          </section>
-
-          <section class="panel row-panel" aria-labelledby="cred-title">
-            <h2 id="cred-title" class="panel-title">
-              Credential
-            </h2>
-            <Button onClick={() => setDialog({ kind: "replace", ...ids() })}>
-              Replace credential
-            </Button>
-          </section>
-        </div>
+            </Field>
+            <Field
+              label="Credential"
+              action={
+                <Button size="sm" onClick={() => setDialog({ kind: "replace", ...ids() })}>
+                  Replace credential
+                </Button>
+              }
+            />
+          </Panel>
+        </Page>
       )}
     </Show>
   );

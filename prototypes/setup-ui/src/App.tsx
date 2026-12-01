@@ -1,47 +1,32 @@
 import { createEffect, Match, Show, Switch } from "solid-js";
 import { state } from "./data";
 import { Dialogs } from "./dialogs";
+import { AppShell, Toaster, Wordmark } from "./kit";
 import { href, route } from "./router";
 import { Activity } from "./screens/Activity";
 import { AddConnection } from "./screens/AddConnection";
 import { ConnectionView } from "./screens/ConnectionView";
 import { Overview } from "./screens/Overview";
 import { Settings, StoppedScreen, stopped } from "./screens/Settings";
-import { Toasts } from "./ui";
 
 export function App() {
   createEffect(
     () => state.settings.theme,
-    (theme) => {
-      if (theme === "system") delete document.documentElement.dataset.theme;
-      else document.documentElement.dataset.theme = theme;
-    }
+    (theme) => document.documentElement.setAttribute("data-theme", theme)
   );
   const r = () => route();
   const section = () =>
-    r().name === "activity" ? "activity" : r().name === "settings" ? "settings" : "connections";
+    r().name === "activity" || r().name === "settings" ? r().name : "connections";
   return (
     <Show when={!stopped()} fallback={<StoppedScreen />}>
-      <header class="topbar">
-        <a class="wordmark" href={href.overview()} aria-label="Runnel">
-          <svg viewBox="0 0 28 16" width="28" height="16" aria-hidden="true">
-            <path d="M1 4h8c3 0 3 8 6 8h12" />
-          </svg>
-          <span>runnel</span>
-        </a>
-        <nav class="nav" aria-label="Main">
-          <a href={href.overview()} aria-current={section() === "connections" ? "page" : undefined}>
-            Connections
-          </a>
-          <a href={href.activity()} aria-current={section() === "activity" ? "page" : undefined}>
-            Activity
-          </a>
-          <a href={href.settings()} aria-current={section() === "settings" ? "page" : undefined}>
-            Settings
-          </a>
-        </nav>
-      </header>
-      <main>
+      <AppShell
+        brand={<Wordmark href={href.overview()} />}
+        nav={[
+          { href: href.overview(), label: "Connections", current: section() === "connections" },
+          { href: href.activity(), label: "Activity", current: section() === "activity" },
+          { href: href.settings(), label: "Settings", current: section() === "settings" },
+        ]}
+      >
         <Switch>
           <Match when={r().name === "overview"}>
             <Overview />
@@ -59,9 +44,9 @@ export function App() {
             <Settings />
           </Match>
         </Switch>
-      </main>
+      </AppShell>
       <Dialogs />
-      <Toasts />
+      <Toaster />
     </Show>
   );
 }

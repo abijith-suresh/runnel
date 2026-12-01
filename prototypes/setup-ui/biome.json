@@ -2,17 +2,5 @@
   "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
   "root": false,
   "extends": "//",
-  "linter": {
-    "rules": {
-      "a11y": {
-        "noStaticElementInteractions": "off",
-        "useFocusableInteractive": "off",
-        "useKeyWithClickEvents": "off",
-        "useSemanticElements": "off"
-      },
-      "complexity": { "noImportantStyles": "off" },
-      "style": { "noDescendingSpecificity": "off" },
-      "suspicious": { "noAssignInExpressions": "off" }
-    }
-  }
+  "css": { "parser": { "tailwindDirectives": true } }
 }
