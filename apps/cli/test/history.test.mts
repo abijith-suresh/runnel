@@ -290,25 +290,31 @@ test("daemon records one entry per operation through reset and stop, without log
   await writeFile(join(home, "catalog.json"), JSON.stringify(catalog()));
   const daemon = await startDaemon(home, { workerEntrypoint });
   try {
+    const waitForWork = async (queued: number) => {
+      const deadline = Date.now() + 3000;
+      for (;;) {
+        const status = await daemonCommand(home, "status");
+        if (
+          status.ok &&
+          "worker" in status.data &&
+          status.data.worker.active &&
+          status.data.worker.queued === queued
+        )
+          return;
+        assert(Date.now() < deadline, `Expected active work with ${queued} queued operation(s)`);
+        await delay(5);
+      }
+    };
     const first = daemonExchange(daemon.descriptor, {
       action: "execute",
       request: { operation: "list", env: "hang" },
     });
+    await waitForWork(0);
     const second = daemonExchange(daemon.descriptor, {
       action: "execute",
       request: { operation: "list", env: "local" },
     });
-    for (let attempt = 0; attempt < 200; attempt++) {
-      const status = await daemonCommand(home, "status");
-      if (
-        status.ok &&
-        "worker" in status.data &&
-        status.data.worker.active &&
-        status.data.worker.queued === 1
-      )
-        break;
-      await delay(5);
-    }
+    await waitForWork(1);
     await daemonCommand(home, "reset");
     assert(!(await first).ok);
     assert(!(await second).ok);

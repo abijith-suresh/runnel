@@ -30,7 +30,7 @@ catalog, or database access, but still checks supplied syntax. `--version` or
 Application commands write one JSON envelope to stdout. Success has `ok: true`
 and `data`; failure has `ok: false` and `error.code`/`error.message`, with exit
 status 1. Syntax errors instead leave stdout empty and write a usage diagnostic
-to stderr before catalog access, daemon activity, or input reads. Diagnostics
+to stderr before catalog access, server activity, or input reads. Diagnostics
 omit private argument values. Help, version, guide, and skill output is plain text.
 
 For values starting with a dash, use `--option=<value>`. Use `--` before operands
@@ -58,7 +58,7 @@ runnel find users -e local -c reporting -d accounts --limit 10
 
 `list` queries the selected database for collection names and types, returning
 at most 1,000 collections with a `truncated` flag. Database operations start a
-local daemon on demand and reuse its worker and connection pools.
+local server on demand and reuse its connection pools.
 
 ## Offline agent instructions
 
@@ -94,12 +94,12 @@ See [the architecture section](../../README.md#architecture) for its schema.
 known database metadata. It omits stored URIs and secret
 references. It does not test credential availability. `runnel settings` and
 `runnel settings get` return settings, supported numeric limits and application
-timing. Reads do not create a missing catalog or start/connect to a daemon.
+timing. Reads do not create a missing catalog or start/connect to a server.
 
 ```sh
 runnel config
 runnel settings
-runnel settings set --idle-timeout-ms 300000 --script-timeout-ms 60000
+runnel settings set --idle-timeout-ms 1800000 --pool-idle-timeout-ms 300000 --script-timeout-ms 60000
 runnel settings set --history-enabled false
 ```
 
@@ -108,18 +108,20 @@ integers, and history must be exactly `true` or `false`. Unknown fields, fractio
 negative values and values outside the supported bounds fail without a partial
 write. Unspecified fields and connections stay intact. Writes use the
 existing catalog lock and v1-to-v2 migration; they never read the vault or contact
-MongoDB. Defaults remain 300000 ms for both timeouts and enabled history.
+MongoDB. The server idle default is 30 minutes. The pool idle and script
+timeouts default to five minutes. History is enabled by default.
 
 | Setting | Supported values | Takes effect |
 | --- | --- | --- |
-| `idleTimeoutMs` | 0 to 2147483647 ms; 0 disables idle expiry | Next daemon start; an existing daemon retains its startup value |
+| `idleTimeoutMs` | 0 to 2147483647 ms, 0 disables server idle exit | Next server start |
+| `poolIdleTimeoutMs` | 0 to 2147483647 ms, 0 disables idle pool closure | Next server start |
 | `scriptTimeoutMs` | 0 to 2147483547 ms; 0 disables the active deadline | Next script submission without an explicit `--timeout`; already queued/active requests retain their deadline |
 | `historyEnabled` | Boolean | Newly submitted operations; existing entries remain |
 
-Stop a daemon explicitly with `runnel daemon stop` when a new idle timeout needs
+Use `runnel server stop` when a new idle timeout needs
 to take effect before its normal idle exit. Settings/config/status inspection
 never resets the idle timer or keeps pools alive. Settings writes do not stop or
-restart an existing daemon and do not interrupt current work.
+restart an existing server and do not interrupt current work.
 
 The CLI and bundled human UI use these same validated application operations
 inside the installed package. Ordinary registration and credential replacement
@@ -265,7 +267,7 @@ Composite values such as `2m30s` are rejected; use `150s` instead. Bare nonzero
 numbers need a unit, so use `1500ms` rather than `1500`. `0` disables the deadline.
 If the catalog setting exceeds this limit, lower it or supply `--timeout`.
 The active deadline includes target lookup, imports, execution, and result processing; queue wait is
-separate. It is independent of the daemon's idle timer. Pass `signal` to driver
+separate. It is independent of the server's idle timer. Pass `signal` to driver
 operations that support it and await all work.
 
 Scripts stay attached. On Linux, Ctrl+C returns `OperationCancelled` and exit
@@ -276,29 +278,30 @@ nor cancellation proves that database writes were rolled back. Native Windows
 signal behavior remains unvalidated.
 
 Scripts execute with the worker user's OS and database permissions. After editing
-a loaded script or its imports, follow the [daemon recovery rules](#daemon-and-recovery).
+a loaded script or its imports, follow the [server recovery rules](#server-and-recovery).
 
-## Daemon and recovery
+## Server and recovery
 
-`runnel daemon status` reports the daemon and worker state. `reset` interrupts
-active and queued work and clears modules and pools; the next operation starts a
-fresh worker. `stop` shuts down both. These commands never start a missing daemon.
-By default, five minutes of inactivity shuts it down. Active and queued work
-prevent idle shutdown.
+`runnel server status` reports the server PID and database activity. `reset`
+closes pools, interrupts active and queued work, and clears cached script modules.
+`stop` shuts down the server and manager. `stop --force` can terminate a hung
+server. These lifecycle commands leave a missing server offline.
 
-Node caches script modules in the worker. After editing an already-used entry,
-an imported dependency, or a failed import, run `runnel daemon reset`. Changed
-entries fail with `ScriptChanged` until reset. Coordinate resets with other work
-using the same catalog. Reset and stop do not undo writes.
+The next database command recovers after a crash or version change. The server
+does not replay a request after an IPC disconnect. Interrupted writes can have an
+unknown outcome.
 
-After installing another Runnel version or rebuilding the CLI, stop the old
-daemon before running database work so its modules reload.
+Scripts have a separate process and use native MongoDB handles. After editing a
+loaded entry or its imports, run `runnel server reset` to reload them. Changed
+entries fail with `ScriptChanged` until the script process is reset or expires after
+30 seconds without queued or running scripts.
+Coordinate resets with anyone using the same catalog.
 
 ## Local operation history
 
-`runnel history` reads the most recent entries first without starting a daemon or
+`runnel history` reads the most recent entries first without starting a server or
 reading credentials. History is on by default for database operations submitted
-to the daemon. It retains the latest 1,000 entries in a private file below the
+to the server. It retains the latest 1,000 entries in a private file below the
 catalog directory, with a 1 MiB file cap. Each entry contains configured environment
 and connection names when resolved, the operation, its UTC start
 time, elapsed milliseconds, and a sanitized success/error outcome. Duration includes
@@ -312,7 +315,7 @@ requests rejected before submission do not add entries.
 
 History failures produce `warning: "HistoryUnavailable"` and a diagnostic on
 stderr. The database result and exit status stay intact. A corrupt history file
-is preserved for inspection. This is lightweight local history; a hard daemon
+is preserved for inspection. This is lightweight local history; a hard server
 kill or machine failure can leave an operation unrecorded, and an error outcome
 does not establish whether a writing pipeline completed before interruption.
 
@@ -354,7 +357,7 @@ Build at the repository root and invoke the compiled CLI:
 ```sh
 npm run build
 node apps/cli/dist/cli.js --help
-node apps/cli/dist/cli.js daemon stop
+node apps/cli/dist/cli.js server stop
 node apps/cli/dist/cli.js envs
 ```
 
@@ -373,18 +376,15 @@ runnel ui
 runnel ui --open
 ```
 
-`ui` runs in the foreground on an OS-assigned IPv4 loopback port. It starts only
-when requested. Browser opening requires `--open`; otherwise use the printed link.
-No OS-login service, detached UI, frontend dev server or runtime frontend build
-is installed. All Solid/Vite JavaScript, CSS and fonts ship inside the CLI tarball.
+`runnel ui` starts the local background server if needed, prints a one-time link,
+and exits. The server hosts the manager on an OS-assigned IPv4 loopback port. All
+Solid/Vite JavaScript, CSS and fonts ship inside the CLI tarball.
 
-A link pairs one browser once within 60 seconds. Its random code is in the URL
-fragment, which the page removes before making requests. Pairing creates an
-independent 15-minute session held only in browser memory. Refreshing or reopening
-the page requires a fresh link. Press Enter in the foreground terminal to issue
-one. Earlier unused links are invalidated. Sessions do not renew on polling.
-No cookies, browser storage, query-string secrets, remote assets or telemetry are
-used. Treat the terminal pairing link as a temporary secret.
+A link pairs one browser within 60 seconds. Its random code is in the URL
+fragment, which the page removes before making requests. Pairing creates a
+15-minute session held only in browser memory. Run `runnel ui` again for a fresh
+link. The manager keeps up to eight unused links. Sessions do not renew on
+polling. Treat the pairing link as a temporary secret.
 
 The HTTP listener accepts only its exact `127.0.0.1:port` Host and matching Origin.
 Authenticated reads can omit Origin for local HTTP clients; mutations require it.
@@ -402,7 +402,7 @@ cancel, navigation and session expiry; they are sent only in the bounded
 loopback JSON request body to the explicitly paired manager, then stored in the
 native OS vault. They do not enter URLs, logs, browser storage or error responses.
 
-Test connection and Discover databases explicitly use the registered worker
+Test connection and Discover databases explicitly use the registered
 target with existing operation deadlines and database-user permissions. Discovery
 is bounded to 1,000 names and may be denied even when other operations are allowed.
 No list permission is needed to save or use a known physical database. Replace
@@ -410,19 +410,14 @@ credential explicitly validates the new URI with a bounded live ping before the
 atomic replacement. A denied ping alone does not reject valid credentials;
 authentication failures do. Runnel adds no read/write approval gate.
 
-The page manages settings with the same bounds and application timing listed
-above. It shows daemon and worker state and offers two separate stops. Stop
-manager or Ctrl+C revokes sessions, closes the HTTP listener, and cancels active
-validation/inspection. An already-started vault/catalog transaction finishes
-before the manager exits. Stop database daemon interrupts active and queued
-database work without replay and leaves the manager available. Metadata/status
-polling reads no vault, starts no daemon/worker and holds no pools alive.
+The Runtime page shows the server PID and database activity. Stop manager revokes
+sessions and closes the listener. Already-started credential and catalog commits
+can finish. Close database pools interrupts active and queued database work and
+keeps the manager open. The next database operation reopens the pools.
 
-The manager's own idle timeout is 30 minutes after pairing or a human management
-action. Configuration/status reads do not extend it. The database daemon retains
-its separate five-minute default idle shutdown. A foreground manager alone uses
-one backend process; explicit database work adds the existing daemon and worker.
-The browser's own process count depends on its browser and installation.
+Browser sessions and pending login links keep the server available without
+keeping database pools alive. By default pools close after five minutes idle.
+The server exits after 30 minutes without a command or UI session.
 
 Client disconnects cancel pre-commit validation; atomic credential/catalog commits
 can complete after a response is lost. The page never retries mutations. Refresh
@@ -431,25 +426,7 @@ changes are checked against an opaque catalog revision inside the existing write
 lock, including credential-reference changes. A stale form receives a refresh
 error rather than overwriting newer state.
 
-Normal idle shutdown, Stop database daemon and reset use a private IPC shutdown
-request on every supported OS. The worker fences new requests and results, then
-awaits every owned pool's client close, including an active temporary inspection
-pool. It acknowledges whether close completed; the supervisor separately waits
-for the owned child to exit. Only successful close acknowledgement plus a clean
-exit without escalation proves a graceful shutdown. An acknowledgement alone,
-a failed close, a lost IPC channel, or a timeout does not prove driver cleanup.
-
-The normal grace window is two seconds. A hung close or broken channel triggers
-forced termination, and shutdown still waits for actual child exit. The worker
-also bounds orphan cleanup after its parent disconnects. Active operation
-cancellation, deadlines and malformed/crashed workers take the force path directly.
-Interrupted active and queued requests fail once without replay; database writes
-may already have occurred. A reset admits only newly submitted work after the old
-child exits. Status can show `stopping` while the owned child is still alive.
-
-Daemon stop acknowledgement follows owned-worker exit and pending history writes.
-A busy external history lock produces the existing HistoryUnavailable warning
-rather than blocking shutdown. The final socket-drain deadline starts after this
-work, so slow cleanup cannot discard a completed response or stop acknowledgement.
-Stop manager remains separate from Stop database daemon. There is no browser query
-or script editor. Interactive managed-laptop checks remain final user actions.
+On stop or reset, the server closes its MongoDB clients and asks the script
+process to close any native clients it holds. Script shutdown has a two-second
+grace period before forced termination. The server waits for the script process
+to exit. Stop acknowledges after cleanup and pending history writes.

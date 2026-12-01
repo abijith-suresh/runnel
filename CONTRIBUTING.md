@@ -24,8 +24,8 @@ only published package, `@abijith-suresh/runnel`. Its internal modules live unde
 | Path | What it is |
 | --- | --- |
 | `src/core/` | Provider-independent target selection. Biome rejects provider imports here. |
-| `src/providers/mongodb/` | MongoDB connection parsing and worker-owned client pools. |
-| `src/` | Catalog, daemon, worker, UI server and the `runnel` executable. |
+| `src/providers/mongodb/` | MongoDB connection parsing and server-owned client pools. |
+| `src/` | Catalog, background server, script worker, manager and the `runnel` executable. |
 | `ui/` | The Solid manager page, bundled by Vite into `dist/ui`. |
 
 `packages/ui` is `@runnel/ui`, the private UI kit that the local UI and the site
@@ -174,23 +174,22 @@ runnel --version
 
 The installer refuses existing paths and removes only the directory it created
 if it fails. Windows install paths cannot contain `&`, `%`, `^`, `!` or control
-characters, because npm's `.cmd` launcher cannot handle them. Run
-`runnel daemon stop` before switching installs.
+characters, because npm's `.cmd` launcher cannot handle them.
 
 To use the compiled CLI directly, run `npm run build` and then
-`node apps/cli/dist/cli.js`. After rebuilding, run `runnel daemon stop` so the
-worker reloads.
+`node apps/cli/dist/cli.js`. After rebuilding, run `runnel server stop` so the
+server reloads.
 
 Setup needs an interactive terminal and native credential storage: a session
 D-Bus and an unlocked Secret Service store such as GNOME Keyring on Linux, or
 Windows credential storage. Set an absolute private `RUNNEL_HOME` for an
-isolated catalog, and stop the test daemon before changing it.
+isolated catalog, and stop the test server before changing it.
 
 ```sh
 runnel add local
 runnel ls
 runnel find users -e local -d sandbox --limit 10
-runnel daemon stop
+runnel server stop
 ```
 
 `RUNNEL_TEST_MONGODB_PORT=<port> npm run check:mongodb` installs the tarball in a

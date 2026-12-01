@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import type { Db } from "mongodb";
+import { createServerOperations, scriptIdleTimeoutMs } from "../dist/server-operations.js";
+import { credentialStore } from "../dist/secrets.js";
+import { workerOperations } from "../dist/worker-operations.js";
+import { emptyCatalog } from "../dist/catalog.js";
+import { daemonCommand, executeWithDaemon, managerLink } from "../dist/daemon-client.js";
+import { serverExecArgv } from "../dist/server-process.js";
+import { readDaemonState } from "../dist/daemon-state.js";
+
+const list = { operation: "list", env: "local", db: "accounts" };
+const driver = fileURLToPath(new URL("./fixtures/server-driver.mjs", import.meta.url));
+const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+async function waitFor(check: () => Promise<boolean>) {
+  for (let i = 0; i < 200; i++) {
+    if (await check()) return;
+    await delay(25);
+  }
+  assert.fail("The lifecycle event did not occur");
+}
+async function home(t: TestContext, poolIdleTimeoutMs: number, idleTimeoutMs = 0) {
+  const directory = await mkdtemp(join(tmpdir(), "runnel-server-"));
+  t.after(async () => {
+    await daemonCommand(directory, "stop");
+    await rm(directory, { recursive: true, force: true });
+  });
+  await writeFile(
+    join(directory, "catalog.json"),
+    JSON.stringify({
+      ...emptyCatalog(),
+      settings: {
+        idleTimeoutMs,
+        poolIdleTimeoutMs,
+        scriptTimeoutMs: 300000,
+        historyEnabled: false,
+      },
+      environments: {
+        local: {
+          connections: {
+            primary: {
+              provider: "mongodb",
+              secretRef: "keyring:runnel/synthetic",
+              knownDatabases: ["accounts"],
+              refreshedAt: null,
+            },
+          },
+        },
+      },
+    })
+  );
+  return directory;
+}
+async function startDriver(t: TestContext, directory: string) {
+  const child = spawn(process.execPath, [...serverExecArgv, driver], {
+    env: { ...process.env, RUNNEL_HOME: directory },
+    stdio: "inherit",
+  });
+  const exit = new Promise<number | null>((resolve) => child.once("exit", resolve));
+  t.after(async () => {
+    await daemonCommand(directory, "stop");
+    child.kill("SIGKILL");
+    await exit;
+  });
+  await waitFor(
+    async () => (await readFile(join(directory, "ready"), "utf8").catch(() => "")).length > 0
+  );
+  return { pid: child.pid!, exit };
+}
+
+test("idle pools close in the server and the next command opens them in the same process", async (t) => {
+  const directory = await home(t, 120);
+  const { pid } = await startDriver(t, directory);
+  const events = () => readFile(join(directory, "pool-events"), "utf8");
+  assert((await executeWithDaemon(directory, list)).ok);
+  await waitFor(async () => (await events()).includes(`close ${pid}`));
+  assert((await executeWithDaemon(directory, list)).ok);
+  assert.equal((await readDaemonState(directory))?.pid, pid);
+  assert.match(await events(), new RegExp(`^open ${pid}\\nclose ${pid}\\nopen ${pid}\\n`));
+});
+
+test("a hung credential read times out and the next queued command succeeds", async (t) => {
+  const directory = await home(t, 0);
+  const path = join(directory, "catalog.json");
+  const catalog = JSON.parse(await readFile(path, "utf8"));
+  catalog.environments.hung = {
+    connections: {
+      primary: {
+        ...catalog.environments.local.connections.primary,
+        secretRef: "keyring:runnel/hung",
+      },
+    },
+  };
+  await writeFile(path, JSON.stringify(catalog));
+  const started = Promise.withResolvers<void>();
+  const interrupted = Promise.withResolvers<void>();
+  const store = credentialStore(async (key) => ({
+    setPassword: async () => {},
+    deleteCredential: async () => false,
+    async getPassword(signal) {
+      if (key !== "hung") return "mongodb://fixture.invalid/accounts";
+      started.resolve();
+      return new Promise((resolve) => {
+        signal?.addEventListener(
+          "abort",
+          () => {
+            interrupted.resolve();
+            resolve("mongodb://fixture.invalid/accounts");
+          },
+          { once: true }
+        );
+      });
+    },
+  }));
+  let driverCalls = 0;
+  const server = createServerOperations(directory, async () =>
+    workerOperations(
+      directory,
+      {
+        async database() {
+          driverCalls++;
+          return {
+            listCollections: () => ({
+              async *[Symbol.asyncIterator]() {
+                yield { name: "owned_collection", type: "collection" };
+              },
+              async close() {},
+            }),
+          } as unknown as Db;
+        },
+        async close() {},
+      },
+      store
+    )
+  );
+  t.after(() => server.stop());
+  const timed = server.execute({ ...list, env: "hung" }, 250);
+  await started.promise;
+  const next = server.execute(list);
+  const result = await timed;
+  assert(!result.ok && result.error.code === "OperationTimedOut");
+  await interrupted.promise;
+  assert((await next).ok);
+  assert.equal(driverCalls, 1);
+});
+
+test("disconnecting queued and active non-script clients cancels their work", async (t) => {
+  const directory = await home(t, 0);
+  const { pid } = await startDriver(t, directory);
+  const events = () => readFile(join(directory, "pool-events"), "utf8").catch(() => "");
+  const active = new AbortController();
+  const queued = new AbortController();
+  const query = { ...list, db: "driver-hang" };
+  const first = executeWithDaemon(directory, query, active.signal);
+  await waitFor(async () => (await events()).includes("driver-start"));
+  const second = executeWithDaemon(directory, query, queued.signal);
+  const queuedCount = async () => {
+    const reply = await daemonCommand(directory, "status");
+    return reply.ok && "worker" in reply.data ? reply.data.worker.queued : -1;
+  };
+  await waitFor(async () => (await queuedCount()) === 1);
+  queued.abort();
+  const secondResult = await second;
+  assert(!secondResult.ok && secondResult.error.code === "OperationCancelled");
+  await waitFor(async () => (await queuedCount()) === 0);
+  active.abort();
+  const firstResult = await first;
+  assert(!firstResult.ok && firstResult.error.code === "OperationCancelled");
+  await waitFor(async () => (await events()).includes("driver-abort"));
+  assert((await executeWithDaemon(directory, list)).ok);
+  assert.equal((await readDaemonState(directory))?.pid, pid);
+  assert.equal((await events()).match(/driver-start/g)?.length, 1);
+});
+
+test("a runaway script times out and the next command succeeds in the same server", async (t) => {
+  const directory = await home(t, 0);
+  const { pid } = await startDriver(t, directory);
+  const path = join(directory, "runaway.mjs");
+  const started = join(directory, "script-started");
+  await writeFile(
+    path,
+    `import { writeFileSync } from "node:fs";
+    export default function () {
+      writeFileSync(${JSON.stringify(started)}, String(process.pid));
+      while (true) {}
+    }`
+  );
+  const result = await executeWithDaemon(directory, {
+    operation: "run",
+    env: "local",
+    db: "accounts",
+    path,
+    timeoutMs: 500,
+  });
+  assert(!result.ok && result.error.code === "OperationTimedOut", JSON.stringify(result));
+  assert.notEqual(Number(await readFile(started, "utf8")), pid);
+  assert((await executeWithDaemon(directory, list)).ok);
+  assert.equal((await readDaemonState(directory))?.pid, pid);
+});
+
+test("UI pairing and assets come from the CLI server and a session holds it open", async (t) => {
+  const directory = await home(t, 100, 500);
+  const link = await managerLink(directory);
+  assert(link.ok && "url" in link.data && typeof link.data.url === "string");
+  const url = new URL(link.data.url);
+  const descriptor = await readDaemonState(directory);
+  assert(descriptor);
+  assert.equal(url.hostname, "127.0.0.1");
+  assert.equal((await fetch(url.origin)).status, 200);
+  const code = new URLSearchParams(url.hash.slice(1)).get("pair");
+  const options = {
+    method: "POST",
+    headers: { Origin: url.origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  };
+  const session = await fetch(`${url.origin}/api/session`, options);
+  assert.equal(session.status, 200);
+  const { token } = (await session.json()) as { token: string };
+  assert.equal((await fetch(`${url.origin}/api/session`, options)).status, 401);
+  await delay(650);
+  const headers = { Authorization: `Bearer ${token}` };
+  const status = await fetch(`${url.origin}/api/status`, { headers });
+  assert.equal(status.status, 200);
+  assert.equal(((await status.json()) as { pid: number }).pid, descriptor.pid);
+  const stopped = await fetch(`${url.origin}/api/operation`, {
+    ...options,
+    headers: { ...headers, ...options.headers },
+    body: JSON.stringify({ action: "stopManager" }),
+  });
+  assert.equal(stopped.status, 200);
+  await waitFor(async () => (await readDaemonState(directory)) === undefined);
+});
+
+test("Linux server budgets with a synthetic driver", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  const directory = await home(t, 100);
+  const coldHome = join(directory, "cold");
+  const start = performance.now();
+  const result = execFileSync(process.execPath, [executable, "ui"], {
+    env: { ...process.env, RUNNEL_HOME: coldHome },
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  const coldMs = performance.now() - start;
+  try {
+    assert.match(result, /http:\/\/127\.0\.0\.1:\d+\/#pair=/);
+  } finally {
+    await daemonCommand(coldHome, "stop");
+  }
+  const { pid } = await startDriver(t, directory);
+  const warm: number[] = [];
+  for (let i = 0; i < 25; i++) {
+    const rawStart = performance.now();
+    // Match the synthetic driver's one bounded async collection iteration.
+    for await (const item of [{ name: "owned_collection", type: "collection" }]) assert(item.name);
+    const rawMs = performance.now() - rawStart;
+    const requestStart = performance.now();
+    assert((await executeWithDaemon(directory, list)).ok);
+    warm.push(performance.now() - requestStart - rawMs);
+  }
+  await waitFor(async () =>
+    (await readFile(join(directory, "pool-events"), "utf8")).includes(`close ${pid}`)
+  );
+  const rss = () => {
+    const rows = execFileSync("ps", ["-eo", "pid=,ppid=,rss="], { encoding: "utf8" })
+      .trim()
+      .split("\n")
+      .map((row) => row.trim().split(/\s+/).map(Number) as [number, number, number]);
+    const treeRss = (root: number): number =>
+      rows.find(([id]) => id === root)![2] +
+      rows
+        .filter(([, parent]) => parent === root)
+        .reduce((sum, [child]) => sum + treeRss(child), 0);
+    return treeRss(pid) * 1024;
+  };
+  const idleRssBytes = rss();
+  const path = join(directory, "idle-script.mjs");
+  await writeFile(path, "export default () => true;");
+  assert(
+    (await executeWithDaemon(directory, { ...list, operation: "run", path, timeoutMs: 2000 })).ok
+  );
+  const recentScriptRss = rss();
+  await delay(scriptIdleTimeoutMs);
+  await waitFor(async () => {
+    const reply = await daemonCommand(directory, "status");
+    return reply.ok && "worker" in reply.data && reply.data.worker.pid === undefined;
+  });
+  const expiredScriptRss = rss();
+  const warmOverheadP95Ms = warm.sort((a, b) => a - b)[Math.ceil(warm.length * 0.95) - 1]!;
+  t.diagnostic(
+    `idle process tree RSS ${(idleRssBytes / 1e6).toFixed(2)} MB, warm IPC overhead p95 ${warmOverheadP95Ms.toFixed(2)} ms, cold CLI/UI start ${coldMs.toFixed(2)} ms`
+  );
+  assert(warmOverheadP95Ms < 50);
+  t.diagnostic(
+    `idle process tree after a recent script ${(recentScriptRss / 1e6).toFixed(2)} MB, after 30 s script expiry ${(expiredScriptRss / 1e6).toFixed(2)} MB`
+  );
+  assert(coldMs < 3000);
+});

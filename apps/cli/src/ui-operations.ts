@@ -12,6 +12,8 @@ import { type ManagerOperation, managerError } from "./ui-protocol.js";
 export type ManagerDependencies = {
   readonly secrets?: ReturnType<typeof credentialStore>;
   readonly execute?: typeof executeWithDaemon;
+  readonly status?: () => ReturnType<typeof daemonCommand>;
+  readonly closePools?: () => ReturnType<typeof daemonCommand>;
 };
 export async function managerConfiguration(directory: string) {
   return effectResult(
@@ -69,7 +71,7 @@ export async function managerOperation(
         execute
       );
     case "stopDaemon":
-      return daemonCommand(directory, "stop");
+      return dependencies.closePools?.() ?? daemonCommand(directory, "stop");
     case "stopManager":
       return { ok: true as const, data: { stopped: true } };
   }

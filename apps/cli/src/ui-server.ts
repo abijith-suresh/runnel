@@ -103,6 +103,7 @@ export type ManagerOptions = ManagerDependencies & {
   readonly idleTimeoutMs?: number;
   readonly sessionTimeoutMs?: number;
   readonly pairingTimeoutMs?: number;
+  readonly onActivity?: () => void;
 };
 const duration = (value: number | undefined, fallback: number) => {
   if (value === undefined) return fallback;
@@ -111,18 +112,18 @@ const duration = (value: number | undefined, fallback: number) => {
   return value;
 };
 
-/** Foreground, loopback-only HTTP manager. No database or vault access on startup. */
+/** Loopback-only HTTP manager. No database or vault access on startup. */
 export async function startManager(directory: string, options: ManagerOptions = {}) {
   const staticAssets = await assets();
   const idleMs = duration(options.idleTimeoutMs, 30 * 60 * 1000);
   const sessionMs = duration(options.sessionTimeoutMs, 15 * 60 * 1000);
   const pairingMs = duration(options.pairingTimeoutMs, 60 * 1000);
   const sessions = new Map<string, number>();
-  let pairing: { digest: string; expires: number } | undefined;
+  const pairing = new Map<string, number>();
   let origin = "";
   let stopping = false;
   let closing: Promise<void> | undefined;
-  let idle: NodeJS.Timeout;
+  let idle: NodeJS.Timeout | undefined;
   const active = new Map<AbortController, Promise<void>>();
   const sockets = new Set<Socket>();
   let resolveClosed: () => void;
@@ -130,6 +131,10 @@ export async function startManager(directory: string, options: ManagerOptions = 
     resolveClosed = resolve;
   });
   function touch() {
+    if (options.onActivity) {
+      options.onActivity();
+      return;
+    }
     clearTimeout(idle);
     idle = setTimeout(() => {
       void stop();
@@ -194,16 +199,12 @@ export async function startManager(directory: string, options: ManagerOptions = 
         fail(res, 400, "RequestInvalid");
         return;
       }
-      if (
-        !pairing ||
-        pairing.expires <= Date.now() ||
-        hash(code) !== pairing.digest ||
-        sessions.size >= 8
-      ) {
+      const digest = hash(code);
+      if ((pairing.get(digest) ?? 0) <= Date.now() || sessions.size >= 8) {
         fail(res, 401, "Unauthorized");
         return;
       }
-      pairing = undefined;
+      pairing.delete(digest);
       const token = random(),
         expiresAt = Date.now() + sessionMs;
       sessions.set(hash(token), expiresAt);
@@ -220,6 +221,7 @@ export async function startManager(directory: string, options: ManagerOptions = 
       fail(res, 401, "Unauthorized");
       return;
     }
+    options.onActivity?.();
     if (path === "/api/configuration" && req.method === "GET") {
       const config = await managerConfiguration(directory);
       if (config.ok) json(res, 200, config.data);
@@ -227,7 +229,7 @@ export async function startManager(directory: string, options: ManagerOptions = 
       return;
     }
     if (path === "/api/status" && req.method === "GET") {
-      const status = await daemonCommand(directory, "status");
+      const status = await (options.status?.() ?? daemonCommand(directory, "status"));
       if (status.ok) json(res, 200, status.data);
       else fail(res, 503, status.error.code);
       return;
@@ -338,7 +340,7 @@ export async function startManager(directory: string, options: ManagerOptions = 
     stopping = true;
     clearTimeout(idle);
     sessions.clear();
-    pairing = undefined;
+    pairing.clear();
     // Cancel validation/inspection and close the listener, but let atomic vault/catalog commits finish.
     for (const controller of active.keys()) controller.abort();
     const listenerClosed = new Promise<void>((resolve) => server.close(() => resolve()));
@@ -355,10 +357,19 @@ export async function startManager(directory: string, options: ManagerOptions = 
     origin,
     closed,
     stop,
+    activeUntil() {
+      return Math.max(0, ...pairing.values(), ...sessions.values());
+    },
+    hasRequests: () => active.size > 0,
     pairingUrl() {
       if (stopping) throw new Error("Manager is stopped");
       const code = random();
-      pairing = { digest: hash(code), expires: Date.now() + pairingMs };
+      const now = Date.now();
+      for (const [digest, expires] of pairing) if (expires <= now) pairing.delete(digest);
+      const oldest = pairing.keys().next().value;
+      if (pairing.size >= 8 && oldest) pairing.delete(oldest);
+      pairing.set(hash(code), now + pairingMs);
+      touch();
       return `${origin}/#pair=${code}`;
     },
   };

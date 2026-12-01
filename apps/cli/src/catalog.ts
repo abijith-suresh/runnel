@@ -27,6 +27,7 @@ const timeout = Schema.Number.check(
 );
 const settings = Schema.Struct({
   idleTimeoutMs: timeout,
+  poolIdleTimeoutMs: Schema.optionalKey(timeout),
   scriptTimeoutMs: timeout,
   historyEnabled: Schema.optionalKey(Schema.Boolean),
 });
@@ -59,7 +60,7 @@ const invalid = (): CatalogError => ({
 
 export const emptyCatalog = (): Catalog => ({
   schemaVersion: 3,
-  settings: { idleTimeoutMs: 300000, scriptTimeoutMs: 300000 },
+  settings: { idleTimeoutMs: 1800000, scriptTimeoutMs: 300000 },
   environments: {},
 });
 

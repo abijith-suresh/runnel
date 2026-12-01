@@ -47,14 +47,15 @@ test("settings and redacted configuration reads are offline and do not create mi
   const parent = fixture(t),
     home = join(parent, "absent");
   assert.deepEqual((await Effect.runPromise(getSettings(home))).settings, {
-    idleTimeoutMs: 300000,
+    idleTimeoutMs: 1800000,
+    poolIdleTimeoutMs: 300000,
     scriptTimeoutMs: 300000,
     historyEnabled: true,
   });
   const config = await Effect.runPromise(getConfiguration(home));
   assert.deepEqual(config.environments, []);
-  assert.equal(config.applies.idleTimeoutMs, "next-daemon-start");
-  for (const args of [["settings"], ["settings", "get"], ["config"], ["daemon", "status"]]) {
+  assert.equal(config.applies.idleTimeoutMs, "next-server-start");
+  for (const args of [["settings"], ["settings", "get"], ["config"], ["server", "status"]]) {
     const result = cli(home, args);
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.equal(JSON.parse(result.stdout).ok, true);
@@ -99,6 +100,7 @@ test("supported settings validate all fields before creating state or mutating e
     { historyEnabled: "false" },
     { historyEnabled: undefined },
     { idleTimeoutMs: -1 },
+    { poolIdleTimeoutMs: -1 },
     { idleTimeoutMs: 1.5 },
     { idleTimeoutMs: Infinity },
     { scriptTimeoutMs: NaN },
@@ -149,7 +151,7 @@ test("settings merge under the catalog lock and retain a concurrent environment 
   });
   assert.deepEqual(result.environments["other"], { connections: {} });
   assert(!existsSync(join(home, "daemon")));
-  for (const field of ["idleTimeoutMs", "scriptTimeoutMs"] as const) {
+  for (const field of ["idleTimeoutMs", "poolIdleTimeoutMs", "scriptTimeoutMs"] as const) {
     for (const value of [0, settingsLimits[field].maximum])
       assert.equal(
         (await Effect.runPromise(setSettings(home, { [field]: value }))).settings[field],
@@ -186,6 +188,7 @@ test("CLI settings parse exact milliseconds/booleans and reject unsupported or p
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.deepEqual(JSON.parse(result.stdout).data.settings, {
     idleTimeoutMs: 0,
+    poolIdleTimeoutMs: 300000,
     scriptTimeoutMs: 12345,
     historyEnabled: false,
   });

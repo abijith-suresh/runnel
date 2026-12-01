@@ -171,7 +171,7 @@ leave writes committed with their outcome unknown. Do not automatically rerun
 a script that may have written data. Inspect database state first.
 
 Modules are cached in the persistent worker. After editing a previously loaded
-entry, an imported dependency, or a failed import, use `runnel daemon reset`
+entry, an imported dependency, or a failed import, use `runnel server reset`
 before running it again. Entry changes can report `ScriptChanged`. Reset drops
 modules and pools and interrupts active and queued work without replay, so
 coordinate it with any other work using this catalog.
@@ -183,7 +183,7 @@ cause before retrying.
 
 CLI syntax diagnostics distinguish unknown commands/options, missing operands or
 option values, invalid actions, and unsupported flags. They go to stderr with
-exit status 1 and empty stdout, before catalog access, daemon activity, or stdin
+exit status 1 and empty stdout, before catalog access, server activity, or stdin
 reads. Follow the help pointer in the diagnostic. Help allows omitted operands
 but still rejects invalid actions and unsupported or malformed flags. Use
 `--option=<value>` for values starting with a dash, and `--` before operands
@@ -202,7 +202,7 @@ sign. `-e=local` selects the literal name `=local`.
 - `ResultTooLarge` or `ResultEncodingFailed`: return less data, use a projection,
   and remove unsupported values such as nested `undefined` from script results.
 - `ScriptChanged` or an import-related `ScriptInvalid`: fix the module and use
-  `runnel daemon reset` before another attempt.
+  `runnel server reset` before another attempt.
 - Credential or authentication failures: have the human check the registered
   connection, database-user permissions, and unlocked OS credential storage.
   For `SecretNotFound` or rejected credentials, use `runnel ls`
@@ -219,12 +219,12 @@ outcomes but cannot prove whether a write committed.
 
 ## Management
 
-Humans can run `runnel ui` for the bundled foreground loopback manager, or
+Run `runnel ui` for the bundled loopback manager, or
 `runnel ui --open` to explicitly open its one-use browser pairing link. Agents
 continue using these CLI operations. Opening/refreshing the manager is offline;
 registration needs only an environment name and hidden URI. Explicit tests,
 discovery and credential replacement may contact MongoDB. No browser query or
-script editor is provided. Stop manager and Stop database daemon are separate.
+script editor is provided. Stop manager revokes browser sessions. Close database pools releases connections.
 
 `runnel add ENV` asks a human for a connection string at one hidden terminal
 prompt. It saves the connection as `primary` without contacting MongoDB.
@@ -233,12 +233,14 @@ Use `runnel add ENV -c NAME` to choose the connection name.
 
 `runnel config` shows redacted configuration without URIs, secret references or
 credential-availability checks. `runnel settings` reads effective values, bounds
-and application timing. `runnel settings set --idle-timeout-ms 300000
---script-timeout-ms 60000 --history-enabled false` updates selected fields offline
+and application timing. `runnel settings set --idle-timeout-ms 1800000
+--pool-idle-timeout-ms 300000 --script-timeout-ms 60000 --history-enabled false`
+updates selected fields offline
 under the catalog lock. Supply one or more supported fields; durations are whole
-milliseconds and booleans are exactly `true` or `false`. Defaults are five minutes
-for both timeouts and history enabled. Zero disables the respective timeout.
-Idle settings apply at the next daemon start, script defaults to the next request
+milliseconds and booleans are exactly `true` or `false`. The server idle timeout
+defaults to 30 minutes. The pool idle and script timeouts default to five minutes.
+Zero disables the respective timeout. History is enabled by default.
+Idle settings apply at the next server start, script defaults to the next request
 without `--timeout`, and history settings to new submissions. Settings writes do
 not restart services or interrupt active work; existing history remains.
 
@@ -262,27 +264,26 @@ catalog commit succeeded and OS credential cleanup failed.
 runnel ls
 runnel ls --refresh
 runnel history
-runnel daemon status
-runnel daemon reset
-runnel daemon stop
+runnel server status
+runnel server reset
+runnel server stop
 ```
 
 Discovery omits credential references. History records sanitized operation
 outcomes and configured environment and connection names.
 Treat a `HistoryUnavailable` warning separately from the database result.
 
-Database operations start a local daemon on demand. `daemon status`, `reset`,
-and `stop` do not start a missing daemon. `reset` discards active and queued work
-without replay and clears cached modules and pools. `stop` shuts down the daemon.
-Normal idle/stop/reset asks the worker to close clients over private IPC and waits
-for actual child exit. The close acknowledgement alone is not proof of exit.
-Cleanup has a two-second grace window before force escalation. Active cancellation,
-deadlines or broken workers force termination without replay; writes may already
-have occurred. `stopping` means an owned child is still exiting.
-After installing another Runnel version, stop the old daemon before new database
-work. An idle daemon shuts down automatically.
+Database operations and `runnel ui` start the background server on demand.
+`server status`, `reset` and `stop` leave a missing server offline. `reset` clears
+pools and cached script modules. `stop` shuts down the server and manager. Use
+`runnel server stop --force` if the server is unresponsive.
+
+The server recovers from crashes and version changes on the next command.
+Requests interrupted after submission are not replayed. Writes may have already
+occurred. Pools close after five minutes idle by default. The server exits
+after 30 minutes without a command or UI session.
 
 For an isolated catalog, set `RUNNEL_HOME` to an absolute private directory.
-Stop its daemon before changing that variable. Use the platform's environment
+Stop its server before changing that variable. Use the platform's environment
 variable syntax; do not assume a particular home directory or shell. The guide
-and bundled skill need no catalog, credential storage, or running daemon.
+and bundled skill need no catalog, credential storage, or running server.

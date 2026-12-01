@@ -3,11 +3,12 @@ import { chmod, lstat, rm, rmdir } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { dirname } from "node:path";
 import * as Effect from "effect/Effect";
-import lockfile from "proper-lockfile";
 import { readCatalog } from "./catalog.js";
+import { probeEndpoint } from "./daemon-client.js";
 import { readFrame } from "./daemon-frame.js";
 import { type DaemonDescriptor, type DaemonResponse, decodeCommand } from "./daemon-protocol.js";
 import {
+  CorruptServerState,
   packageVersion,
   privateDirectory,
   readDaemonState,
@@ -17,14 +18,25 @@ import {
   writeDaemonState,
 } from "./daemon-state.js";
 import { createOperationHistory } from "./history.js";
+import { createServerOperations } from "./server-operations.js";
+import { acquireServerOwnership } from "./server-ownership.js";
+import type { startManager } from "./ui-server.js";
 import { bounded, failure } from "./worker-protocol.js";
 import { createWorkerSupervisor } from "./worker-supervisor.js";
 
-export async function startDaemon(directory: string, options: { workerEntrypoint?: URL } = {}) {
+export async function startDaemon(
+  directory: string,
+  options: {
+    workerEntrypoint?: URL;
+    openOperations?: Parameters<typeof createServerOperations>[1];
+    instance?: string;
+    scriptEntrypoint?: URL;
+  } = {}
+) {
   const runtime = await runtimeDirectory(directory, true);
-  const instance = randomUUID();
+  const instance = options.instance ?? randomUUID();
   const descriptor: DaemonDescriptor = {
-    protocol: 1,
+    protocol: 2,
     instance,
     endpoint: socketPath(runtime, instance),
     token: randomBytes(32).toString("hex"),
@@ -33,22 +45,20 @@ export async function startDaemon(directory: string, options: { workerEntrypoint
   };
   let stop: ((afterWorker?: () => void) => Promise<void>) | undefined;
   let compromised = false;
-  const release = await lockfile.lock(runtime, {
-    stale: 10000,
-    update: 3000,
-    retries: { retries: 120, minTimeout: 100, maxTimeout: 100, factor: 1 },
-    onCompromised: () => {
-      compromised = true;
-      void stop?.();
-    },
+  const release = await acquireServerOwnership(directory, runtime, () => {
+    compromised = true;
+    void stop?.();
   });
-  const worker = createWorkerSupervisor(
-    directory,
-    options.workerEntrypoint ? { entrypoint: options.workerEntrypoint } : {}
-  );
+  const worker = options.workerEntrypoint
+    ? createWorkerSupervisor(directory, { entrypoint: options.workerEntrypoint })
+    : createServerOperations(directory, options.openOperations, options.scriptEntrypoint);
+  let manager: Awaited<ReturnType<typeof startManager>> | undefined;
+  let openingManager: ReturnType<typeof startManager> | undefined;
+  let poolReset: Promise<unknown> | undefined;
   const history = createOperationHistory(directory, worker);
   const sockets = new Set<Socket>();
   let idle: NodeJS.Timeout | undefined;
+  let poolIdle: NodeJS.Timeout | undefined;
   let closing: Promise<void> | undefined;
   let inFlight = 0;
   let closed!: () => void;
@@ -79,52 +89,42 @@ export async function startDaemon(directory: string, options: { workerEntrypoint
         try {
           command = decodeCommand(input);
         } catch {
-          respond(failure("RequestInvalid", "The daemon request is invalid."));
+          respond(failure("RequestInvalid", "The server request is invalid."));
           return;
         }
         if (
           !timingSafeEqual(Buffer.from(command.token, "hex"), Buffer.from(descriptor.token, "hex"))
         ) {
           respond(
-            failure("DaemonAuthenticationFailed", "Cannot authenticate with the Runnel daemon.")
+            failure("DaemonAuthenticationFailed", "Cannot authenticate with the Runnel server.")
           );
           return;
         }
         socket.setTimeout(0);
         if (closing) {
-          respond(failure("DaemonStopping", "The Runnel daemon is stopping."));
+          respond(failure("DaemonStopping", "The Runnel server is stopping."));
           return;
         }
         if (command.action === "status") {
-          const { pid, ...status } = worker.status();
-          respond({
-            ok: true,
-            data: {
-              running: true,
-              pid: process.pid,
-              version: descriptor.version,
-              worker: { ...status, ...(pid === undefined ? {} : { pid }) },
-            },
-          });
+          // The stable, authenticated handshake also works with the older status dialect.
+          respond(status());
         } else if (command.action === "stop") {
           void stop?.(() => respond({ ok: true, data: { stopped: true } }));
         } else {
           inFlight++;
           if (idle) clearTimeout(idle);
+          if (poolIdle) clearTimeout(poolIdle);
           try {
+            await poolReset;
             if (command.action === "reset") {
               await worker.reset();
               respond({ ok: true, data: { reset: true } });
+            } else if (command.action === "ui") {
+              respond({ ok: true, data: { url: await pairingUrl() } });
             } else if (command.action === "execute") {
               const controller = new AbortController();
               const disconnected = () => controller.abort();
-              if (
-                typeof command.request === "object" &&
-                command.request !== null &&
-                "operation" in command.request &&
-                ["run", "inspect", "inspectConnection"].includes(String(command.request.operation))
-              )
-                socket.once("close", disconnected);
+              socket.once("close", disconnected);
               if (socket.destroyed) controller.abort();
               try {
                 const { result, historyFailed } = await history.execute(
@@ -139,12 +139,15 @@ export async function startDaemon(directory: string, options: { workerEntrypoint
             }
           } finally {
             inFlight--;
+            lastActivity = Date.now();
             armIdle();
+            armPoolIdle();
           }
         }
       })
       .catch(() => socket.destroy());
   });
+  let bound = false;
   const stopListening = () =>
     new Promise<void>((resolve) => {
       if (!server.listening) {
@@ -156,11 +159,12 @@ export async function startDaemon(directory: string, options: { workerEntrypoint
   stop = (afterWorker) => {
     if (closing) return closing;
     if (idle) clearTimeout(idle);
+    if (poolIdle) clearTimeout(poolIdle);
     closing = (async () => {
       // Stop accepting first; pending operation failures can still reach attached clients.
       const listening = stopListening();
       try {
-        await worker.stop();
+        await Promise.allSettled([worker.stop(), openingManager?.then((ui) => ui.stop())]);
         await history.flush();
         afterWorker?.();
         // Start the socket drain deadline after worker close/history, so slow cleanup cannot
@@ -174,7 +178,7 @@ export async function startDaemon(directory: string, options: { workerEntrypoint
         await removeDaemonState(directory, instance).catch(() => undefined);
         // A /tmp fallback socket lives outside the runtime directory; remove it and its
         // now-empty private directory so normal exits leave nothing behind.
-        if (process.platform !== "win32" && dirname(descriptor.endpoint) !== runtime) {
+        if (bound && process.platform !== "win32" && dirname(descriptor.endpoint) !== runtime) {
           await rm(descriptor.endpoint, { force: true }).catch(() => undefined);
           await rmdir(dirname(descriptor.endpoint)).catch(() => undefined);
         }
@@ -184,26 +188,111 @@ export async function startDaemon(directory: string, options: { workerEntrypoint
     })();
     return closing;
   };
-  let idleTimeoutMs = 300000;
+  let idleTimeoutMs = 1800000;
+  let poolIdleTimeoutMs = 300000;
+  let lastActivity = Date.now();
   const armIdle = () => {
     if (idle) clearTimeout(idle);
-    if (!closing && inFlight === 0 && idleTimeoutMs > 0)
-      idle = setTimeout(() => void stop?.(), idleTimeoutMs);
+    if (closing || inFlight !== 0 || idleTimeoutMs === 0) return;
+    const remaining =
+      Math.max(lastActivity, manager?.activeUntil() ?? 0) + idleTimeoutMs - Date.now();
+    idle = setTimeout(
+      () => {
+        if (manager?.hasRequests()) {
+          idle = setTimeout(armIdle, 100);
+        } else if (remaining > 2147483647) {
+          armIdle();
+        } else {
+          void stop?.();
+        }
+      },
+      Math.max(1, Math.min(remaining, 2147483647))
+    );
+  };
+  const armPoolIdle = () => {
+    if (poolIdle) clearTimeout(poolIdle);
+    if (closing || inFlight !== 0 || poolIdleTimeoutMs === 0) return;
+    poolIdle = setTimeout(() => {
+      if ("closeIdlePools" in worker) void worker.closeIdlePools();
+      else {
+        poolReset = worker.reset().finally(() => {
+          poolReset = undefined;
+        });
+      }
+    }, poolIdleTimeoutMs);
+  };
+  const status = (): DaemonResponse => {
+    const { pid, ...activity } = worker.status();
+    return {
+      ok: true,
+      data: {
+        running: true,
+        pid: process.pid,
+        version: descriptor.version,
+        protocol: descriptor.protocol,
+        worker: { ...activity, ...(pid === undefined ? {} : { pid }) },
+      },
+    };
+  };
+  const pairingUrl = async () => {
+    openingManager ??= import("./ui-server.js")
+      .then(({ startManager }) =>
+        startManager(directory, {
+          status: async () => status(),
+          onActivity: () => {
+            lastActivity = Date.now();
+            armIdle();
+          },
+          closePools: async () => {
+            await worker.reset();
+            return { ok: true, data: { stopped: true } };
+          },
+          execute: async (_directory, request, signal) => {
+            inFlight++;
+            if (poolIdle) clearTimeout(poolIdle);
+            try {
+              await poolReset;
+              return (await history.execute(request, signal)).result;
+            } finally {
+              inFlight--;
+              lastActivity = Date.now();
+              armIdle();
+              armPoolIdle();
+            }
+          },
+        })
+      )
+      .then(
+        (ui) => {
+          manager = ui;
+          void ui.closed.then(() => {
+            manager = undefined;
+            openingManager = undefined;
+            armIdle();
+          });
+          return ui;
+        },
+        (error) => {
+          openingManager = undefined;
+          throw error;
+        }
+      );
+    return (await openingManager).pairingUrl();
   };
   server.on("error", () => void stop?.());
   try {
-    // A stale lock never authorizes killing or replacing a live descriptor PID.
-    const previous = await readDaemonState(directory);
-    if (previous) {
-      try {
-        process.kill(previous.pid, 0);
-        throw new Error("A daemon process is already present.");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
-    }
+    const previous = await readDaemonState(directory).catch((error) => {
+      if (!(error instanceof CorruptServerState)) throw error;
+      return undefined;
+    });
+    if (await probeEndpoint(previous?.endpoint ?? descriptor.endpoint))
+      throw new Error("A Runnel server already owns the endpoint.");
+    // Under the ownership lock, remove the retired descriptor before publishing the new one.
+    // Windows can reject renaming over an existing file during a concurrent read.
+    if (previous) await removeDaemonState(directory, previous.instance);
     const catalog = await Effect.runPromise(readCatalog(directory));
     idleTimeoutMs = catalog.settings.idleTimeoutMs;
+    poolIdleTimeoutMs = catalog.settings.poolIdleTimeoutMs ?? 300000;
     if (process.platform !== "win32") {
       await privateDirectory(dirname(descriptor.endpoint));
       try {
@@ -218,6 +307,7 @@ export async function startDaemon(directory: string, options: { workerEntrypoint
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen({ path: descriptor.endpoint, readableAll: false, writableAll: false }, () => {
+        bound = true;
         server.off("error", reject);
         resolve();
       });

@@ -123,14 +123,17 @@ export async function executeQuery(
   request: QueryOperation,
   env: string,
   db: string,
-  prepared: ReturnType<typeof prepareQuery>
+  prepared: ReturnType<typeof prepareQuery>,
+  signal?: AbortSignal
 ): Promise<WorkerResult> {
+  signal?.throwIfAborted();
+  const options = { timeoutMS: 10000, ...(signal ? { signal } : {}) };
   const format = request.format ?? "ejson";
   const base = { env, db, collection: request.collection, format };
   const collection = handle.collection(request.collection, { promoteValues: false });
   if (request.operation === "count") {
     const cursor = collection.aggregate([{ $match: prepared.filter ?? {} }, { $count: "count" }], {
-      timeoutMS: 10000,
+      ...options,
       promoteValues: false,
     });
     try {
@@ -164,7 +167,7 @@ export async function executeQuery(
   if (request.operation === "describe") {
     const metadataCursor = handle.listCollections(
       { name: request.collection },
-      { timeoutMS: 10000, promoteValues: false }
+      { ...options, promoteValues: false }
     );
     let metadata: Schema.JsonObject;
     try {
@@ -181,11 +184,12 @@ export async function executeQuery(
         "ResultTooLarge",
         "Collection metadata exceeds the 512 KiB result budget."
       );
+    signal?.throwIfAborted();
     const indexes =
       metadata["type"] === "view"
         ? { documents: [], truncated: false }
         : await collect(
-            collection.listIndexes({ timeoutMS: 10000, promoteValues: false }),
+            collection.listIndexes({ ...options, promoteValues: false }),
             queryMaximumDocuments,
             format,
             queryResultBytes - size
@@ -209,13 +213,13 @@ export async function executeQuery(
           limit: limit + 1,
           skip: request.skip ?? 0,
           batchSize: Math.min(limit + 1, 100),
-          timeoutMS: 10000,
+          ...options,
           ...(prepared.projection === undefined ? {} : { projection: prepared.projection }),
           ...(prepared.sort === undefined ? {} : { sort: prepared.sort }),
         })
       : collection.aggregate(prepared.pipeline ?? [], {
           batchSize: Math.min(limit + 1, 100),
-          timeoutMS: 10000,
+          ...options,
         });
   const result = await collect(cursor, limit, format);
   return {

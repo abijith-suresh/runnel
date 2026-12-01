@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { constants, readFileSync } from "node:fs";
 import { chmod, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { type DaemonDescriptor, decodeDescriptor } from "./daemon-protocol.js";
 
 export const daemonStateError = () => ({
@@ -49,21 +49,33 @@ export async function runtimeDirectory(directory: string, create = false): Promi
   }
   return runtime;
 }
+function fallbackName(runtime: string) {
+  const hash = createHash("sha256").update(runtime).digest("hex").slice(0, 20);
+  return `runnel-${process.getuid?.() ?? "user"}-${hash}`;
+}
+
 export function socketPath(runtime: string, instance: string): string {
   if (process.platform === "win32") return `\\\\.\\pipe\\runnel-${instance}`;
   const direct = join(runtime, "socket");
   if (Buffer.byteLength(direct) < 100) return direct;
-  // Unix socket paths are limited to about 100 bytes. A long TMPDIR (common on macOS
-  // and in sandboxes) would overflow too, so fall back to /tmp. The daemon creates
-  // the directory itself and refuses one owned by another user.
-  const hash = createHash("sha256").update(runtime).digest("hex").slice(0, 20);
-  const name = `runnel-${process.getuid?.() ?? "user"}-${hash}`;
-  for (const base of [tmpdir(), "/tmp"]) {
-    const fallback = join(base, name, "socket");
-    if (Buffer.byteLength(fallback) < 100) return fallback;
-  }
-  throw daemonStateError();
+  // A fixed private fallback lets callers with different TMPDIR values reach the same server.
+  return join("/tmp", fallbackName(runtime), "socket");
 }
+
+export const serverLockStaleMs = 5000;
+
+export async function serverLockHeld(directory: string) {
+  try {
+    const info = await lstat(`${await runtimeDirectory(directory)}.lock`);
+    return info.mtimeMs >= Date.now() - serverLockStaleMs;
+  } catch (error) {
+    if (missing(error)) return false;
+    throw error;
+  }
+}
+
+export class CorruptServerState extends Error {}
+
 export async function readDaemonState(directory: string): Promise<DaemonDescriptor | undefined> {
   let file: Awaited<ReturnType<typeof open>> | undefined;
   try {
@@ -76,25 +88,66 @@ export async function readDaemonState(directory: string): Promise<DaemonDescript
     const info = await file.stat();
     if (
       !info.isFile() ||
-      info.size > 4096 ||
       (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))
     )
       throw daemonStateError();
+    if (info.size > 4096) throw new CorruptServerState();
     const bytes = Buffer.alloc(4097);
     const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-    if (bytesRead > 4096) throw daemonStateError();
-    const descriptor = decodeDescriptor(
-      JSON.parse(bytes.toString("utf8", 0, bytesRead)) as unknown
-    );
-    if (descriptor.endpoint !== socketPath(runtime, descriptor.instance)) throw daemonStateError();
+    if (bytesRead > 4096) throw new CorruptServerState();
+    let descriptor: DaemonDescriptor;
+    try {
+      descriptor = decodeDescriptor(JSON.parse(bytes.toString("utf8", 0, bytesRead)) as unknown);
+    } catch {
+      throw new CorruptServerState();
+    }
+    if (descriptor.endpoint !== socketPath(runtime, descriptor.instance)) {
+      // Protocol 1 could put its private fallback below a different caller's TMPDIR.
+      const parent = dirname(descriptor.endpoint);
+      if (
+        process.platform === "win32" ||
+        descriptor.protocol !== 1 ||
+        !isAbsolute(descriptor.endpoint) ||
+        Buffer.byteLength(descriptor.endpoint) >= 100 ||
+        basename(parent) !== fallbackName(runtime) ||
+        basename(descriptor.endpoint) !== "socket"
+      )
+        throw new CorruptServerState();
+      const endpointDirectory = await lstat(parent);
+      if (
+        !endpointDirectory.isDirectory() ||
+        (process.getuid &&
+          (endpointDirectory.uid !== process.getuid() || (endpointDirectory.mode & 0o077) !== 0))
+      )
+        throw daemonStateError();
+    }
     return descriptor;
   } catch (error) {
     if (missing(error)) return undefined;
+    if (error instanceof CorruptServerState) throw error;
     throw daemonStateError();
   } finally {
     await file?.close();
   }
 }
+/** Windows readers can briefly hold handles that prevent replacing a file. */
+async function updateStateFile(update: () => Promise<void>) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await update();
+      return;
+    } catch (error) {
+      if (
+        process.platform !== "win32" ||
+        attempt >= 10 ||
+        !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")
+      )
+        throw error;
+      await delay(25 * (attempt + 1));
+    }
+  }
+}
+
 export async function writeDaemonState(
   runtime: string,
   descriptor: DaemonDescriptor
@@ -115,13 +168,14 @@ export async function writeDaemonState(
     } finally {
       await file.close();
     }
-    await rename(temporary, destination);
+    await updateStateFile(() => rename(temporary, destination));
   } finally {
     await rm(temporary, { force: true }).catch(() => undefined);
   }
 }
 export async function removeDaemonState(directory: string, instance: string): Promise<void> {
   const descriptor = await readDaemonState(directory);
-  if (descriptor?.instance === instance)
-    await rm(join(await runtimeDirectory(directory), "daemon.json"), { force: true });
+  if (descriptor?.instance !== instance) return;
+  const path = join(await runtimeDirectory(directory), "daemon.json");
+  await updateStateFile(() => rm(path, { force: true }));
 }

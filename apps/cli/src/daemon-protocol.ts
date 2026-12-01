@@ -6,7 +6,7 @@ const positive = Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0));
 const token = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const uuid = Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/));
 const descriptorSchema = Schema.Struct({
-  protocol: Schema.Literal(1),
+  protocol: positive,
   endpoint: text,
   token,
   instance: uuid,
@@ -15,7 +15,7 @@ const descriptorSchema = Schema.Struct({
 });
 export type DaemonDescriptor = typeof descriptorSchema.Type;
 const commandSchema = Schema.Union([
-  Schema.Struct({ token, action: Schema.Literals(["status", "reset", "stop"]) }),
+  Schema.Struct({ token, action: Schema.Literals(["status", "reset", "stop", "ui"]) }),
   Schema.Struct({ token, action: Schema.Literal("execute"), request: Schema.Unknown }),
 ]);
 export type DaemonCommand = typeof commandSchema.Type;
@@ -36,10 +36,12 @@ const responseSchema = Schema.Union([
       Schema.Struct({ running: Schema.Literal(false) }),
       Schema.Struct({ reset: Schema.Literal(true) }),
       Schema.Struct({ stopped: Schema.Literal(true) }),
+      Schema.Struct({ url: text }),
       Schema.Struct({
         running: Schema.Literal(true),
         pid: positive,
         version: text,
+        protocol: Schema.optionalKey(positive),
         worker: Schema.Struct({
           state: Schema.Literals(["idle", "running", "stopped", "stopping", "restarting"]),
           pid: Schema.optionalKey(positive),
@@ -51,9 +53,7 @@ const responseSchema = Schema.Union([
   }),
 ]);
 export type DaemonResponse = typeof responseSchema.Type;
-export const decodeDescriptor = Schema.decodeUnknownSync(descriptorSchema, {
-  onExcessProperty: "error",
-});
+export const decodeDescriptor = Schema.decodeUnknownSync(descriptorSchema);
 export function decodeCommand(input: unknown): DaemonCommand {
   bounded(input);
   return Schema.decodeUnknownSync(commandSchema, { onExcessProperty: "error" })(input);

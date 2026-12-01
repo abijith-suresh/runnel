@@ -23,11 +23,19 @@ export interface ProviderDatabase extends ProviderConnection {
 
 /** Worker-owned provider. Native handles stay inside the provider. */
 export interface Provider extends RegistrationProvider {
-  test(connection: ProviderConnection): Promise<void>;
-  listDatabases(connection: ProviderConnection): Promise<DatabaseNames>;
-  listCollections(database: ProviderDatabase): Promise<WorkerResult>;
-  describe(database: ProviderDatabase, request: Operation<"describe">): Promise<WorkerResult>;
-  query(request: NativeQuery, database: () => Promise<ProviderDatabase>): Promise<WorkerResult>;
+  test(connection: ProviderConnection, signal?: AbortSignal): Promise<void>;
+  listDatabases(connection: ProviderConnection, signal?: AbortSignal): Promise<DatabaseNames>;
+  listCollections(database: ProviderDatabase, signal?: AbortSignal): Promise<WorkerResult>;
+  describe(
+    database: ProviderDatabase,
+    request: Operation<"describe">,
+    signal?: AbortSignal
+  ): Promise<WorkerResult>;
+  query(
+    request: NativeQuery,
+    database: () => Promise<ProviderDatabase>,
+    signal?: AbortSignal
+  ): Promise<WorkerResult>;
   runScript(
     database: ProviderDatabase,
     request: Operation<"run">,

@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { emptyCatalog } from "../dist/catalog.js";
 import { daemonCommand, daemonExchange, executeWithDaemon } from "../dist/daemon-client.js";
 import { readFrame } from "../dist/daemon-frame.js";
-import type { DaemonResponse } from "../dist/daemon-protocol.js";
+import type { DaemonDescriptor, DaemonResponse } from "../dist/daemon-protocol.js";
+import { instanceArgument } from "../dist/server-process.js";
+import { randomUUID } from "node:crypto";
 import { startDaemon } from "../dist/daemon-server.js";
 import {
   packageVersion,
@@ -39,11 +41,11 @@ function errorCode(result: DaemonResponse) {
   assert(!result.ok);
   return result.error.code;
 }
-async function run(directory: string, args: string[]) {
+async function run(directory: string, args: string[], env: NodeJS.ProcessEnv = {}) {
   return new Promise<{ status: number | null; stdout: string; stderr: string }>(
     (resolve, reject) => {
       const child = spawn(process.execPath, [executable, ...args], {
-        env: { ...process.env, RUNNEL_HOME: directory },
+        env: { ...process.env, ...env, RUNNEL_HOME: directory },
         stdio: ["ignore", "pipe", "pipe"],
       });
       let stdout = "";
@@ -60,11 +62,18 @@ async function run(directory: string, args: string[]) {
   );
 }
 
+function uiOrigin(result: Awaited<ReturnType<typeof run>>) {
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const link = result.stdout.match(/http:\/\/127\.0\.0\.1:\d+\/#pair=[a-f0-9]{64}/);
+  assert(link);
+  return new URL(link[0]).origin;
+}
+
 test("offline lifecycle commands and missing environment do not start or create a daemon", async () => {
   const directory = join(tmpdir(), `runnel-absent-${process.pid}-${Date.now()}`);
   try {
     for (const action of ["status", "reset", "stop"] as const) {
-      const result = await run(directory, ["daemon", action]);
+      const result = await run(directory, ["server", action]);
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), { ok: true, data: { running: false } });
     }
@@ -109,65 +118,65 @@ test("daemon authenticates private requests, retains a worker, resets and shuts 
     await cleanup();
   }
 });
-test("idle shutdown waits for active and queued work and status does not keep it alive", async () => {
-  const { directory, cleanup } = await fixture(100);
-  const daemon = await startDaemon(directory, { workerEntrypoint });
+test("idle shutdown waits for active and queued work and status does not keep it alive", {
+  timeout: 8000,
+}, async () => {
+  const idleTimeout = 500;
+  const { directory, cleanup } = await fixture(idleTimeout);
+  const active = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const daemon = await startDaemon(directory, {
+    openOperations: async () => ({
+      async execute() {
+        active.resolve();
+        await release.promise;
+        return { ok: true, data: { databases: [], truncated: false } };
+      },
+      async close() {},
+    }),
+  });
+  const operation = { action: "execute", request: { operation: "list", env: "slow" } } as const;
   try {
-    const first = daemonExchange(daemon.descriptor, {
-      action: "execute",
-      request: { operation: "list", env: "slow" },
-    });
-    const second = daemonExchange(daemon.descriptor, {
-      action: "execute",
-      request: { operation: "list", env: "slow" },
-    });
-    await delay(180);
-    assert(status(await daemonCommand(directory, "status")).worker.active);
-    assert((await first).ok);
-    assert((await second).ok);
-    for (let attempt = 0; attempt < 20 && (await readDaemonState(directory)); attempt++) {
-      await daemonCommand(directory, "status");
-      await delay(20);
+    const first = daemonExchange(daemon.descriptor, operation);
+    void first.catch(() => active.resolve());
+    await active.promise;
+    const second = daemonExchange(daemon.descriptor, operation);
+    const pending = Promise.all([first, second]);
+    void pending.catch(() => {});
+    await delay(idleTimeout + 50);
+    const work = status(await daemonCommand(directory, "status")).worker;
+    assert(work.active);
+    assert.equal(work.queued, 1);
+    release.resolve();
+    assert((await pending).every((result) => result.ok));
+    const polling = setInterval(() => void daemonCommand(directory, "status"), 25);
+    try {
+      await daemon.closed;
+    } finally {
+      clearInterval(polling);
     }
-    await daemon.closed;
     assert.equal(await readDaemonState(directory), undefined);
   } finally {
+    release.resolve();
     await daemon.stop();
     await cleanup();
   }
 });
-test("concurrent CLI startup converges on one detached daemon and worker", async () => {
+test("concurrent UI commands converge on one detached server", async () => {
   const { directory, cleanup } = await fixture();
   try {
-    const results = await Promise.all(
-      Array.from({ length: 2 }, () =>
-        run(directory, ["list", "-e", "unknown", "-c", "primary", "-d", "accounts"])
-      )
-    );
-    for (const result of results) {
-      assert.equal(result.status, 1, result.stderr);
-      assert.equal(JSON.parse(result.stdout).error.code, "EnvironmentNotFound");
-      assert.equal(result.stderr, "");
-    }
+    const results = await Promise.all(Array.from({ length: 2 }, () => run(directory, ["ui"])));
+    const origins = results.map(uiOrigin);
+    assert.equal(origins[0], origins[1]);
     const current = status(await daemonCommand(directory, "status"));
     assert(current.pid !== process.pid);
-    assert(current.worker.pid);
-    const later = await run(directory, [
-      "list",
-      "-e",
-      "unknown",
-      "-c",
-      "primary",
-      "-d",
-      "accounts",
-    ]);
-    assert.equal(later.status, 1);
+    assert.equal(current.worker.pid, undefined);
+    assert.equal(uiOrigin(await run(directory, ["ui"])), origins[0]);
     const repeated = status(await daemonCommand(directory, "status"));
     assert.equal(repeated.pid, current.pid);
     assert.equal(repeated.worker.pid, current.worker.pid);
   } finally {
     await daemonCommand(directory, "stop");
-    await delay(100);
     await cleanup();
   }
 });
@@ -234,7 +243,7 @@ test("a lost result reports an unknown outcome and never replays the submitted r
   const runtime = await runtimeDirectory(directory, true);
   const instance = "a".repeat(36);
   const descriptor = {
-    protocol: 1 as const,
+    protocol: 2,
     instance,
     endpoint: socketPath(runtime, instance),
     token: "1".repeat(64),
@@ -251,7 +260,7 @@ test("a lost result reports an unknown outcome and never replays the submitted r
         if (command.action === "status") {
           await delay(30);
           socket.end(
-            `${JSON.stringify({ ok: true, data: { running: true, pid: process.pid, version: packageVersion(), worker: { state: "idle", active: false, queued: 0 } } })}\n`
+            `${JSON.stringify({ ok: true, data: { running: true, pid: process.pid, version: packageVersion(), protocol: 2, worker: { state: "idle", active: false, queued: 0 } } })}\n`
           );
         } else {
           executions++;
@@ -282,26 +291,223 @@ test("a lost result reports an unknown outcome and never replays the submitted r
   }
 });
 
-test("incompatible daemon versions refuse database work while lifecycle commands remain usable", async () => {
-  const { directory, cleanup } = await fixture();
-  const daemon = await startDaemon(directory, { workerEntrypoint });
-  try {
-    await writeDaemonState(await runtimeDirectory(directory), {
-      ...daemon.descriptor,
-      version: "0.0.42",
+test("older and newer protocols are replaced before strict response decoding", async () => {
+  for (const protocol of [1, 42]) {
+    const { directory, cleanup } = await fixture();
+    const runtime = await runtimeDirectory(directory, true);
+    const instance = randomUUID();
+    const descriptor = {
+      protocol,
+      instance,
+      endpoint: socketPath(runtime, instance),
+      token: "1".repeat(64),
+      pid: process.pid,
+      version: protocol === 1 ? "0.0.0-old" : "0.0.42",
+    };
+    let stopped = false;
+    const fake = createServer((socket) => {
+      socket.on("error", () => {});
+      void readFrame(socket)
+        .then((input) => {
+          const command = input as { action: string; token: string };
+          assert.equal(command.token, descriptor.token);
+          if (command.action === "stop") {
+            stopped = true;
+            fake.close();
+            socket.end('{"ok":true,"data":{"stopped":true,"additionalField":true}}\n');
+            return;
+          }
+          assert.equal(command.action, "status");
+          socket.end(
+            `${JSON.stringify({
+              ok: true,
+              data: {
+                running: true,
+                pid: process.pid,
+                version: descriptor.version,
+                protocol,
+                additionalField: true,
+              },
+            })}\n`
+          );
+        })
+        .catch(() => socket.destroy());
     });
-    assert.equal(
-      errorCode(await executeWithDaemon(directory, { operation: "list", env: "x" })),
-      "DaemonVersionMismatch"
-    );
-    assert.equal(status(await daemonCommand(directory, "status")).worker.state, "idle");
-    assert.deepEqual(await daemonCommand(directory, "reset"), { ok: true, data: { reset: true } });
-    assert.equal(
-      errorCode(await executeWithDaemon(directory, { operation: "invalid" })),
-      "RequestInvalid"
-    );
+    try {
+      if (process.platform !== "win32") await privateDirectory(dirname(descriptor.endpoint));
+      await new Promise<void>((resolve) => fake.listen(descriptor.endpoint, resolve));
+      if (process.platform !== "win32") await chmod(descriptor.endpoint, 0o600);
+      await writeDaemonState(runtime, descriptor);
+      uiOrigin(await run(directory, ["ui"]));
+      assert(stopped);
+      assert.notEqual(status(await daemonCommand(directory, "status")).pid, process.pid);
+    } finally {
+      fake.close();
+      await daemonCommand(directory, "stop");
+      await cleanup();
+    }
+  }
+});
+
+test("a stale descriptor never blocks startup or signals an unrelated live PID", async () => {
+  const { directory, cleanup } = await fixture();
+  const runtime = await runtimeDirectory(directory, true);
+  const instance = randomUUID();
+  try {
+    await writeDaemonState(runtime, {
+      protocol: 2,
+      instance,
+      endpoint: socketPath(runtime, instance),
+      pid: process.pid,
+      token: "1".repeat(64),
+      version: packageVersion(),
+    });
+    assert.deepEqual(await daemonCommand(directory, "status"), {
+      ok: true,
+      data: { running: false },
+    });
+    assert.equal((await run(directory, ["server", "stop", "--force"])).status, 0);
+    uiOrigin(await run(directory, ["ui"]));
+    assert.notEqual((await readDaemonState(directory))?.pid, process.pid);
   } finally {
-    await daemon.stop();
+    await daemonCommand(directory, "stop");
+    await cleanup();
+  }
+});
+
+test("orphaned corrupt metadata is replaced", async () => {
+  const { directory, cleanup } = await fixture();
+  try {
+    const runtime = await runtimeDirectory(directory, true);
+    await writeFile(join(runtime, "daemon.json"), "interrupted write", { mode: 0o600 });
+    uiOrigin(await run(directory, ["ui"]));
+    assert(await readDaemonState(directory));
+  } finally {
+    await daemonCommand(directory, "stop");
+    await cleanup();
+  }
+});
+
+test("server stop --force terminates a hung instance and the next command recovers", {
+  timeout: 20000,
+}, async () => {
+  const { directory, cleanup } = await fixture();
+  const instance = randomUUID();
+  const child = fork(
+    new URL("./fixtures/hung-server.mjs", import.meta.url),
+    [instanceArgument(instance)],
+    {
+      detached: true,
+      env: { ...process.env, RUNNEL_HOME: directory },
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+    }
+  );
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  try {
+    await new Promise<unknown>((resolve, reject) => {
+      child.once("message", resolve);
+      child.once("error", reject);
+      child.once("exit", (code) => reject(new Error(`Hung server exited early (${code})`)));
+    });
+    const result = await run(directory, ["server", "stop", "--force"]);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.deepEqual(JSON.parse(result.stdout), { ok: true, data: { stopped: true } });
+    await exited;
+    await assert.rejects(stat(`${await runtimeDirectory(directory)}.lock`), { code: "ENOENT" });
+    uiOrigin(await run(directory, ["ui"]));
+    assert.notEqual(status(await daemonCommand(directory, "status")).pid, child.pid);
+  } finally {
+    child.kill("SIGKILL");
+    await daemonCommand(directory, "stop");
+    await cleanup();
+  }
+});
+
+test("a crashed server releases its ownership lock on the next start", {
+  skip: process.platform !== "linux",
+}, async (t) => {
+  const { directory, cleanup } = await fixture();
+  try {
+    uiOrigin(await run(directory, ["ui"]));
+    const previous = await readDaemonState(directory);
+    assert(previous);
+    process.kill(previous.pid, "SIGKILL");
+    const started = performance.now();
+    uiOrigin(await run(directory, ["ui"]));
+    const elapsed = performance.now() - started;
+    assert.notEqual((await readDaemonState(directory))?.pid, previous.pid);
+    t.diagnostic(`Crash recovery ${elapsed.toFixed(2)} ms`);
+    assert(elapsed < 1000, `Crash recovery took ${elapsed.toFixed(2)} ms`);
+  } finally {
+    await daemonCommand(directory, "stop");
+    await cleanup();
+  }
+});
+
+test("two separate UI invocations each produce a usable one-time link", async () => {
+  const { directory, cleanup } = await fixture();
+  try {
+    const urls = [];
+    for (let i = 0; i < 2; i++) {
+      const result = await run(directory, ["ui"]);
+      const origin = uiOrigin(result);
+      const code = result.stdout.match(/#pair=([a-f0-9]{64})/)?.[1];
+      assert(code);
+      urls.push({ origin, code });
+    }
+    for (const { origin, code } of urls) {
+      const redeem = () =>
+        fetch(`${origin}/api/session`, {
+          method: "POST",
+          headers: { Origin: origin, "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+      assert.equal((await redeem()).status, 200);
+      assert.equal((await redeem()).status, 401);
+    }
+  } finally {
+    await daemonCommand(directory, "stop");
+    await cleanup();
+  }
+});
+
+test("server launch strips NODE_OPTIONS but keeps allowlisted variables", async () => {
+  const { directory, cleanup } = await fixture();
+  const preload = join(directory, "preload.mjs");
+  const log = join(directory, "preloads");
+  try {
+    await writeFile(
+      preload,
+      `
+      import { appendFileSync } from "node:fs";
+      appendFileSync(${JSON.stringify(log)}, process.argv[1] + "\\n");
+    `
+    );
+    const result = await run(directory, ["ui"], {
+      NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+      NODE_NO_WARNINGS: "1",
+      NODE_EXTRA_CA_CERTS: log,
+      SSL_CERT_FILE: "synthetic-ca.pem",
+      SSL_CERT_DIR: "synthetic-cas",
+      RUNNEL_DROPPED_TEST: "synthetic",
+      XDG_RUNNEL_TEST: "preserved",
+    });
+    uiOrigin(result);
+    assert.deepEqual((await readFile(log, "utf8")).trim().split("\n"), [executable]);
+    if (process.platform === "linux") {
+      const descriptor: DaemonDescriptor | undefined = await readDaemonState(directory);
+      assert(descriptor);
+      const env = (await readFile(`/proc/${descriptor.pid}/environ`, "utf8")).split("\0");
+      assert(env.includes("XDG_RUNNEL_TEST=preserved"));
+      assert(env.includes(`NODE_EXTRA_CA_CERTS=${log}`));
+      assert(env.includes("SSL_CERT_FILE=synthetic-ca.pem"));
+      assert(env.includes("SSL_CERT_DIR=synthetic-cas"));
+      assert(
+        !env.some((entry) => /^(NODE_OPTIONS=|NODE_NO_WARNINGS=|RUNNEL_DROPPED_TEST=)/.test(entry))
+      );
+    }
+  } finally {
+    await daemonCommand(directory, "stop");
     await cleanup();
   }
 });

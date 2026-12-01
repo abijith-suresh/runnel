@@ -75,7 +75,7 @@ export async function createAuthenticatedFixture(consumer) {
       Promise.resolve().then(() => {
         const stopped = spawnSync(
           process.execPath,
-          [join(cliRoot, "dist/cli.js"), "daemon", "stop"],
+          [join(cliRoot, "dist/cli.js"), "server", "stop"],
           {
             env: { ...process.env, RUNNEL_HOME: home },
             encoding: "utf8",

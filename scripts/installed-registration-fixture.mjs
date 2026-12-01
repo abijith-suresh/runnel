@@ -69,6 +69,8 @@ const settingsResult = cli([
   "set",
   "--idle-timeout-ms",
   "1000",
+  "--pool-idle-timeout-ms",
+  "2000",
   "--script-timeout-ms",
   "45000",
   "--history-enabled",
@@ -76,6 +78,7 @@ const settingsResult = cli([
 ]);
 assert.deepEqual(settingsResult.settings, {
   idleTimeoutMs: 1000,
+  poolIdleTimeoutMs: 2000,
   scriptTimeoutMs: 45000,
   historyEnabled: false,
 });
@@ -231,7 +234,7 @@ try {
   await operations.close();
   const stop = spawnSync(
     process.execPath,
-    [fileURLToPath(new URL("cli.js", base)), "daemon", "stop"],
+    [fileURLToPath(new URL("cli.js", base)), "server", "stop"],
     {
       env: { ...process.env, RUNNEL_HOME: directory },
       encoding: "utf8",
