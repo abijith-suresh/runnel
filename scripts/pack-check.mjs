@@ -16,8 +16,14 @@ import { runNpm as invokeNpm, parseNpmPackOutput } from "./npm-command.mjs";
 
 // Run after `npm run build`; this check packs with lifecycle scripts disabled.
 const root = process.cwd();
-const integration = process.argv[2] === "--mongodb";
-assert(process.argv.length === (integration ? 3 : 2), "Unsupported packaging check arguments");
+const [mode, packedTarball, ...extra] = process.argv.slice(2);
+const integration = mode === "--mongodb";
+assert(
+  mode === undefined ||
+    (integration && packedTarball === undefined) ||
+    (mode === "--tarball" && packedTarball && isAbsolute(packedTarball) && extra.length === 0),
+  "Use --mongodb or --tarball /absolute/path/to/package.tgz"
+);
 if (integration)
   assert(
     /^[1-9][0-9]{0,4}$/.test(process.env.RUNNEL_TEST_MONGODB_PORT ?? "") &&
@@ -41,9 +47,11 @@ try {
     ...Object.values(manifest.exports["."]),
     ...Object.values(manifest.bin),
   ];
+  const packSource = packedTarball ? [packedTarball] : ["--workspace", packageName];
   const [dry] = parseNpmPackOutput(
-    runNpm(["pack", "--dry-run", "--json", "--ignore-scripts", "--workspace", packageName])
+    runNpm(["pack", "--dry-run", "--json", "--ignore-scripts", ...packSource])
   );
+  assert.equal(dry.name, packageName);
   const files = new Set(dry.files.map((file) => file.path));
   for (const destination of destinations) {
     assert(
@@ -83,7 +91,7 @@ try {
     temporary,
     process.platform === "win32" ? "consumer install #local" : "consumer install # % &"
   );
-  installLocal(root, consumer);
+  installLocal(root, consumer, packedTarball);
   // Retained tarballs and lockfile must support rebuilding the local install without a registry release.
   runNpm(["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], consumer);
   const imports = spawnSync(
@@ -96,7 +104,12 @@ try {
     { cwd: consumer, encoding: "utf8" }
   );
   assert.equal(imports.status, 0, imports.stderr);
-  const executable = join(consumer, "node_modules/@abijith-suresh/runnel/dist/cli.js");
+  const installedPackage = join(consumer, "node_modules", packageName);
+  const installedManifest = JSON.parse(
+    readFileSync(join(installedPackage, "package.json"), "utf8")
+  );
+  assert.deepEqual(installedManifest.engines, { node: ">=24.19.0" });
+  const executable = join(installedPackage, "dist/cli.js");
   const registrationFixture = join(consumer, "installed-registration-fixture.mjs");
   writeFileSync(
     registrationFixture,

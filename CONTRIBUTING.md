@@ -95,7 +95,9 @@ layout, pinned to a release commit:
   `ci.yml` itself).
 - When it did, `cli-quality` (the shared npm quality workflow running `verify`),
   `cli-windows` (native Windows build, tests, installed-tarball check and native
-  credentials) and `cli-browser` (installed manager in Chromium on Linux) run.
+  credentials), `cli-browser` (installed manager in Chromium on Linux), and
+  `cli-minimum-runtime` (dev-built tarball installed and checked with Node
+  24.19.0 and npm 11) run.
 - `cli` passes when those jobs succeeded, or were skipped because the CLI did not
   change. The shared gate action treats any skipped job as a failure, so the
   gate depends on `cli` rather than on the skippable jobs directly.
