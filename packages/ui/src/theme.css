@@ -75,6 +75,7 @@
   --spacing-control: var(--rn-control);
   --spacing-row: var(--rn-row);
   --spacing-topbar: var(--rn-topbar);
+  --spacing-sidebar: var(--rn-sidebar);
 }
 
 @layer base {
@@ -154,6 +155,18 @@
 @keyframes rn-pulse {
   50% {
     opacity: 0.35;
+  }
+}
+
+@keyframes rn-drawer-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes rn-drawer-out {
+  to {
+    transform: translateX(-100%);
   }
 }
 

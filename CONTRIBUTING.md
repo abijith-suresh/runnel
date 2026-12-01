@@ -33,7 +33,7 @@ build from. It is never published on its own:
 
 | Path | What it is |
 | --- | --- |
-| `src/tokens.css` | Colours, type, spacing and radius as plain CSS custom properties. Dark by default; `data-theme="light"` or `"system"` switches. Needs no Tailwind or Solid. |
+| `src/tokens.css` | Colours, type, spacing and radius as plain CSS custom properties. Follows the OS by default; `data-theme="dark"` or `"light"` picks one. Needs no Tailwind or Solid. |
 | `src/fonts.css` | Geist Sans and Geist Mono (OFL-1.1), Latin subsets, bundled locally. |
 | `src/theme.css` | Tailwind v4 entry: maps the tokens to utilities and scans the components. |
 | `src/components/` | Solid 2 components on Kobalte 2. |

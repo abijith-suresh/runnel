@@ -1,0 +1,49 @@
+import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { AppShell, Wordmark } from "../src/index";
+
+const nav = [
+  { href: "#/", label: "Connections", icon: "database" as const, current: true },
+  { href: "#/activity", label: "Activity", icon: "activity" as const },
+  { href: "#/settings", label: "Settings", icon: "settings" as const },
+];
+
+function Shell() {
+  return (
+    <AppShell brand={<Wordmark href="#/" />} nav={nav}>
+      <p>Page</p>
+    </AppShell>
+  );
+}
+
+describe("AppShell", () => {
+  it("marks only the current page in the sidebar", () => {
+    render(() => <Shell />);
+    const sidebar = screen.getByRole("navigation", { name: "Main" });
+    const links = within(sidebar).getAllByRole("link");
+    expect(links.map((l) => l.textContent)).toEqual(["Connections", "Activity", "Settings"]);
+    expect(links.map((l) => l.getAttribute("aria-current"))).toEqual(["page", null, null]);
+  });
+
+  it("opens the navigation drawer from the menu button and closes it on navigation", async () => {
+    const user = userEvent.setup();
+    render(() => <Shell />);
+    await user.click(screen.getByRole("button", { name: "Open navigation" }));
+    const drawer = await screen.findByRole("dialog", { name: "Navigation" });
+    await user.click(within(drawer).getByRole("link", { name: "Activity" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes the drawer on Escape and returns focus to the menu button", async () => {
+    const user = userEvent.setup();
+    render(() => <Shell />);
+    const menu = screen.getByRole("button", { name: "Open navigation" });
+    await user.click(menu);
+    const drawer = await screen.findByRole("dialog", { name: "Navigation" });
+    await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(menu));
+  });
+});

@@ -34,10 +34,11 @@ import {
   Wordmark,
 } from "../src/index";
 
-type Theme = "dark" | "light";
+type Theme = "system" | "dark" | "light";
 
 function readTheme(): Theme {
-  return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+  const t = document.documentElement.getAttribute("data-theme");
+  return t === "light" || t === "dark" ? t : "system";
 }
 
 function Section(props: { title: string; id: string; wide?: boolean; children: JSX.Element }) {
@@ -90,7 +91,7 @@ const statusLabel = { ok: "OK", error: "Failed", pending: "Testing…", idle: "N
 function Gallery() {
   const [theme, setTheme] = createSignal<Theme>(readTheme());
   const applyTheme = (next: string) => {
-    const t: Theme = next === "light" ? "light" : "dark";
+    const t: Theme = next === "light" || next === "dark" ? next : "system";
     setTheme(t);
     document.documentElement.setAttribute("data-theme", t);
     try {
@@ -113,18 +114,29 @@ function Gallery() {
     <AppShell
       brand={<Wordmark href="#" />}
       nav={[
-        { href: "#", label: "Components", current: true },
-        { href: "#tokens", label: "Tokens" },
+        { href: "#", label: "Components", icon: "database", current: true },
+        { href: "#tokens", label: "Tokens", icon: "settings" },
       ]}
       actions={
         <SegmentedControl
           aria-label="Theme"
           value={theme()}
           onChange={applyTheme}
-          options={[
-            { value: "dark", label: <Icon name="moon" size={14} /> },
-            { value: "light", label: <Icon name="sun" size={14} /> },
-          ]}
+          options={(
+            [
+              ["system", "monitor", "System"],
+              ["dark", "moon", "Dark"],
+              ["light", "sun", "Light"],
+            ] as const
+          ).map(([value, icon, text]) => ({
+            value,
+            label: (
+              <>
+                <Icon name={icon} size={14} />
+                <span class="sr-only">{text}</span>
+              </>
+            ),
+          }))}
         />
       }
     >

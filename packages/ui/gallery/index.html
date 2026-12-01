@@ -1,13 +1,14 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#0a0a0b" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0b" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
     <title>Runnel UI kit</title>
     <script>
-      // Pick the theme before first paint: ?theme=light or the last choice.
+      // Follow the OS unless ?theme= or the last choice says dark or light.
       (() => {
         const asked = new URLSearchParams(location.search).get("theme");
         let saved = null;
