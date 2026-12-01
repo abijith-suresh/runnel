@@ -206,11 +206,9 @@ try {
   assert.deepEqual(rotated, { ok: true, data: { env: "local", connection: "primary" } });
   assert.equal(cli(["config"]).environments[0].connections[0].defaultDatabase, "new_accounts");
   assert.equal(stored.size, 2);
+  const current = await Effect.runPromise(readCatalog(directory));
   for (const schemaVersion of [1, 2]) {
-    const legacy = JSON.stringify({
-      ...(await Effect.runPromise(readCatalog(directory))),
-      schemaVersion,
-    });
+    const legacy = JSON.stringify({ ...current, schemaVersion });
     writeFileSync(join(directory, "catalog.json"), legacy);
     const result = spawnSync(process.execPath, [fileURLToPath(new URL("cli.js", base)), "ls"], {
       env: { ...process.env, RUNNEL_HOME: directory },
