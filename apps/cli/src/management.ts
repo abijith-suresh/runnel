@@ -3,8 +3,8 @@ import * as Result from "effect/Result";
 import { type Catalog, isCatalogName, isDatabaseName, readCatalog } from "./catalog.js";
 import { acquireCatalogLock, updateCatalog } from "./catalog-write.js";
 import { executeWithDaemon } from "./daemon-client.js";
+import { validateConnection } from "./registration.js";
 import { credentialStore } from "./secrets.js";
-import { connectionDatabase } from "./setup.js";
 import { PromptError, type SetupPrompt, terminalPrompt } from "./setup-prompt.js";
 
 export type ManagementError = { readonly code: string; readonly message: string };
@@ -16,20 +16,15 @@ export type ManagementResult<A> =
   | { readonly ok: true; readonly data: A; readonly warning?: ManagementWarning }
   | { readonly ok: false; readonly error: ManagementError };
 export type ConnectionTarget = { readonly env: string; readonly connection: string };
-export type DatabaseTarget = { readonly env: string; readonly alias: string };
 type Secrets = ReturnType<typeof credentialStore>;
 type Environment = Catalog["environments"][string];
 
 const messages = {
-  ManagementInvalid: "Use valid environment, connection and alias names and a valid database name.",
+  ManagementInvalid: "Use valid environment, connection and database names.",
   ManagementUnavailable: "Cannot complete the catalog operation.",
   EnvironmentNotFound: "The named environment is not configured.",
   ConnectionNotFound: "The named connection is not configured in this environment.",
-  ConnectionInUse: "Remove this connection's database aliases before removing the connection.",
-  ConnectionChanged:
-    "The connection changed while rotating it. Retry with its current registration.",
-  DatabaseNotFound: "The named database alias is not configured in this environment.",
-  DatabaseNameConflict: "A database alias with the new name already exists in this environment.",
+  ConnectionChanged: "The connection changed. Retry with its current registration.",
   SecretInvalid: "The connection URI is empty or exceeds the 16 KiB input limit.",
   AuthenticationFailed:
     "MongoDB rejected the replacement credentials. The connection was not changed.",
@@ -53,11 +48,6 @@ function environment(catalog: Catalog, env: string) {
 function connectionIn(env: Environment, name: string) {
   const value = Object.hasOwn(env.connections, name) ? env.connections[name] : undefined;
   return value ? Effect.succeed(value) : Effect.fail(error("ConnectionNotFound"));
-}
-
-function databaseIn(env: Environment, name: string) {
-  const value = Object.hasOwn(env.databases, name) ? env.databases[name] : undefined;
-  return value ? Effect.succeed(value) : Effect.fail(error("DatabaseNotFound"));
 }
 
 function updateEnvironment<E>(
@@ -125,101 +115,6 @@ async function cleanObsoleteSecret(
   }
 }
 
-export async function addDatabase(
-  directory: string,
-  input: DatabaseTarget & { readonly connection: string; readonly database: string },
-  expectedRevision?: string
-): Promise<ManagementResult<typeof input>> {
-  return run(
-    Effect.gen(function* () {
-      if (
-        ![input.env, input.alias, input.connection].every(isCatalogName) ||
-        !isDatabaseName(input.database)
-      )
-        return yield* Effect.fail(error("ManagementInvalid"));
-      yield* updateEnvironment(
-        directory,
-        input.env,
-        (current) =>
-          Effect.gen(function* () {
-            yield* connectionIn(current, input.connection);
-            if (Object.hasOwn(current.databases, input.alias))
-              return yield* Effect.fail(error("DatabaseNameConflict"));
-            return {
-              ...current,
-              databases: {
-                ...current.databases,
-                [input.alias]: { connection: input.connection, database: input.database },
-              },
-            };
-          }),
-        expectedRevision
-      );
-      return {
-        env: input.env,
-        alias: input.alias,
-        connection: input.connection,
-        database: input.database,
-      };
-    })
-  );
-}
-
-export async function renameDatabase(
-  directory: string,
-  input: DatabaseTarget & { readonly to: string },
-  expectedRevision?: string
-): Promise<ManagementResult<typeof input>> {
-  return run(
-    Effect.gen(function* () {
-      if (![input.env, input.alias, input.to].every(isCatalogName))
-        return yield* Effect.fail(error("ManagementInvalid"));
-      yield* updateEnvironment(
-        directory,
-        input.env,
-        (current) =>
-          Effect.gen(function* () {
-            const alias = yield* databaseIn(current, input.alias);
-            if (Object.hasOwn(current.databases, input.to))
-              return yield* Effect.fail(error("DatabaseNameConflict"));
-            const databases = { ...current.databases };
-            delete databases[input.alias];
-            databases[input.to] = alias;
-            return { ...current, databases };
-          }),
-        expectedRevision
-      );
-      return { env: input.env, alias: input.alias, to: input.to };
-    })
-  );
-}
-
-export async function removeDatabase(
-  directory: string,
-  input: DatabaseTarget,
-  expectedRevision?: string
-): Promise<ManagementResult<DatabaseTarget>> {
-  return run(
-    Effect.gen(function* () {
-      if (![input.env, input.alias].every(isCatalogName))
-        return yield* Effect.fail(error("ManagementInvalid"));
-      yield* updateEnvironment(
-        directory,
-        input.env,
-        (current) =>
-          Effect.gen(function* () {
-            yield* databaseIn(current, input.alias);
-            const databases = { ...current.databases };
-            delete databases[input.alias];
-            return { ...current, databases };
-          }),
-        expectedRevision
-      );
-      return { env: input.env, alias: input.alias };
-    })
-  );
-}
-
 export async function removeConnection(
   directory: string,
   input: ConnectionTarget,
@@ -237,10 +132,6 @@ export async function removeConnection(
         (current) =>
           Effect.gen(function* () {
             const connection = yield* connectionIn(current, input.connection);
-            if (
-              Object.values(current.databases).some((item) => item.connection === input.connection)
-            )
-              return yield* Effect.fail(error("ConnectionInUse"));
             const connections = { ...current.connections };
             delete connections[input.connection];
             obsolete = connection.secretRef;
@@ -256,6 +147,61 @@ export async function removeConnection(
   if (!result.ok || !obsolete) return result;
   const warning = await cleanObsoleteSecret(directory, obsolete, secrets);
   return warning ? { ...result, warning } : result;
+}
+
+export async function removeEnvironment(
+  directory: string,
+  env: string,
+  secrets: Secrets = credentialStore()
+): Promise<ManagementResult<{ env: string }>> {
+  let obsolete: readonly string[] = [];
+  const result = await run(
+    Effect.gen(function* () {
+      if (!isCatalogName(env)) return yield* Effect.fail(error("ManagementInvalid"));
+      yield* updateCatalog(directory, (catalog) =>
+        Effect.gen(function* () {
+          const current = yield* environment(catalog, env);
+          obsolete = [
+            ...new Set(Object.values(current.connections).map((entry) => entry.secretRef)),
+          ];
+          const environments = { ...catalog.environments };
+          delete environments[env];
+          return { ...catalog, environments };
+        })
+      );
+      return { env };
+    })
+  );
+  if (!result.ok) return result;
+  let warning: ManagementWarning | undefined;
+  for (const reference of obsolete)
+    warning = (await cleanObsoleteSecret(directory, reference, secrets)) ?? warning;
+  return warning ? { ...result, warning } : result;
+}
+
+export async function setDefaultDatabase(
+  directory: string,
+  input: ConnectionTarget & { readonly database: string }
+): Promise<ManagementResult<typeof input>> {
+  return run(
+    Effect.gen(function* () {
+      if (![input.env, input.connection].every(isCatalogName) || !isDatabaseName(input.database))
+        return yield* Effect.fail(error("ManagementInvalid"));
+      yield* updateEnvironment(directory, input.env, (current) =>
+        Effect.gen(function* () {
+          const connection = yield* connectionIn(current, input.connection);
+          return {
+            ...current,
+            connections: {
+              ...current.connections,
+              [input.connection]: { ...connection, defaultDatabase: input.database },
+            },
+          };
+        })
+      );
+      return input;
+    })
+  );
 }
 
 /** Changes target selection only; credentials and physical databases are untouched. */
@@ -319,8 +265,10 @@ async function replaceCredential(
   if (dependencies.signal?.aborted) return cancelledRotation();
   if (!uri || Buffer.byteLength(uri, "utf8") > 16384)
     return { ok: false, error: error("SecretInvalid") };
-  const parsed = await run(connectionDatabase(uri));
+  const parsed = await run(validateConnection(uri));
   if (!parsed.ok) return parsed;
+  if (parsed.data.provider !== expected.provider)
+    return { ok: false, error: error("ConnectionInvalid") };
   const inspected = await (dependencies.inspect
     ? dependencies.inspect(uri, dependencies.signal)
     : executeWithDaemon(
@@ -352,7 +300,10 @@ async function replaceCredential(
         (current) =>
           Effect.gen(function* () {
             const connection = yield* connectionIn(current, input.connection);
-            if (JSON.stringify(connection) !== JSON.stringify(expected))
+            if (
+              connection.secretRef !== expected.secretRef ||
+              connection.defaultDatabase !== expected.defaultDatabase
+            )
               return yield* Effect.fail(error("ConnectionChanged"));
             return {
               ...current,
@@ -361,7 +312,10 @@ async function replaceCredential(
                 [input.connection]: {
                   provider: connection.provider,
                   secretRef: reference,
-                  ...(parsed.data === undefined ? {} : { defaultDatabase: parsed.data }),
+                  knownDatabases: [],
+                  ...(parsed.data.defaultDatabase === undefined
+                    ? {}
+                    : { defaultDatabase: parsed.data.defaultDatabase }),
                 },
               },
             };
@@ -473,9 +427,25 @@ export async function inspectConnection(
       signal
     );
     if (!result.ok) return result;
-    return "databases" in result.data
-      ? { ok: true, data: { databases: result.data.databases, truncated: result.data.truncated } }
-      : { ok: false, error: error("InspectionFailed") };
+    if (!("databases" in result.data)) return { ok: false, error: error("InspectionFailed") };
+    const { databases, truncated } = result.data;
+    const saved = await run(
+      updateEnvironment(directory, input.env, (current) =>
+        Effect.gen(function* () {
+          const connection = yield* connectionIn(current, input.connection);
+          if (connection.secretRef !== loaded.data.secretRef)
+            return yield* Effect.fail(error("ConnectionChanged"));
+          return {
+            ...current,
+            connections: {
+              ...current.connections,
+              [input.connection]: { ...connection, knownDatabases: [...new Set(databases)].sort() },
+            },
+          };
+        })
+      )
+    );
+    return saved.ok ? { ok: true, data: { databases, truncated } } : saved;
   } catch {
     return { ok: false, error: error("InspectionFailed") };
   }

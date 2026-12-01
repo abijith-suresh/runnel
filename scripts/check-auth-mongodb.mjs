@@ -81,7 +81,7 @@ try {
     assert.equal(result.warning, undefined);
     const catalog = await fixture.Effect.runPromise(readCatalog(home));
     fixture.references.add(catalog.environments.sandbox.connections.primary.secretRef);
-    assert.equal(catalog.environments.sandbox.databases.shop.database, database);
+    assert.equal(catalog.environments.sandbox.connections.primary.defaultDatabase, database);
   };
   const workerPid = cli(["daemon", "status"]).worker.pid;
   await rotate(fixture.uris.reader);
@@ -92,21 +92,8 @@ try {
   assert.equal(await client.db(database).collection("attempts").countDocuments(), 2);
   assert.equal(cli(["daemon", "status"]).worker.pid, workerPid);
   stage = "catalog lifecycle without physical database changes";
-  cli([
-    "database",
-    "add",
-    "extra",
-    "-e",
-    "sandbox",
-    "--connection",
-    "primary",
-    "--database",
-    database,
-  ]);
-  cli(["database", "rename", "extra", "-e", "sandbox", "--to", "renamed"]);
-  assert.equal(cli(["count", "orders", "-e", "sandbox", "-d", "renamed"]).count, 6);
-  cli(["connection", "remove", "primary", "-e", "sandbox"], "ConnectionInUse");
-  cli(["database", "remove", "renamed", "-e", "sandbox"]);
+  cli(["connection", "set-default", "primary", "-e", "sandbox", "-d", database]);
+  assert.equal(cli(["count", "orders", "-e", "sandbox", "-c", "primary"]).count, 6);
   stage = "truncation and export";
   const exported = cli([
     "export",
@@ -131,7 +118,7 @@ try {
   for (const privateValue of [database, ...Object.values(fixture.uris), "Ada", "write.mjs"])
     assert(!history.includes(privateValue));
   process.stdout.write(
-    "Installed CLI authenticated reads, denied writes, rotation, pool refresh, alias lifecycle, BSON, truncation, expired credentials, recovery and history passed.\n"
+    "Installed CLI authenticated reads, denied writes, rotation, pool refresh, default database selection, BSON, truncation, expired credentials, recovery and history passed.\n"
   );
 } catch (error) {
   const fixtureStage = typeof error?.fixtureStage === "string" ? ` (${error.fixtureStage})` : "";

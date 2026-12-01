@@ -221,7 +221,9 @@ export async function startManager(directory: string, options: ManagerOptions = 
       return;
     }
     if (path === "/api/configuration" && req.method === "GET") {
-      json(res, 200, await managerConfiguration(directory));
+      const config = await managerConfiguration(directory);
+      if (config.ok) json(res, 200, config.data);
+      else fail(res, config.error.code === "CatalogSetupRequired" ? 409 : 500, config.error.code);
       return;
     }
     if (path === "/api/status" && req.method === "GET") {

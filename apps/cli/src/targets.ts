@@ -1,5 +1,5 @@
-import { type ConnectionTargetRequest, resolveConnectionTarget } from "./core/target.js";
 import type { Catalog } from "./catalog.js";
+import { type ConnectionTargetRequest, resolveConnectionTarget } from "./core/target.js";
 
 /** Shared selection for worker execution and redacted history/discovery. */
 export function resolveCatalogTarget(catalog: Catalog, request: ConnectionTargetRequest) {
@@ -10,7 +10,6 @@ export function resolveCatalogTarget(catalog: Catalog, request: ConnectionTarget
         {
           ...value,
           connections: new Map(Object.entries(value.connections)),
-          databases: new Map(Object.entries(value.databases)),
         },
       ])
     ),

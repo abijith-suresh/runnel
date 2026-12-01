@@ -29,8 +29,15 @@ async function fixture(scriptTimeoutMs = 300000) {
       settings: { idleTimeoutMs: 300000, scriptTimeoutMs },
       environments: {
         local: {
-          connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/synthetic" } },
-          databases: { accounts: { connection: "primary", database: "physical_accounts" } },
+          defaultConnection: "primary",
+          connections: {
+            primary: {
+              knownDatabases: [],
+              defaultDatabase: "physical_accounts",
+              provider: "mongodb",
+              secretRef: "keyring:runnel/synthetic",
+            },
+          },
         },
       },
     })

@@ -4,9 +4,9 @@ import { readCatalog } from "./catalog.js";
 import { catalogRevision } from "./catalog-write.js";
 import { daemonCommand, executeWithDaemon } from "./daemon-client.js";
 import * as management from "./management.js";
+import { registerConnection, registerEnvironment } from "./registration.js";
 import { credentialStore } from "./secrets.js";
 import { configurationView, setSettings } from "./settings.js";
-import { registerConnection, registerEnvironment } from "./setup.js";
 import { type ManagerOperation, managerError } from "./ui-protocol.js";
 
 export type ManagerDependencies = {
@@ -14,7 +14,7 @@ export type ManagerDependencies = {
   readonly execute?: typeof executeWithDaemon;
 };
 export async function managerConfiguration(directory: string) {
-  return Effect.runPromise(
+  return effectResult(
     readCatalog(directory).pipe(
       Effect.map((catalog) => ({
         ...configurationView(catalog),
@@ -59,16 +59,6 @@ export async function managerOperation(
         inspect: (uri, inspectionSignal) =>
           execute(directory, { operation: "inspect", uri, testOnly: true }, inspectionSignal),
       });
-    case "addDatabase":
-      return management.addDatabase(directory, input, input.revision);
-    case "renameDatabase":
-      return management.renameDatabase(
-        directory,
-        { env: input.env, alias: input.alias, to: input.name },
-        input.revision
-      );
-    case "removeDatabase":
-      return management.removeDatabase(directory, input, input.revision);
     case "settings":
       return effectResult(setSettings(directory, input.patch, input.revision));
     case "test":

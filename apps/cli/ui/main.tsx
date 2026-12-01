@@ -5,15 +5,12 @@ import "./style.css";
 type Connection = {
   name: string;
   provider: string;
-  default?: boolean;
   defaultDatabase?: string;
 };
-type Alias = { name: string; connection: string; database: string };
 type Environment = {
   name: string;
   defaultConnection?: string;
   connections: Connection[];
-  databases: Alias[];
 };
 type Settings = { idleTimeoutMs: number; scriptTimeoutMs: number; historyEnabled: boolean };
 type Configuration = {
@@ -35,10 +32,7 @@ type Sheet =
   | { kind: "register" }
   | { kind: "connection"; env: string }
   | { kind: "rotate"; env: string; connection: string }
-  | { kind: "alias"; env: string }
-  | { kind: "rename"; env: string; alias: string }
   | { kind: "removeConnection"; env: string; connection: string }
-  | { kind: "removeAlias"; env: string; alias: string }
   | { kind: "stopDaemon" }
   | { kind: "stopManager" };
 const field = (form: HTMLFormElement, name: string) =>
@@ -92,12 +86,6 @@ function App() {
   const selected = createMemo(() =>
     config()?.environments.find((environment) => environment.name === selection())
   );
-  const sheetEnvironment = createMemo(() => {
-    const active = sheet();
-    return active && "env" in active
-      ? config()?.environments.find((environment) => environment.name === active.env)
-      : undefined;
-  });
   let token = "";
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let polling = false;
@@ -240,7 +228,6 @@ function App() {
           connection: field(form, "connection"),
           uri: takeUri(form),
           makeDefault: false,
-          aliases: [],
         },
         "Connection saved without contacting MongoDB."
       );
@@ -254,36 +241,10 @@ function App() {
         },
         "Credential replaced after explicit live validation."
       );
-    } else if (active.kind === "alias") {
-      void operate(
-        {
-          action: "addDatabase",
-          env: active.env,
-          alias: field(form, "alias"),
-          connection: field(form, "connection"),
-          database: field(form, "database"),
-        },
-        "Optional database alias saved."
-      );
-    } else if (active.kind === "rename") {
-      void operate(
-        {
-          action: "renameDatabase",
-          env: active.env,
-          alias: active.alias,
-          name: field(form, "name"),
-        },
-        "Database alias renamed."
-      );
     } else if (active.kind === "removeConnection") {
       void operate(
         { action: "removeConnection", env: active.env, connection: active.connection },
         "Connection removed."
-      );
-    } else if (active.kind === "removeAlias") {
-      void operate(
-        { action: "removeDatabase", env: active.env, alias: active.alias },
-        "Database alias removed."
       );
     } else if (active.kind === "stopDaemon") {
       void operate({ action: "stopDaemon" }, "Database daemon stopped. The manager is still open.");
@@ -475,7 +436,7 @@ function App() {
                     <h2>No environments</h2>
                     <p>
                       Start with an environment such as <code>local</code> or <code>staging</code>{" "}
-                      and its MongoDB URI. Saving is offline. No database list or alias is required.
+                      and its MongoDB URI. Saving is offline.
                     </p>
                     <button
                       type="button"
@@ -564,7 +525,8 @@ function App() {
                           <summary>CLI usage</summary>
                           <p>
                             Use <code>-e {environment.name} -d database_name</code> to select a
-                            physical database. Aliases can refer to a connection and database.
+                            database through the default connection. Use <code>-c</code> to select
+                            another connection.
                           </p>
                         </details>
                         <div class="section-heading">
@@ -587,14 +549,14 @@ function App() {
                                     <strong>
                                       <ObjectName value={connection.name} />
                                     </strong>
-                                    <Show when={connection.default}>
+                                    <Show when={connection.name === environment.defaultConnection}>
                                       <span class="default-badge">Default</span>
                                     </Show>
                                   </div>
                                   <p>
                                     {connection.defaultDatabase ? (
                                       <>
-                                        URI database <code>{connection.defaultDatabase}</code>
+                                        Default database <code>{connection.defaultDatabase}</code>
                                       </>
                                     ) : (
                                       "Choose a physical database at operation time"
@@ -639,7 +601,7 @@ function App() {
                                 >
                                   Discover databases
                                 </button>
-                                <Show when={!connection.default}>
+                                <Show when={connection.name !== environment.defaultConnection}>
                                   <button
                                     type="button"
                                     class="text-button"
@@ -733,73 +695,6 @@ function App() {
                               </section>
                             );
                           }}
-                        </Show>
-                        <div class="section-heading alias-heading">
-                          <h3>
-                            Database aliases <span class="muted">optional</span>
-                          </h3>
-                          <button
-                            type="button"
-                            class="text-button"
-                            disabled={busy() || environment.connections.length === 0}
-                            onClick={() => openSheet({ kind: "alias", env: environment.name })}
-                          >
-                            + Add alias
-                          </button>
-                        </div>
-                        <Show
-                          when={environment.databases.length > 0}
-                          fallback={<p class="quiet-empty">No aliases configured.</p>}
-                        >
-                          <For each={environment.databases}>
-                            {(alias) => (
-                              <div class="alias-row">
-                                <div>
-                                  <strong>
-                                    <ObjectName value={alias.name} />
-                                  </strong>
-                                  <span class="alias-arrow" aria-hidden="true">
-                                    {" "}
-                                    →{" "}
-                                  </span>
-                                  <ObjectName value={alias.database} />
-                                  <small>
-                                    via <ObjectName value={alias.connection} />
-                                  </small>
-                                </div>
-                                <div class="row-actions">
-                                  <button
-                                    type="button"
-                                    class="text-button"
-                                    disabled={busy()}
-                                    onClick={() =>
-                                      openSheet({
-                                        kind: "rename",
-                                        env: environment.name,
-                                        alias: alias.name,
-                                      })
-                                    }
-                                  >
-                                    Rename
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="text-button danger-text"
-                                    disabled={busy()}
-                                    onClick={() =>
-                                      openSheet({
-                                        kind: "removeAlias",
-                                        env: environment.name,
-                                        alias: alias.name,
-                                      })
-                                    }
-                                  >
-                                    Remove
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </For>
                         </Show>
                       </section>
                     )}
@@ -1008,26 +903,16 @@ function App() {
                     ? "Add connection"
                     : active.kind === "rotate"
                       ? "Replace credential"
-                      : active.kind === "alias"
-                        ? "Add alias"
-                        : active.kind === "rename"
-                          ? "Rename alias"
-                          : active.kind === "removeConnection"
-                            ? "Remove this connection?"
-                            : active.kind === "removeAlias"
-                              ? "Remove this alias?"
-                              : active.kind === "stopDaemon"
-                                ? "Stop database work?"
-                                : "Close the local manager?"}
+                      : active.kind === "removeConnection"
+                        ? "Remove this connection?"
+                        : active.kind === "stopDaemon"
+                          ? "Stop database work?"
+                          : "Close the local manager?"}
               </h2>
               <Show when={"env" in active}>
                 <p class="sheet-context">
                   {"env" in active ? active.env : ""}
-                  {"connection" in active
-                    ? ` / ${active.connection}`
-                    : "alias" in active
-                      ? ` / ${active.alias}`
-                      : ""}
+                  {"connection" in active ? ` / ${active.connection}` : ""}
                 </p>
               </Show>
               <Show when={active.kind === "register"}>
@@ -1091,65 +976,8 @@ function App() {
                   returned to this page.
                 </p>
               </Show>
-              <Show when={active.kind === "alias"}>
-                <p>
-                  Aliases are optional. Agents can already select physical database names directly.
-                </p>
-                <label class="field-label">
-                  Alias name
-                  <input
-                    name="alias"
-                    required
-                    maxlength={64}
-                    pattern={"[A-Za-z0-9_\\-]{1,64}"}
-                    disabled={busy()}
-                  />
-                </label>
-                <label class="field-label">
-                  Connection
-                  <select name="connection" aria-label="Connection" required disabled={busy()}>
-                    <For each={sheetEnvironment()?.connections}>
-                      {(connection) => (
-                        <option value={connection.name}>
-                          {connection.name}
-                          {connection.default ? " · default" : ""}
-                        </option>
-                      )}
-                    </For>
-                  </select>
-                </label>
-                <label class="field-label">
-                  Physical database name
-                  <input name="database" required maxlength={63} disabled={busy()} />
-                </label>
-              </Show>
-              <Show when={active.kind === "rename"}>
-                <label class="field-label">
-                  New alias name
-                  <input
-                    name="name"
-                    required
-                    maxlength={64}
-                    pattern={"[A-Za-z0-9_\\-]{1,64}"}
-                    disabled={busy()}
-                  />
-                </label>
-                <p>
-                  Existing agent commands using the old alias will need the new name. The physical
-                  database is unchanged.
-                </p>
-              </Show>
               <Show when={active.kind === "removeConnection"}>
-                <p>
-                  This removes the catalog registration and its unused stored credential. Remove
-                  aliases that refer to this connection first. No database content is deleted.
-                </p>
-              </Show>
-              <Show when={active.kind === "removeAlias"}>
-                <p>
-                  This removes the name from the catalog. It does not delete a database or
-                  connection.
-                </p>
+                <p>This removes the catalog registration and its unused stored credential.</p>
               </Show>
               <Show when={active.kind === "stopDaemon"}>
                 <p class="callout">
@@ -1184,18 +1012,10 @@ function App() {
                   type="submit"
                   classList={{
                     button: true,
-                    primary: ![
-                      "removeConnection",
-                      "removeAlias",
-                      "stopDaemon",
-                      "stopManager",
-                    ].includes(active.kind),
-                    danger: [
-                      "removeConnection",
-                      "removeAlias",
-                      "stopDaemon",
-                      "stopManager",
-                    ].includes(active.kind),
+                    primary: !["removeConnection", "stopDaemon", "stopManager"].includes(
+                      active.kind
+                    ),
+                    danger: ["removeConnection", "stopDaemon", "stopManager"].includes(active.kind),
                   }}
                   disabled={busy()}
                 >
@@ -1209,9 +1029,7 @@ function App() {
                           ? "Stop manager"
                           : active.kind === "removeConnection"
                             ? "Remove connection"
-                            : active.kind === "removeAlias"
-                              ? "Remove alias"
-                              : "Save"}
+                            : "Save"}
                 </button>
               </div>
             </form>

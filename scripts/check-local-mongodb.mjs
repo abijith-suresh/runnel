@@ -15,7 +15,7 @@ const cliRoot = join(consumer, "node_modules/@abijith-suresh/runnel");
 const internal = (name) => import(pathToFileURL(join(cliRoot, "dist", `${name}.js`)).href);
 const Effect = await load("effect/Effect");
 const { MongoClient, BSON } = await load("mongodb");
-const { registerConnection } = await internal("setup");
+const { registerConnection } = await internal("registration");
 const { credentialStore } = await internal("secrets");
 const { readCatalog } = await internal("catalog");
 const directory = await mkdtemp(join(tmpdir(), "runnel-mongodb-"));
@@ -57,34 +57,32 @@ try {
   ]);
   await second.collection("events").insertOne({ kind: "synthetic" });
   stage = "registration";
-  for (const [env, aliases] of [
-    [
-      "local",
-      [
-        { name: "accounts", database: names[0] },
-        { name: "analytics", database: names[1] },
-      ],
-    ],
-    ["other", [{ name: "analytics", database: names[1] }]],
-  ]) {
-    const catalog = await Effect.runPromise(
-      registerConnection(home, { env, connection: "primary", uri, aliases })
+  for (const [index, env] of ["local", "other"].entries()) {
+    const connection = new URL(uri);
+    connection.pathname = `/${names[index]}`;
+    await Effect.runPromise(
+      registerConnection(home, {
+        env,
+        connection: "primary",
+        uri: connection.href,
+        makeDefault: true,
+      })
     );
+    const catalog = await Effect.runPromise(readCatalog(home));
     references.push(catalog.environments[env].connections.primary.secretRef);
   }
   assert(!(await readFile(join(home, "catalog.json"), "utf8")).includes(uri));
   assert.deepEqual(
-    cli(["envs"]).environments.map(({ name }) => name),
+    cli(["ls"]).environments.map(({ name }) => name),
     ["local", "other"]
   );
-  assert.equal(cli(["connections", "-e", "local"]).connections[0].provider, "mongodb");
-  assert.equal(cli(["databases", "-e", "local"]).databases.length, 2);
+  assert.equal(cli(["ls"]).environments[0].connections[0].provider, "mongodb");
+  const known = cli(["ls", "--refresh"]).environments[0].connections[0].knownDatabases;
+  assert(names.every((name) => known.includes(name)));
   cli(["list"], "EnvironmentRequired");
-  cli(["list", "-e", "local"], "DatabaseRequired");
-  cli(["list", "-e", "local", "-d", "missing"], "DatabaseNotFound");
-  const target = ["-e", "local", "-d", "accounts"];
+  const target = ["-e", "local", "-d", names[0]];
   assert(cli(["list", ...target]).collections.some(({ name }) => name === "users"));
-  assert.equal(cli(["list", "-e", "other"]).db, "analytics");
+  assert.equal(cli(["list", "-e", "other"]).db, names[1]);
   const initialPid = cli(["daemon", "status"]).worker.pid;
   assert.equal(cli(["describe", "users", ...target]).metadata.name, "users");
   await writeFile(join(directory, "filter.json"), '{"active":true}\n');
@@ -153,7 +151,7 @@ export default async ({ db, args, connect, signal, bson }) => {
   cli(["export", "users", ...target, "--output", "users.ejson"], "OutputExists");
   assert.equal(await readFile(join(directory, "users.ejson"), "utf8"), contents);
   const entries = cli(["history"]).entries;
-  assert.equal(entries.length, 15);
+  assert.equal(entries.length, 13);
   assert.equal(entries.filter(({ operation }) => operation === "run").length, 5);
   assert(entries.some(({ outcome }) => outcome.code === "ScriptChanged"));
   const history = JSON.stringify(entries);
@@ -170,7 +168,7 @@ export default async ({ db, args, connect, signal, bson }) => {
     assert(!history.includes(excluded));
   cli(["daemon", "stop"]);
   assert.equal(cli(["daemon", "status"]).running, false);
-  assert.equal(cli(["envs"]).environments.length, 2);
+  assert.equal(cli(["ls"]).environments.length, 2);
   assert.equal(cli(["daemon", "status"]).running, false);
   const catalog = await Effect.runPromise(readCatalog(home));
   assert.equal(Object.keys(catalog.environments).length, 2);

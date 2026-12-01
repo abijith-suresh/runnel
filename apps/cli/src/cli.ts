@@ -6,7 +6,6 @@ import { agentGuideTopics } from "./agent-help.js";
 import type { DaemonResponse } from "./daemon-protocol.js";
 import type { QueryCommand, QueryValues } from "./query-command.js";
 import type { ScriptValues } from "./script-command.js";
-import type { SetupResult } from "./setup.js";
 
 const guideUsage = `guide [${agentGuideTopics.join(" | ")}]`;
 const help = `Runnel
@@ -18,24 +17,21 @@ Usage:
   runnel help [<command> [<action>]]
   runnel ${guideUsage}
   runnel skill [print | path]
-  runnel setup [--env <environment>] [--test]
+  runnel add <environment> [-c <connection>]
+  runnel ls [--refresh]
   runnel config
   runnel ui [--open]
   runnel settings [get | set --idle-timeout-ms <n> --script-timeout-ms <n> --history-enabled true|false]
-  runnel envs
-  runnel connections -e <environment>
-  runnel databases -e <environment>
   runnel connection rotate | remove | default | test | databases <name> -e <environment>
-  runnel database add <alias> -e <environment> --connection <name> --database <physical-name>
-  runnel database rename <alias> -e <environment> --to <new-alias>
-  runnel database remove <alias> -e <environment>
+  runnel connection set-default <name> -e <environment> -d <database>
+  runnel environment remove <name>
   runnel history
-  runnel list -e <environment> [-d <database>]
-  runnel describe <collection> -e <environment> [-d <database>]
+  runnel list -e <environment> [-c <connection>] [-d <database>]
+  runnel describe <collection> -e <environment> [-c <connection>] [-d <database>]
   runnel find <collection> -e <environment> [--filter <json> | --filter-file <file>] [options]
   runnel count <collection> -e <environment> [--filter <json> | --filter-file <file>]
   runnel aggregate <collection> -e <environment> (--pipeline <json> | --pipeline-file <file>) [options]
-  runnel run <script.mjs> -e <environment> [-d <database>] [--args-file <file>] [--timeout 5m]
+  runnel run <script.mjs> -e <environment> [-c <connection>] [-d <database>] [--args-file <file>] [--timeout 5m]
   runnel export <collection> -e <environment> --output <file> [--format ejson] [--limit <n>]
   runnel daemon status | reset | stop
 
@@ -43,8 +39,8 @@ Options:
   -h, --help     Show this help
   -v, --version  Print the package version
   -e, --env      Select an environment
-  -d, --db       Select a physical database or optional alias
-  --connection  Select a connection and use physical database names
+  -d, --db       Select a database
+  -c, --connection  Select a connection
 
 Query options:
   --filter, --filter-file          JSON/EJSON filter; file - reads stdin
@@ -70,7 +66,7 @@ Exports save bounded JSON/EJSON arrays to new files with --output.
 const optionHelp = {
   open: "--open                    Explicitly open the browser pairing link",
   env: "-e, --env <environment>      Required environment name",
-  db: "-d, --db <database>          Physical database or optional alias",
+  db: "-d, --db <database>          Database name",
   filter: "--filter <json>              JSON/EJSON filter",
   "filter-file": "--filter-file <file>         Filter file; - reads stdin",
   projection: "--projection <json>          JSON/EJSON projection",
@@ -86,11 +82,8 @@ const optionHelp = {
   args: "--args <json>               Plain JSON arguments, default {}",
   "args-file": "--args-file <file>          Arguments file; - reads stdin",
   timeout: "--timeout <duration>        One integer/unit: 1500ms, 30s, 5m, 1h; 0 disables it",
-  connection: "--connection <name>        Select a connection; query databases are physical names",
-  default: "--default                  Make an advanced setup connection the environment default",
-  test: "--test                     Test connectivity with a bounded ping before saving",
-  database: "--database <physical-name> Physical MongoDB database name; access is not checked",
-  to: "--to <new-alias>           New alias for rename",
+  connection: "-c, --connection <name>      Select a connection",
+  refresh: "--refresh                   Update known databases through the database daemon",
   "idle-timeout-ms":
     "--idle-timeout-ms <n>      Integer milliseconds 0-2147483647; 0 disables idle expiry",
   "script-timeout-ms":
@@ -104,7 +97,7 @@ type CommandDefinition = {
   options?: readonly Option[];
   actions?: readonly string[];
   actionOptions?: Readonly<Record<string, readonly Option[]>>;
-  operand?: "collection" | "script" | "connection name" | "database alias";
+  operand?: "collection" | "script" | "connection name" | "environment name";
   defaultAction?: boolean;
 };
 const targetOptions = ["env", "db", "connection"] as const;
@@ -128,10 +121,12 @@ const commands: Record<string, CommandDefinition> = {
     defaultAction: true,
   },
   skill: { usage: "skill [print | path]", actions: ["print", "path"], defaultAction: true },
-  setup: {
-    usage: "setup [--env <environment>] [--connection <name>] [--default] [--test]",
-    options: ["env", "connection", "default", "test"],
+  add: {
+    usage: "add <environment> [-c <connection>]",
+    options: ["connection"],
+    operand: "environment name",
   },
+  ls: { usage: "ls [--refresh]", options: ["refresh"] },
   config: { usage: "config" },
   ui: { usage: "ui [--open]", options: ["open"] },
   settings: {
@@ -141,24 +136,24 @@ const commands: Record<string, CommandDefinition> = {
     defaultAction: true,
     actionOptions: { set: ["idle-timeout-ms", "script-timeout-ms", "history-enabled"] },
   },
-  envs: { usage: "envs" },
-  connections: { usage: "connections -e <environment>", options: ["env"] },
-  databases: { usage: "databases -e <environment>", options: ["env"] },
   connection: {
-    usage: "connection rotate | remove | default | test | databases <name> -e <environment>",
+    usage:
+      "connection rotate | remove | default | set-default | test | databases <name> -e <environment> [options]",
     options: ["env"],
-    actions: ["rotate", "remove", "default", "test", "databases"],
+    actions: ["rotate", "remove", "default", "set-default", "test", "databases"],
+    actionOptions: { "set-default": ["db"] },
     operand: "connection name",
   },
-  database: {
-    usage: "database add | rename | remove <alias> -e <environment> [options]",
-    options: ["env"],
-    actions: ["add", "rename", "remove"],
-    actionOptions: { add: ["connection", "database"], rename: ["to"] },
-    operand: "database alias",
+  environment: {
+    usage: "environment remove <name>",
+    actions: ["remove"],
+    operand: "environment name",
   },
   history: { usage: "history" },
-  list: { usage: "list -e <environment> [-d <database>]", options: targetOptions },
+  list: {
+    usage: "list -e <environment> [-c <connection>] [-d <database>]",
+    options: targetOptions,
+  },
   describe: {
     usage: "describe <collection> -e <environment> [options]",
     options: [...targetOptions, "format"],
@@ -198,8 +193,8 @@ const options: NonNullable<ParseArgsConfig["options"]> = {
   version: { type: "boolean", short: "v" },
   env: { type: "string", short: "e" },
   db: { type: "string", short: "d" },
-  default: { type: "boolean" },
-  test: { type: "boolean" },
+  connection: { type: "string", short: "c" },
+  refresh: { type: "boolean" },
   open: { type: "boolean" },
 } as const;
 
@@ -227,28 +222,17 @@ function commandHelp(command: string, definition: CommandDefinition, action?: st
       ? Object.values(definition.actionOptions ?? {}).flat()
       : (definition.actionOptions?.[action] ?? [])),
   ];
-  for (const key of supported)
-    options.push(
-      command === "setup" && key === "env"
-        ? "-e, --env <environment>      Environment name; prompted when omitted"
-        : command === "setup" && key === "connection"
-          ? "--connection <name>        Optional name for an additional connection"
-          : optionHelp[key]
-    );
+  for (const key of supported) options.push(optionHelp[key]);
   if (command === "run")
     options.push("                           For 2m30s use 150s; catalog default is 5m");
   if (command === "connection")
     options.push(
-      "rotate                     Hidden interactive URI replacement; preserves aliases",
-      "remove                     Remove an unused registration and its stored credential",
-      "default                    Select the default connection for physical database names",
-      "test                       Explicit bounded ping using the registered connection",
-      "databases                  Explicit bounded discovery; listing permission may be denied",
-      "Remove database aliases before connection removal. These commands do not drop MongoDB data."
-    );
-  if (command === "database")
-    options.push(
-      "Only catalog aliases change. MongoDB databases and collections are not modified."
+      "rotate                     Replace a credential through a hidden prompt",
+      "remove                     Remove a connection and its stored credential",
+      "default                    Select the environment's default connection",
+      "set-default                Set the connection's default database",
+      "test                       Ping the connection and refresh known databases",
+      "databases                  Refresh known databases for this connection"
     );
   if (command === "ui")
     options.push(
@@ -267,21 +251,13 @@ function commandHelp(command: string, definition: CommandDefinition, action?: st
       ? "\nDefault-export an async function receiving { db, args, connect, signal, bson }.\nUse connect({ env, db }) for another named target. Return bounded data under\ndata.value; console output is discarded. Script args are plain JSON. Pass large\nintegers as strings and construct bson.Long.fromString(args.value) in the script.\nRun runnel guide scripts for examples and reset/cancellation rules.\n"
       : ["find", "aggregate", "export"].includes(command)
         ? "\nResults are bounded to 1000 documents and 512 KiB. Check data.truncated and\ndata.truncationReason before treating them as complete. Export is not a backup.\n"
-        : command === "setup"
-          ? "\nA human must run setup with interactive stdin and stderr terminals.\nCredentials are entered through a hidden prompt, never arguments or piped input.\nSave an environment and URI with no database listing, alias or label questions.\n--test explicitly runs a bounded ping. Saving alone does not verify access.\n"
+        : command === "add"
+          ? "\nEnter the connection string at one hidden interactive prompt. Saving is offline.\nWithout -c, Runnel registers the environment with a default connection named primary.\n"
           : "";
   const usage =
     command === "connection" && action !== undefined
-      ? `connection ${action} <name> -e <environment>`
-      : command === "database" && action !== undefined
-        ? `database ${action} <alias> -e <environment>${
-            action === "add"
-              ? " --connection <name> --database <physical-name>"
-              : action === "rename"
-                ? " --to <new-alias>"
-                : ""
-          }`
-        : definition.usage;
+      ? `connection ${action} <name> -e <environment>${action === "set-default" ? " -d <database>" : ""}`
+      : definition.usage;
   return `Runnel ${command}\n\nUsage:\n  runnel ${usage}\n\nOptions:\n  ${options.join("\n  ")}\n${details}\nOffline agent instructions: runnel guide. Bundled skill: runnel skill path.\n`;
 }
 async function main(): Promise<number> {
@@ -324,10 +300,7 @@ async function main(): Promise<number> {
       version?: boolean;
       output?: string;
       connection?: string;
-      database?: string;
-      to?: string;
-      default?: boolean;
-      test?: boolean;
+      refresh?: boolean;
       open?: boolean;
       "idle-timeout-ms"?: string;
       "script-timeout-ms"?: string;
@@ -435,55 +408,76 @@ async function main(): Promise<number> {
     );
     return Result.isFailure(result) ? 1 : 0;
   }
-  if (command === "connection" || command === "database") {
+  if (
+    command === "connection" ||
+    command === "environment" ||
+    command === "add" ||
+    command === "ls"
+  ) {
     const { catalogDirectory } = await import("./catalog.js");
-    const management = await import("./management.js");
     let result: import("./management.js").ManagementResult<unknown>;
     try {
-      if (values.env === undefined) {
-        result = {
-          ok: false,
-          error: {
-            code: "EnvironmentRequired",
-            message: "Specify an environment with -e or --env.",
-          },
-        };
+      const directory = catalogDirectory();
+      if (command === "ls") {
+        const { listCatalog } = await import("./discovery.js");
+        result = await listCatalog(directory, values.refresh);
+      } else if (command === "add") {
+        const { addConnection } = await import("./registration.js");
+        result = await addConnection(directory, positionals[1] ?? "", values.connection);
       } else {
-        const directory = catalogDirectory();
+        const management = await import("./management.js");
         const name = positionals[2] ?? "";
-        const env = values.env;
-        if (command === "connection") {
-          const input = { env, connection: name };
-          result =
-            positionals[1] === "rotate"
-              ? await management.rotateConnection(directory, input)
-              : positionals[1] === "default"
-                ? await management.defaultConnection(directory, input)
-                : positionals[1] === "test" || positionals[1] === "databases"
-                  ? await management.inspectConnection(
-                      directory,
-                      input,
-                      positionals[1] === "databases"
-                    )
-                  : await management.removeConnection(directory, input);
+        if (command === "environment") {
+          result = await management.removeEnvironment(directory, name);
+        } else if (values.env === undefined) {
+          result = {
+            ok: false,
+            error: {
+              code: "EnvironmentRequired",
+              message: "Specify an environment with -e or --env.",
+            },
+          };
         } else {
-          const input = { env, alias: name };
-          result =
-            positionals[1] === "add"
-              ? await management.addDatabase(directory, {
-                  ...input,
-                  connection: values.connection ?? "",
-                  database: values.database ?? "",
-                })
-              : positionals[1] === "rename"
-                ? await management.renameDatabase(directory, { ...input, to: values.to ?? "" })
-                : await management.removeDatabase(directory, input);
+          const input = { env: values.env, connection: name };
+          switch (positionals[1]) {
+            case "rotate":
+              result = await management.rotateConnection(directory, input);
+              break;
+            case "default":
+              result = await management.defaultConnection(directory, input);
+              break;
+            case "set-default":
+              result =
+                values.db === undefined
+                  ? {
+                      ok: false,
+                      error: {
+                        code: "DatabaseRequired",
+                        message: "Specify a database with -d or --db.",
+                      },
+                    }
+                  : await management.setDefaultDatabase(directory, {
+                      ...input,
+                      database: values.db,
+                    });
+              break;
+            case "test":
+            case "databases":
+              result = await management.inspectConnection(
+                directory,
+                input,
+                positionals[1] === "databases"
+              );
+              break;
+            default:
+              result = await management.removeConnection(directory, input);
+          }
         }
       }
     } catch {
       result = {
         ok: false,
-        error: { code: "CatalogInvalid", message: "Runnel configuration paths must be absolute." },
+        error: { code: "CatalogInvalid", message: "Cannot complete the catalog operation." },
       };
     }
     process.stdout.write(`${JSON.stringify(result)}\n`);
@@ -550,33 +544,6 @@ async function main(): Promise<number> {
       return 1;
     }
   }
-  if (command === "setup") {
-    const [{ catalogDirectory }, { setup }] = await Promise.all([
-      import("./catalog.js"),
-      import("./setup.js"),
-    ]);
-    let result: SetupResult;
-    try {
-      result = await setup(
-        catalogDirectory(),
-        undefined,
-        {},
-        {
-          ...(values.env === undefined ? {} : { env: values.env }),
-          ...(values.connection === undefined ? {} : { connection: values.connection }),
-          ...(values.default === undefined ? {} : { makeDefault: values.default }),
-          ...(values.test === undefined ? {} : { test: values.test }),
-        }
-      );
-    } catch {
-      result = {
-        ok: false,
-        error: { code: "CatalogInvalid", message: "Runnel configuration paths must be absolute." },
-      };
-    }
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-    return result.ok ? 0 : 1;
-  }
   if (command === "list" || command === "daemon" || definition?.operand === "collection") {
     const [{ catalogDirectory }, { daemonCommand, executeWithDaemon }] = await Promise.all([
       import("./catalog.js"),
@@ -627,35 +594,6 @@ async function main(): Promise<number> {
       process.stderr.write("Cannot save local operation history.\n");
     return result.ok ? 0 : 1;
   }
-  if (command === "envs" || command === "connections" || command === "databases") {
-    const [Effect, Result, { catalogDirectory }, { discover }] = await Promise.all([
-      import("effect/Effect"),
-      import("effect/Result"),
-      import("./catalog.js"),
-      import("./discovery.js"),
-    ]);
-    const result = await Effect.runPromise(
-      Effect.try({
-        try: () => catalogDirectory(),
-        catch: () => ({
-          code: "CatalogInvalid",
-          message: "Runnel configuration paths must be absolute.",
-        }),
-      }).pipe(
-        Effect.flatMap((directory) => discover(directory, command, values.env)),
-        Effect.result
-      )
-    );
-    process.stdout.write(
-      `${JSON.stringify(
-        Result.isFailure(result)
-          ? { ok: false, error: result.failure }
-          : { ok: true, data: result.success }
-      )}\n`
-    );
-    return Result.isFailure(result) ? 1 : 0;
-  }
-
   try {
     const manifest: { version?: unknown } = JSON.parse(
       readFileSync(new URL("../package.json", import.meta.url), "utf8")

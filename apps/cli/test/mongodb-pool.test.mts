@@ -23,7 +23,7 @@ function fixture() {
   });
   return { pool, clients };
 }
-test("database aliases share a connection client; independently registered URIs do not", async () => {
+test("databases share a connection client; independently registered URIs do not", async () => {
   const { pool, clients } = fixture();
   try {
     const first = await pool.database("env/primary", "synthetic-uri", "accounts");

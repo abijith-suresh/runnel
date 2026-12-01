@@ -6,18 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import type { MongoPool } from "../dist/providers/mongodb/pool.js";
 import * as Effect from "effect/Effect";
 import { type Catalog, emptyCatalog } from "../dist/catalog.js";
-import {
-  addDatabase,
-  removeConnection,
-  removeDatabase,
-  renameDatabase,
-  rotateConnection,
-} from "../dist/management.js";
+import { removeConnection, rotateConnection, setDefaultDatabase } from "../dist/management.js";
+import type { MongoPool } from "../dist/providers/mongodb/pool.js";
+import { registerConnection } from "../dist/registration.js";
 import { credentialStore } from "../dist/secrets.js";
-import { registerConnection } from "../dist/setup.js";
 import { workerOperations } from "../dist/worker-operations.js";
 
 type Db = Awaited<ReturnType<MongoPool["database"]>>;
@@ -32,14 +26,10 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     ...emptyCatalog(),
     environments: {
       local: {
+        defaultConnection: "primary",
         connections: {
-          primary: { provider: "mongodb", secretRef: "keyring:runnel/old" },
-          other: { provider: "mongodb", secretRef: "keyring:runnel/base" },
-        },
-        databases: {
-          shop: { connection: "primary", database: "old_shop" },
-          reporting: { connection: "primary", database: "old_reports" },
-          base: { connection: "other", database: "base" },
+          primary: { provider: "mongodb", secretRef: "keyring:runnel/old", knownDatabases: [] },
+          other: { provider: "mongodb", secretRef: "keyring:runnel/base", knownDatabases: [] },
         },
       },
     },
@@ -74,150 +64,6 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       { secrets: store(), inspect: async () => ({ ok: true }) }
     );
   return { directory, values, reads, store, rotate };
-}
-
-for (const edit of ["remove and register", "rename and re-add"] as const) {
-  test(`an operation pins repeated and newly visited aliases during ${edit}`, async (t) => {
-    const f = await fixture(t);
-    const started = latch(),
-      resume = latch();
-    const acquired: string[][] = [];
-    const operations = workerOperations(
-      f.directory,
-      {
-        database: async (...args) => {
-          acquired.push(args);
-          return {
-            databaseName: args[2],
-            collection: () => ({
-              findOne: async () => {
-                started.release();
-                await resume.wait;
-              },
-            }),
-            listCollections: () => ({ async *[Symbol.asyncIterator]() {}, close: async () => {} }),
-          } as unknown as Db;
-        },
-        close: async () => {},
-      },
-      f.store()
-    );
-    const path = join(f.directory, "entry.mjs");
-    await writeFile(
-      path,
-      `export default async ({db,connect}) => {
-      await db.collection('barrier').findOne();
-      const targets = ['shop', 'reporting', 'added', 'renamed'];
-      return Promise.all(targets.map(async alias => {
-        try { return (await connect({env:'local',db:alias})).databaseName; }
-        catch(error) { return error.code; }
-      }));
-    };`
-    );
-    const pending = operations.execute({
-      operation: "run",
-      env: "local",
-      db: "shop",
-      path,
-      timeoutMs: 5000,
-      format: "json",
-    });
-    try {
-      await started.wait;
-      if (edit === "remove and register") {
-        for (const alias of ["shop", "reporting"])
-          assert.equal((await removeDatabase(f.directory, { env: "local", alias })).ok, true);
-        assert.equal(
-          (await removeConnection(f.directory, { env: "local", connection: "primary" }, f.store()))
-            .ok,
-          true
-        );
-        await Effect.runPromise(
-          registerConnection(
-            f.directory,
-            {
-              env: "local",
-              connection: "primary",
-              uri: "mongodb://new-server.invalid",
-              aliases: [
-                { name: "shop", database: "new_shop" },
-                { name: "reporting", database: "new_reports" },
-              ],
-            },
-            f.store()
-          )
-        );
-      } else {
-        assert.equal(
-          (await renameDatabase(f.directory, { env: "local", alias: "shop", to: "renamed" })).ok,
-          true
-        );
-        assert.equal(
-          (
-            await addDatabase(f.directory, {
-              env: "local",
-              alias: "shop",
-              connection: "primary",
-              database: "new_shop",
-            })
-          ).ok,
-          true
-        );
-        assert.equal(
-          (await renameDatabase(f.directory, { env: "local", alias: "reporting", to: "reports" }))
-            .ok,
-          true
-        );
-        assert.equal(
-          (
-            await addDatabase(f.directory, {
-              env: "local",
-              alias: "reporting",
-              connection: "primary",
-              database: "new_reports",
-            })
-          ).ok,
-          true
-        );
-        assert.equal((await f.rotate()).ok, true);
-      }
-      assert.equal(
-        (
-          await addDatabase(f.directory, {
-            env: "local",
-            alias: "added",
-            connection: "primary",
-            database: "new_added",
-          })
-        ).ok,
-        true
-      );
-      resume.release();
-      const result = await pending;
-      assert(result.ok && "value" in result.data);
-      assert.deepEqual(result.data.value, [
-        "old_shop",
-        "old_reports",
-        "DatabaseNotFound",
-        "DatabaseNotFound",
-      ]);
-      assert.deepEqual(
-        acquired.map(([, uri, name]) => [uri, name]),
-        [
-          ["old-server", "old_shop"],
-          ["old-server", "old_shop"],
-          ["old-server", "old_reports"],
-        ]
-      );
-      const next = await operations.execute({ operation: "list", env: "local", db: "shop" });
-      assert.equal(next.ok, true);
-      assert.deepEqual(acquired.at(-1)?.slice(1), ["mongodb://new-server.invalid", "new_shop"]);
-    } finally {
-      resume.release();
-      await pending;
-      await operations.close();
-    }
-  });
 }
 
 // Keep reads of this test's catalog in promise jobs. A setImmediate barrier can
@@ -295,6 +141,7 @@ test("parallel connects share the actual missing reference and recover together 
     operation: "run",
     env: "local",
     db: "base",
+    connection: "other",
     path,
     timeoutMs: 5000,
     format: "json",
@@ -310,14 +157,14 @@ test("parallel connects share the actual missing reference and recover together 
     resumeRead.release();
     const result = await pending;
     assert(result.ok && "value" in result.data);
-    assert.deepEqual(result.data.value, ["old_shop", "old_reports"]);
+    assert.deepEqual(result.data.value, ["shop", "reporting"]);
     assert.equal(f.reads.length, 3);
     assert.deepEqual(
       acquired.map(([, uri, name]) => [uri, name]),
       [
         ["base-server", "base"],
-        ["mongodb://new-server.invalid", "old_shop"],
-        ["mongodb://new-server.invalid", "old_reports"],
+        ["mongodb://new-server.invalid", "shop"],
+        ["mongodb://new-server.invalid", "reporting"],
       ]
     );
   } finally {
@@ -328,7 +175,7 @@ test("parallel connects share the actual missing reference and recover together 
   }
 });
 
-for (const edit of ["remove and register", "rename an unvisited alias"] as const) {
+for (const edit of ["remove and register", "set a new default database"] as const) {
   test(`a credential retry rejects changed connection mappings during ${edit}`, async (t) => {
     const f = await fixture(t);
     const reading = latch(),
@@ -356,8 +203,6 @@ for (const edit of ["remove and register", "rename an unvisited alias"] as const
     try {
       await reading.wait;
       if (edit === "remove and register") {
-        for (const alias of ["shop", "reporting"])
-          assert.equal((await removeDatabase(f.directory, { env: "local", alias })).ok, true);
         assert.equal(
           (await removeConnection(f.directory, { env: "local", connection: "primary" }, f.store()))
             .ok,
@@ -370,18 +215,22 @@ for (const edit of ["remove and register", "rename an unvisited alias"] as const
               env: "local",
               connection: "primary",
               uri: "mongodb://new-server.invalid",
-              aliases: [{ name: "shop", database: "new_shop" }],
             },
             f.store()
           )
         );
       } else {
+        assert.equal((await f.rotate()).ok, true);
         assert.equal(
-          (await renameDatabase(f.directory, { env: "local", alias: "reporting", to: "reports" }))
-            .ok,
+          (
+            await setDefaultDatabase(f.directory, {
+              env: "local",
+              connection: "primary",
+              database: "reports",
+            })
+          ).ok,
           true
         );
-        assert.equal((await f.rotate()).ok, true);
       }
       resume.release();
       const result = await pending;

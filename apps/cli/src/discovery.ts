@@ -1,93 +1,59 @@
 import * as Effect from "effect/Effect";
-import { type Catalog, type CatalogError, readCatalog } from "./catalog.js";
+import * as Result from "effect/Result";
+import { type Catalog, readCatalog } from "./catalog.js";
+import type { ManagementError } from "./management.js";
 
-export type DiscoveryCommand = "envs" | "connections" | "databases";
-export type DiscoveryError =
-  | CatalogError
-  | {
-      readonly code: "EnvironmentRequired" | "EnvironmentNotFound";
-      readonly message: string;
-    };
-
-type Environment = Catalog["environments"][string];
-
-export function describeConnections(selected: Environment) {
-  return Object.keys(selected.connections)
+export function describeEnvironments(catalog: Catalog) {
+  return Object.keys(catalog.environments)
     .sort()
-    .map((name) => ({
-      name,
-      provider: selected.connections[name]?.provider,
-      ...(selected.defaultConnection === name ? { default: true } : {}),
-      ...(selected.connections[name]?.defaultDatabase === undefined
-        ? {}
-        : {
-            defaultDatabase: selected.connections[name]?.defaultDatabase,
-          }),
-    }));
-}
-
-export function describeDatabases(selected: Environment) {
-  return Object.keys(selected.databases)
-    .sort()
-    .map((name) => ({
-      name,
-      connection: selected.databases[name]?.connection,
-      database: selected.databases[name]?.database,
-    }));
-}
-
-export function discover(
-  directory: string,
-  command: DiscoveryCommand,
-  env?: string
-): Effect.Effect<unknown, DiscoveryError> {
-  return Effect.gen(function* () {
-    if (command !== "envs" && env === undefined)
-      return yield* Effect.fail({
-        code: "EnvironmentRequired" as const,
-        message: "Specify an environment with -e or --env.",
-      });
-    const catalog = yield* readCatalog(directory);
-    if (command === "envs")
+    .map((name) => {
+      const { defaultConnection, connections } = catalog.environments[name]!;
       return {
-        environments: Object.keys(catalog.environments)
+        name,
+        ...(defaultConnection === undefined ? {} : { defaultConnection }),
+        connections: Object.keys(connections)
           .sort()
-          .map((name) => ({
-            name,
-            ...(catalog.environments[name]?.defaultConnection === undefined
-              ? {}
-              : {
-                  defaultConnection: catalog.environments[name]?.defaultConnection,
-                }),
-          })),
-      };
-    const selected =
-      env !== undefined && Object.hasOwn(catalog.environments, env)
-        ? catalog.environments[env]
-        : undefined;
-    if (!selected)
-      return yield* Effect.fail({
-        code: "EnvironmentNotFound" as const,
-        message: "The named environment is not configured.",
-      });
-    if (command === "connections")
-      return {
-        connections: describeConnections(selected),
-      };
-    return {
-      ...(selected.defaultConnection === undefined
-        ? {}
-        : {
-            defaultConnection: selected.defaultConnection,
-            physicalDatabaseSelection: true,
-            ...(selected.connections[selected.defaultConnection]?.defaultDatabase === undefined
-              ? {}
-              : {
-                  defaultDatabase:
-                    selected.connections[selected.defaultConnection]?.defaultDatabase,
-                }),
+          .map((name) => {
+            const { provider, defaultDatabase, knownDatabases } = connections[name]!;
+            return {
+              name,
+              provider,
+              ...(defaultDatabase === undefined ? {} : { defaultDatabase }),
+              knownDatabases,
+            };
           }),
-      databases: describeDatabases(selected),
-    };
-  });
+      };
+    });
+}
+
+export async function listCatalog(directory: string, refresh = false) {
+  const read = () => Effect.runPromise(readCatalog(directory).pipe(Effect.result));
+  let catalog = await read();
+  if (Result.isFailure(catalog)) return { ok: false as const, error: catalog.failure };
+  let truncated = false;
+  if (refresh) {
+    const { inspectConnection } = await import("./management.js");
+    let failure: ManagementError | undefined;
+    for (const env of describeEnvironments(catalog.success)) {
+      for (const connection of env.connections) {
+        const result = await inspectConnection(
+          directory,
+          { env: env.name, connection: connection.name },
+          true
+        );
+        if (result.ok) truncated ||= result.data.truncated;
+        else failure ??= result.error;
+      }
+    }
+    if (failure) return { ok: false as const, error: failure };
+    catalog = await read();
+    if (Result.isFailure(catalog)) return { ok: false as const, error: catalog.failure };
+  }
+  return {
+    ok: true as const,
+    data: {
+      environments: describeEnvironments(catalog.success),
+      ...(truncated ? { truncated } : {}),
+    },
+  };
 }

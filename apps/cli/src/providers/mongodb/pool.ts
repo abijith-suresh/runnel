@@ -9,7 +9,7 @@ export interface MongoPool {
   close(): Promise<void>;
 }
 
-/** One client per registered connection, shared by its database aliases. */
+/** One client per registered connection, shared by its databases. */
 export function createMongoPool(
   factory: ClientFactory = (uri, options) => new MongoClient(uri, options)
 ): MongoPool {

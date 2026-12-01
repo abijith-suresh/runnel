@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import type { MongoPool } from "../dist/providers/mongodb/pool.js";
 import * as Effect from "effect/Effect";
 import { BSON, MongoOperationTimeoutError } from "mongodb";
 import { emptyCatalog } from "../dist/catalog.js";
@@ -16,6 +15,7 @@ import {
   type QueryOperation,
   queryResultBytes,
 } from "../dist/mongodb-query.js";
+import type { MongoPool } from "../dist/providers/mongodb/pool.js";
 import { buildQueryRequest } from "../dist/query-command.js";
 import {
   inputLimitBytes,
@@ -706,8 +706,15 @@ test("worker sanitizes permission errors after closing the query cursor", async 
       ...emptyCatalog(),
       environments: {
         local: {
-          connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/fake" } },
-          databases: { accounts: { connection: "primary", database: "physical_accounts" } },
+          defaultConnection: "primary",
+          connections: {
+            primary: {
+              knownDatabases: [],
+              defaultDatabase: "physical_accounts",
+              provider: "mongodb",
+              secretRef: "keyring:runnel/fake",
+            },
+          },
         },
       },
     })

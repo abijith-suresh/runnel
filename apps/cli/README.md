@@ -1,7 +1,7 @@
 # Runnel CLI
 
 `@abijith-suresh/runnel` provides the `runnel` executable for named MongoDB access.
-A human registers credentials through `setup`; agents select physical databases or optional aliases.
+A human registers credentials through `runnel add`. Agents select connections and databases by name.
 The CLI requires Node 24.19.0 or newer. Development builds are published from
 `main` under the `dev` tag once npm publishing is set up:
 
@@ -12,9 +12,8 @@ npm install --global @abijith-suresh/runnel@dev
 For a local build, follow the [local testing guide](../../CONTRIBUTING.md#local-testing).
 
 ```sh
-runnel setup --env local
-runnel envs
-runnel databases -e local
+runnel add local
+runnel ls
 runnel list -e local -d accounts
 runnel find users -e local -d accounts --limit 10
 runnel guide
@@ -24,7 +23,7 @@ runnel guide
 
 `runnel help`, `--help`, `-h`, and no arguments show the available commands.
 Use `runnel help find` or `runnel find --help` for command options, and
-`runnel help database rename` for a management action. Help needs no operands,
+`runnel help connection set-default` for a management action. Help needs no operands,
 catalog, or database access, but still checks supplied syntax. `--version` or
 `-v` prints the installed version.
 
@@ -40,32 +39,20 @@ starting with a dash. Short options accept `-e local` or `-elocal`; use
 
 ## Choosing a database
 
-`envs`, `connections -e <environment>`, and `databases -e <environment>` read
-configuration without querying MongoDB or reading credentials. They report the
-default connection and its URI database when configured. `databases` lists
-optional aliases, not an inventory of accessible physical databases; an empty
-list does not mean you lack access. Connection output omits secret references.
-Every database operation requires an explicit `-e`/`--env`.
+`runnel ls` shows all environments, connections, providers, default databases,
+and cached known databases in one offline result. `runnel ls --refresh` contacts
+each registered connection and updates its cache. If one refresh fails, its
+previous cache remains and the command reports the error. Successful refreshes
+still update their caches.
 
-With a default connection, `-d`/`--db` can name any valid physical database, without
-prior enumeration or alias registration. A matching alias keeps its original
-mapping, even if it points at another connection. Use `--connection NAME` to
-select a physical database explicitly and bypass aliases with the same name.
-This also selects a connection in environments that have several registrations.
-Runnel never guesses between connections or checks a read/write approval policy.
-MongoDB's database-user permissions decide whether the operation succeeds.
-
-If `-d` is omitted, Runnel first uses the selected default connection's URI
-path database, then the environment's sole alias. `authSource` is only an
-authentication option and never supplies a target. Without either unambiguous
-choice, supply `-d`. With `--connection NAME`, omission uses only that connection's
-URI database and otherwise fails. Legacy environments retain alias-only selection
-until a default is explicitly configured; `--connection` permits physical selection
-without changing their default.
+Every database operation requires `-e` or `--env`. Omit `-c` to select the default
+connection and omit `-d` to use that connection's default database. You can select
+a database by name even if it is absent from the cache. MongoDB permissions govern
+access.
 
 ```sh
-runnel list -e local -d physical_database
-runnel find users -e local --connection reporting -d physical_database --limit 10
+runnel list -e local -d accounts
+runnel find users -e local -c reporting -d accounts --limit 10
 runnel connection default primary -e local
 ```
 
@@ -97,14 +84,14 @@ The catalog is `catalog.json` under `$XDG_CONFIG_HOME/runnel` or
 `~/.config/runnel` on Linux, and `%APPDATA%/runnel` on Windows. An absolute
 `RUNNEL_HOME` overrides that directory for isolated testing. A missing catalog
 returns empty discovery results. Invalid or unreadable catalogs fail; they do
-not silently become empty. Setup and management commands update it atomically;
-it stores OS secret references, never credentials.
+not silently become empty. Registration and management commands update it atomically. It stores OS credential
+references. Move older version 1 or 2 catalogs aside and set up again.
 See [the architecture section](../../README.md#architecture) for its schema.
 
 ## Settings
 
 `runnel config` returns effective settings and whitelisted environment, connection,
-default-database and optional-alias metadata. It omits stored URIs and secret
+default and known database metadata. It omits stored URIs and secret
 references. It does not test credential availability. `runnel settings` and
 `runnel settings get` return settings, supported numeric limits and application
 timing. Reads do not create a missing catalog or start/connect to a daemon.
@@ -119,7 +106,7 @@ runnel settings set --history-enabled false
 Supply at least one field to `settings set`. Milliseconds must be decimal
 integers, and history must be exactly `true` or `false`. Unknown fields, fractions,
 negative values and values outside the supported bounds fail without a partial
-write. Unspecified fields, aliases and credentials stay intact. Writes use the
+write. Unspecified fields and connections stay intact. Writes use the
 existing catalog lock and v1-to-v2 migration; they never read the vault or contact
 MongoDB. Defaults remain 300000 ms for both timeouts and enabled history.
 
@@ -142,81 +129,59 @@ asking for input. No HTTP server or browser query/script editor is included.
 
 ## Registering a connection
 
-Run `runnel setup --env local` in an interactive terminal and enter the URI at
-the single hidden prompt. Bare `runnel setup` asks for the environment first.
-Setup creates an internal `primary` connection, selects it as the environment's
-default, and saves no aliases. There is no database discovery, selection, naming,
-or confirmation wizard. Saving validates URI syntax and names locally, stores the
-URI in native OS storage, and commits the registration atomically. It does not
-verify reachability, authentication, or database access and does not start a daemon.
-`--test` explicitly requests a bounded worker-owned ping before saving, without
-listing databases. A failed or cancelled test leaves no registration.
+Run `runnel add local` in an interactive terminal and enter the connection string
+at the hidden prompt. Runnel saves a default connection named `primary` in
+`local`. It detects MongoDB from the URI scheme and reads the optional default
+database from the path. The `authSource` option is for authentication only.
+Saving stores the credential in the OS vault and commits the catalog offline.
 
-For an advanced additional connection use `runnel setup --env local --connection
-reporting`, optionally with `--default` to select it as default. Existing
-connections cannot be overwritten through setup. To replace missing or rejected
-credentials, use `runnel connections -e local`, then `runnel connection rotate
-primary -e local`. Rotation updates the existing registration and preserves its
-aliases and default selection. Do not retry setup with the same name to recover.
-The same URI registered elsewhere gets a separate credential entry.
+Use `runnel add local -c reporting` for an additional connection. To replace
+credentials on an existing registration, use `runnel connection rotate`.
 
-Prompts go to stderr; the final result is a JSON envelope on stdout. Ctrl+C or EOF
-cancels before registration. Credentials cannot be supplied through CLI flags or
-piped stdin. Setup input is limited to 16 KiB per answer. Linux requires an
-unlocked Secret Service store and a session D-Bus connection. Windows uses native
-credential storage; native Windows interactive setup still needs manual testing.
-An explicit `--test` may start the daemon; `runnel daemon stop` stops it.
+The prompt goes to stderr and the JSON result to stdout. Ctrl+C and EOF cancel
+registration. Input is limited to 16 KiB and requires an interactive terminal.
+Linux requires an unlocked Secret Service store and a session D-Bus connection.
 
 ## Managing registrations
 
 Change an existing connection's credentials with `runnel connection rotate primary
 -e local`. A human enters the replacement URI in a hidden interactive terminal
-prompt. Runnel checks the connection with a bounded ping, preserves aliases and the default
-connection selection, updates the URI database metadata, commits a new credential
+prompt. Runnel checks the connection with a bounded ping, preserves the default connection selection,
+updates the default database from the URI, commits a new credential
 reference, then removes the old credential when no registration references it.
 A concurrent connection change rejects the rotation instead of overwriting it.
 If old-credential cleanup fails after the commit, the result stays successful
 with a `SecretCleanupFailed` warning. A later operation reads the new credential;
 the worker replaces the old connection pool when the URI changes. Already active
 work keeps acquired handles and credentials until it finishes. Each operation
-uses one catalog snapshot, including default selection, URI database metadata and
-aliases first visited by a later `connect()`.
+uses one catalog snapshot, including connections first visited by a later
+`connect()`.
 Catalog edits become visible on the next operation. A concurrent mapping change
 during credential recovery can return `TargetChanged`; inspect possible writes
 before starting another operation. Runnel never replays database work.
 
-Explicit connection checks use the registered target by name. They need no alias
-and never return the stored URI or secret reference:
+Explicit connection checks use the registered connection by name.
 
 ```sh
 runnel connection test primary -e local
 runnel connection databases primary -e local
 ```
 
-`test` uses a bounded ping without enumerating databases. `databases` explicitly
-requests authorized database names, capped at 1000 with `truncated`. A user can
-have database access while listing returns `PermissionDenied`; this does not
-invalidate the saved registration. Both calls run in the worker with existing
-connection pools, target snapshots and bounded credential refresh, without replay.
-Each driver operation has a 10-second deadline and the supervisor's 15-second
-active deadline. Configuration/status commands perform neither check.
-
-Aliases can be managed without accessing MongoDB or credentials:
+`test` pings the connection and refreshes known databases. `databases` refreshes
+known databases without a separate ping. Discovery lists up to 1,000 authorized
+names and reports truncation. Listing can fail with `PermissionDenied` when the
+credential can still access a named database.
 
 ```sh
-runnel database add reporting -e local --connection primary --database reports
-runnel database rename reporting -e local --to analytics
-runnel database remove analytics -e local
+runnel connection set-default primary -e local -d accounts
+runnel connection remove primary -e local
+runnel environment remove local
 ```
 
-These commands change only catalog mappings. They never create, rename, or drop
-physical databases, and adding an alias does not verify access to that database.
-Existing aliases cannot be overwritten. Remove all aliases referring to a
-connection before `runnel connection remove primary -e local`. Connection removal
-deletes the registration and removes its obsolete credential from OS storage.
-Removing the default clears that selection; another connection is never promoted
-automatically. Use `connection default NAME -e ENV` to select a replacement.
-An empty environment remains available for later setup.
+Setting the default database changes the catalog offline. Removal deletes
+registrations and credentials that the catalog no longer references. Removing
+the default connection clears that selection. Set a replacement with
+`runnel connection default NAME -e ENV`.
 
 ## Querying a named database
 
@@ -340,16 +305,15 @@ daemon before running database work so its modules reload.
 `runnel history` reads the most recent entries first without starting a daemon or
 reading credentials. History is on by default for database operations submitted
 to the daemon. It retains the latest 1,000 entries in a private file below the
-catalog directory, with a 1 MiB file cap. Each entry contains configured environment,
-database alias and connection names when resolved, the operation, its UTC start
+catalog directory, with a 1 MiB file cap. Each entry contains configured environment
+and connection names when resolved, the operation, its UTC start
 time, elapsed milliseconds, and a sanitized success/error outcome. Duration includes
-queue waiting. Physical target names and URI database defaults are omitted unless
-they identify a configured alias. It omits collection names, filters, arguments, scripts, returned
+queue waiting. It omits collection names, filters, arguments, scripts, returned
 documents, credentials, physical database names, and driver error messages.
 
 Use `runnel settings set --history-enabled false` to disable recording
 for newly submitted operations. An absent setting means enabled. Existing entries
-remain available. Setup discovery, lifecycle commands, offline discovery, and
+remain available. Registration, discovery, lifecycle commands, and
 requests rejected before submission do not add entries.
 
 History failures produce `warning: "HistoryUnavailable"` and a diagnostic on
@@ -437,7 +401,7 @@ isolation, not protection against malware already running as your OS user.
 
 Connections needs only an environment name and hidden MongoDB URI to save. Save
 is offline and atomic through the same vault/catalog transaction as terminal
-setup. Additional connection names, defaults and database aliases are optional.
+registration. Additional connection names and defaults are optional.
 Registration and refresh never test or enumerate databases. Stored URIs and
 secret references never appear in responses. Entered URIs are cleared on submit,
 cancel, navigation and session expiry; they are sent only in the bounded

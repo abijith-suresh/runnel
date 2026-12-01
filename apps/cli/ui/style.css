@@ -600,9 +600,6 @@ h1 {
   padding-left: 27px;
   margin-top: 15px;
 }
-.alias-heading {
-  margin-top: 30px;
-}
 .muted {
   color: #6d785f;
   font-weight: 400;
@@ -613,31 +610,6 @@ h1 {
   font-size: 11px;
   color: #6b775f;
   padding: 20px 0;
-}
-.alias-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  justify-content: space-between;
-  padding: 15px 0;
-  border-bottom: 1px solid #e5e7db;
-  font-size: 11px;
-}
-.alias-row strong {
-  font-weight: 650;
-}
-.alias-row > div:first-child {
-  overflow-wrap: anywhere;
-}
-.alias-arrow {
-  padding: 0 5px;
-  color: #a1ad91;
-}
-.alias-row small {
-  display: block;
-  margin-top: 6px;
-  font-size: 10px;
-  color: #6d785f;
 }
 .row-actions {
   display: flex;
@@ -1179,9 +1151,6 @@ input[type="checkbox"] {
     padding-left: 0;
     gap: 15px;
   }
-  .alias-row {
-    flex-wrap: wrap;
-  }
   .row-actions {
     width: 100%;
     justify-content: flex-end;
@@ -1421,8 +1390,7 @@ h1 {
   font-size: 14px;
 }
 .environment-tab small,
-.connection-info p,
-.alias-row small {
+.connection-info p {
   font-size: 12px;
   color: #526068;
 }
@@ -1470,7 +1438,6 @@ h1 {
   background: #edf5ef;
   border-color: #c9ded0;
 }
-.alias-row,
 .quiet-empty {
   font-size: 13px;
 }
@@ -1684,7 +1651,6 @@ summary:focus-visible {
 }
 .nav-icon,
 .environment-arrow,
-.alias-arrow,
 .runtime-arrow {
   color: #526068;
 }
@@ -1859,8 +1825,7 @@ input::placeholder {
   margin-top: 6px;
 }
 .detail-heading > div,
-.connection-info > div,
-.alias-row > div:first-child {
+.connection-info > div {
   min-width: 0;
 }
 @media (max-width: 850px) {

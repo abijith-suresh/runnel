@@ -29,7 +29,7 @@ test("catalog updates persist validated mappings, tighten new file permissions, 
     updateCatalog(directory, (current) =>
       Effect.succeed({
         ...current,
-        environments: { ...current.environments, local: { connections: {}, databases: {} } },
+        environments: { ...current.environments, local: { connections: {} } },
       })
     )
   );
@@ -38,7 +38,7 @@ test("catalog updates persist validated mappings, tighten new file permissions, 
     updateCatalog(directory, (current) =>
       Effect.succeed({
         ...current,
-        environments: { ...current.environments, work: { connections: {}, databases: {} } },
+        environments: { ...current.environments, work: { connections: {} } },
       })
     )
   );
@@ -83,14 +83,18 @@ test("writer refuses oversized catalogs without replacing the previous file", as
   const connections = Object.fromEntries(
     Array.from({ length: 13000 }, (_, index) => [
       `connection_${index}`,
-      { provider: "mongodb" as const, secretRef: `keyring:runnel/connection_${index}` },
+      {
+        provider: "mongodb" as const,
+        secretRef: `keyring:runnel/connection_${index}`,
+        knownDatabases: [],
+      },
     ])
   );
   const result = await Effect.runPromise(
     updateCatalog(directory, () =>
       Effect.succeed({
         ...emptyCatalog(),
-        environments: { local: { connections, databases: {} } },
+        environments: { local: { connections } },
       })
     ).pipe(Effect.result)
   );
@@ -169,7 +173,7 @@ test("separate processes serialize catalog updates without losing aliases", asyn
   const program = `import * as Effect from 'effect/Effect';
     import { updateCatalog } from ${JSON.stringify(writer)};
     await Effect.runPromise(updateCatalog(process.argv[1], current => Effect.succeed({
-      ...current, environments: {...current.environments, [process.argv[2]]: {connections:{},databases:{}}}
+      ...current, environments: {...current.environments, [process.argv[2]]: {connections:{}}}
     })));`;
   await Promise.all(
     ["alpha", "beta"].map(
@@ -228,8 +232,9 @@ test("cancellation waits for a credential and catalog commit to finish together"
                   ...current,
                   environments: {
                     local: {
-                      connections: { primary: { provider: "mongodb", secretRef } },
-                      databases: {},
+                      connections: {
+                        primary: { provider: "mongodb", secretRef, knownDatabases: [] },
+                      },
                     },
                   },
                 })

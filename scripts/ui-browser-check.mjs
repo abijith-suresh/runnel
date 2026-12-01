@@ -305,17 +305,6 @@ try {
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Make default", exact: true }).click();
   await page.getByText("Default connection updated.", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "+ Add alias", exact: true }).click();
-  await page.getByLabel("Alias name", { exact: true }).fill("summary");
-  await page.getByRole("dialog").getByRole("combobox").selectOption("reporting");
-  await page.getByLabel("Physical database name", { exact: true }).fill("reports");
-  await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "Rename", exact: true }).click();
-  await page.getByLabel("New alias name", { exact: true }).fill("weekly");
-  await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
-  await page.locator(".alias-row").getByText("weekly", { exact: true }).waitFor();
   assert.equal((await requestFixture("stats")).stats.inspections, 0);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByLabel(/^Idle shutdown/).fill(String(databaseIdleMs));
@@ -339,8 +328,6 @@ try {
       ["register", "+ Add environment"],
       ["connection", "Add advanced connection"],
       ["rotate", "Replace credential"],
-      ["alias", "+ Add alias"],
-      ["rename", "Rename"],
       ["remove-connection", "Remove"],
     ]) {
       await page.getByRole("button", { name: trigger, exact: true }).first().click();
@@ -353,15 +340,6 @@ try {
         });
       await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
     }
-    await page.locator(".alias-row").getByRole("button", { name: "Remove", exact: true }).click();
-    if (process.env.RUNNEL_UI_SCREENSHOT)
-      await page.screenshot({
-        path: process.env.RUNNEL_UI_SCREENSHOT.replace(
-          /\.png$/,
-          `-${size.width}-dialog-remove-alias.png`
-        ),
-      });
-    await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
     await page.getByRole("button", { name: "Runtime", exact: true }).click();
     await page.getByRole("button", { name: "Stop manager", exact: true }).click();
     if (process.env.RUNNEL_UI_SCREENSHOT)
@@ -513,7 +491,7 @@ try {
   const configuration = (await api("/api/configuration")).body;
   assert.equal(configuration.settings.idleTimeoutMs, databaseIdleMs);
   assert.equal(configuration.environments[0].defaultConnection, "reporting");
-  assert.equal(configuration.environments[0].databases[0].name, "weekly");
+  assert.equal(configuration.environments[0].connections[1].defaultDatabase, "reports");
   await page.getByRole("button", { name: "Test connection", exact: true }).first().click();
   await page
     .getByText(/Connection test completed\./)
@@ -654,15 +632,6 @@ try {
     await page
       .getByLabel("MongoDB URI", { exact: true })
       .fill("mongodb://synthetic:fixture@fixture.invalid/accounts");
-    await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
-    await page.getByRole("dialog").waitFor({ state: "hidden" });
-    await page.getByRole("button", { name: "+ Add alias" }).click();
-    await page
-      .getByLabel("Alias name", { exact: true })
-      .fill("long_alias_name_for_layout_testing_12345678901234567890123456789");
-    await page
-      .getByLabel("Physical database name", { exact: true })
-      .fill("long_database_name_for_layout_testing_1234567890123456789012345");
     await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
     await page.getByRole("dialog").waitFor({ state: "hidden" });
     for (const size of [

@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { createMongoPool } from "../dist/providers/mongodb/pool.js";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { BSON, MongoClient } from "mongodb";
 import { emptyCatalog } from "../dist/catalog.js";
 import { createOperationHistory, readHistory } from "../dist/history.js";
+import { createMongoPool } from "../dist/providers/mongodb/pool.js";
 import { createScriptRunner, prepareScript, type ScriptOperation } from "../dist/script-runner.js";
 import { credentialStore } from "../dist/secrets.js";
 import { workerOperations } from "../dist/worker-operations.js";
@@ -29,12 +29,26 @@ async function fixture(
     ...emptyCatalog(),
     environments: {
       local: {
-        connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/synthetic" } },
-        databases: { accounts: { connection: "primary", database: "physical_accounts" } },
+        defaultConnection: "primary",
+        connections: {
+          primary: {
+            knownDatabases: [],
+            defaultDatabase: "physical_accounts",
+            provider: "mongodb",
+            secretRef: "keyring:runnel/synthetic",
+          },
+        },
       },
       other: {
-        connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/synthetic2" } },
-        databases: { analytics: { connection: "primary", database: "physical_analytics" } },
+        defaultConnection: "primary",
+        connections: {
+          primary: {
+            knownDatabases: [],
+            defaultDatabase: "physical_analytics",
+            provider: "mongodb",
+            secretRef: "keyring:runnel/synthetic2",
+          },
+        },
       },
     },
   };
@@ -297,7 +311,7 @@ test("history records one script operation and excludes paths, args, script bodi
     const entries = await readHistory(f.directory);
     assert.equal(entries.length, 1);
     assert.equal(entries[0]?.operation, "run");
-    assert.deepEqual(entries[0]?.targets, { env: "local", db: "accounts", connection: "primary" });
+    assert.deepEqual(entries[0]?.targets, { env: "local", connection: "primary" });
     const text = await readFile(join(f.directory, "history", "entries.json"), "utf8");
     for (const privateValue of [
       f.path,

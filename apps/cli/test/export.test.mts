@@ -210,10 +210,15 @@ test("CLI exports resolve relative destinations, read stdin filters and record o
       ...emptyCatalog(),
       environments: {
         local: {
+          defaultConnection: "primary",
           connections: {
-            primary: { provider: "mongodb", secretRef: "keyring:runnel/export-test" },
+            primary: {
+              provider: "mongodb",
+              secretRef: "keyring:runnel/export-test",
+              knownDatabases: [],
+              defaultDatabase: "physical",
+            },
           },
-          databases: { accounts: { connection: "primary", database: "physical" } },
         },
       },
     })
@@ -260,7 +265,7 @@ test("CLI exports resolve relative destinations, read stdin filters and record o
     const history = await readHistory(home);
     assert.equal(history.length, 1);
     assert.equal(history[0]?.operation, "export");
-    assert.deepEqual(history[0]?.targets, { env: "local", db: "accounts", connection: "primary" });
+    assert.deepEqual(history[0]?.targets, { env: "local", connection: "primary" });
     assert(!JSON.stringify(history).includes("users.ejson"));
     assert(!JSON.stringify(history).includes("secretDocument"));
     assert.equal(

@@ -26,3 +26,9 @@ export function mongoConnectionDatabase(uri: string): string | undefined {
     throw new Error("The MongoDB connection string is invalid.");
   }
 }
+
+export const mongoRegistration = {
+  name: "mongodb",
+  schemes: ["mongodb", "mongodb+srv"],
+  validateConnection: mongoConnectionDatabase,
+} as const;

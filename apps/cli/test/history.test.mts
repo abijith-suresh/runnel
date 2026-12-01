@@ -50,16 +50,26 @@ const catalog = () => ({
   ...emptyCatalog(),
   environments: {
     local: {
+      defaultConnection: "primary",
       connections: {
-        primary: { provider: "mongodb", secretRef: "keyring:runnel/synthetic-secret-reference" },
+        primary: {
+          provider: "mongodb",
+          secretRef: "keyring:runnel/synthetic-secret-reference",
+          defaultDatabase: "synthetic_physical_database",
+          knownDatabases: [],
+        },
       },
-      databases: { accounts: { connection: "primary", database: "synthetic_physical_database" } },
     },
     hang: {
+      defaultConnection: "primary",
       connections: {
-        primary: { provider: "mongodb", secretRef: "keyring:runnel/synthetic-secret-reference" },
+        primary: {
+          provider: "mongodb",
+          secretRef: "keyring:runnel/synthetic-secret-reference",
+          defaultDatabase: "synthetic_physical_database",
+          knownDatabases: [],
+        },
       },
-      databases: { accounts: { connection: "primary", database: "synthetic_physical_database" } },
     },
   },
 });
@@ -233,7 +243,7 @@ test("recording uses configured names and allowlisted outcome codes without argu
   assert.deepEqual(entries[1]?.outcome, { status: "error", code: "TargetChanged" });
   assert.deepEqual(entries[2]?.outcome, { status: "error", code: "OperationFailed" });
   assert.deepEqual(entries[3]?.outcome, { status: "error", code: "QueryInvalid" });
-  assert.deepEqual(entries[4]?.targets, { env: "local", db: "accounts", connection: "primary" });
+  assert.deepEqual(entries[4]?.targets, { env: "local", connection: "primary" });
   for (const item of entries) {
     assert(item.durationMs >= 0);
     assert.equal(new Date(item.timestamp).toISOString(), item.timestamp);
@@ -465,7 +475,7 @@ test("an atomic replacement after open preserves the reader's valid snapshot", {
   assert.deepEqual(await readHistory(home), [entry(99)]);
 });
 
-test("physical targets and URI databases stay out of alias-only history metadata", async (t) => {
+test("physical targets and default databases stay out of history metadata", async (t) => {
   const { home, path } = await fixture(t);
   const configured = catalog();
   await writeFile(
@@ -499,7 +509,7 @@ test("physical targets and URI databases stay out of alias-only history metadata
   await history.execute({ operation: "list", env: "local", db: "accounts" });
   await history.flush();
   const entries = await readHistory(home);
-  assert.deepEqual(entries[0]?.targets, { env: "local", db: "accounts", connection: "primary" });
+  assert.deepEqual(entries[0]?.targets, { env: "local", connection: "primary" });
   for (const entry of entries.slice(1))
     assert.deepEqual(entry.targets, { env: "local", connection: "primary" });
   assert.doesNotMatch(await readFile(path, "utf8"), /private_|東京|physical_database/);

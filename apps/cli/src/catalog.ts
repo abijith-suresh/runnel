@@ -14,16 +14,10 @@ export const isDatabaseName = (value: string): boolean =>
 
 const name = Schema.String.check(Schema.isPattern(namePattern));
 const connection = Schema.Struct({
-  provider: Schema.Literal("mongodb"),
-  secretRef: Schema.String.check(Schema.isPattern(/^keyring:runnel\/[A-Za-z0-9_-]{1,128}$/)),
-});
-const currentConnection = Schema.Struct({
-  ...connection.fields,
+  provider: name,
   defaultDatabase: Schema.optionalKey(Schema.String.check(Schema.isPattern(databasePattern))),
-});
-const database = Schema.Struct({
-  connection: name,
-  database: Schema.String.check(Schema.isPattern(databasePattern)),
+  knownDatabases: Schema.Array(Schema.String.check(Schema.isPattern(databasePattern))),
+  secretRef: Schema.String.check(Schema.isPattern(/^keyring:runnel\/[A-Za-z0-9_-]{1,128}$/)),
 });
 const timeout = Schema.Number.check(
   Schema.isInt(),
@@ -34,26 +28,14 @@ const settings = Schema.Struct({
   scriptTimeoutMs: timeout,
   historyEnabled: Schema.optionalKey(Schema.Boolean),
 });
-const legacyCatalogSchema = Schema.Struct({
-  schemaVersion: Schema.Literal(1),
-  settings,
-  environments: Schema.Record(
-    name,
-    Schema.Struct({
-      connections: Schema.Record(name, connection),
-      databases: Schema.Record(name, database),
-    })
-  ),
-});
 const catalogSchema = Schema.Struct({
-  schemaVersion: Schema.Literal(2),
+  schemaVersion: Schema.Literal(3),
   settings,
   environments: Schema.Record(
     name,
     Schema.Struct({
       defaultConnection: Schema.optionalKey(name),
-      connections: Schema.Record(name, currentConnection),
-      databases: Schema.Record(name, database),
+      connections: Schema.Record(name, connection),
     })
   ),
 });
@@ -61,18 +43,21 @@ const catalogSchema = Schema.Struct({
 /** CLI-owned persisted configuration. Core still accepts only supplied names. */
 export type Catalog = typeof catalogSchema.Type;
 export type CatalogError = {
-  readonly code: "CatalogInvalid" | "CatalogUnavailable";
+  readonly code: "CatalogInvalid" | "CatalogUnavailable" | "CatalogSetupRequired";
   readonly message: string;
 };
+
+export const catalogSetupMessage =
+  "This catalog uses an older format. Move it aside and set up again with runnel add.";
 
 const invalid = (): CatalogError => ({
   code: "CatalogInvalid",
   message:
-    "The catalog is invalid or uses an unsupported schema. Check its names, mappings, and secret references.",
+    "The catalog is invalid or uses an unsupported schema. Check its names and credential references.",
 });
 
 export const emptyCatalog = (): Catalog => ({
-  schemaVersion: 2,
+  schemaVersion: 3,
   settings: { idleTimeoutMs: 300000, scriptTimeoutMs: 300000 },
   environments: {},
 });
@@ -101,19 +86,22 @@ export function catalogDirectory(
 
 export function decodeCatalog(input: unknown): Effect.Effect<Catalog, CatalogError> {
   return Effect.gen(function* () {
-    const decoded = yield* Schema.decodeUnknownEffect(
-      Schema.Union([legacyCatalogSchema, catalogSchema]),
-      { onExcessProperty: "error" }
-    )(input).pipe(Effect.mapError(invalid));
-    // Legacy mappings retain exactly their alias-only semantics. Reading never writes.
-    // The next locked commit writes v2, which older v1 writers refuse to decode.
-    const catalog: Catalog = { ...decoded, schemaVersion: 2 };
+    if (
+      typeof input === "object" &&
+      input !== null &&
+      "schemaVersion" in input &&
+      (input.schemaVersion === 1 || input.schemaVersion === 2)
+    )
+      return yield* Effect.fail<CatalogError>({
+        code: "CatalogSetupRequired",
+        message:
+          "This catalog uses an older format. Move it aside and set up again with runnel add.",
+      });
+    const catalog = yield* Schema.decodeUnknownEffect(catalogSchema, { onExcessProperty: "error" })(
+      input
+    ).pipe(Effect.mapError(invalid));
     for (const [envName, env] of Object.entries(catalog.environments)) {
-      if (
-        [envName, ...Object.keys(env.connections), ...Object.keys(env.databases)].some(
-          (key) => !isCatalogName(key)
-        )
-      )
+      if (![envName, ...Object.keys(env.connections)].every(isCatalogName))
         return yield* Effect.fail(invalid());
       if (
         env.defaultConnection !== undefined &&
@@ -121,11 +109,12 @@ export function decodeCatalog(input: unknown): Effect.Effect<Catalog, CatalogErr
           !Object.hasOwn(env.connections, env.defaultConnection))
       )
         return yield* Effect.fail(invalid());
-      for (const entry of Object.values(env.connections))
-        if (entry.defaultDatabase !== undefined && !isDatabaseName(entry.defaultDatabase))
-          return yield* Effect.fail(invalid());
-      for (const alias of Object.values(env.databases)) {
-        if (!Object.hasOwn(env.connections, alias.connection) || !isDatabaseName(alias.database))
+      for (const entry of Object.values(env.connections)) {
+        if (
+          !isCatalogName(entry.provider) ||
+          (entry.defaultDatabase !== undefined && !isDatabaseName(entry.defaultDatabase)) ||
+          !entry.knownDatabases.every(isDatabaseName)
+        )
           return yield* Effect.fail(invalid());
       }
     }
