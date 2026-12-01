@@ -1,6 +1,6 @@
 // Copied into an isolated tarball consumer. All credentials and providers are synthetic.
 import assert from "node:assert/strict";
-import { fork, spawn, spawnSync } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -235,32 +235,36 @@ async function installedCliSmoke() {
           env,
           stdio: ["pipe", "pipe", "pipe"],
         });
-  let output = "",
-    errors = "";
+  const { daemonCommand } = await module("daemon-client");
+  let output = "";
+  let errors = "";
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (value) => {
+    output += value;
+  });
   child.stderr.on("data", (value) => {
     errors += value;
   });
-  try {
-    const url = await new Promise((resolveUrl, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`Installed UI startup deadline: ${errors}`)),
-        15000
-      );
-      child.stdout.on("data", (value) => {
-        output += value;
-        const found = output.match(/http:\/\/127\.0\.0\.1:\d+\/#pair=[A-Za-z0-9_-]+/);
-        if (found) {
-          clearTimeout(timer);
-          resolveUrl(found[0]);
-        }
-      });
-      child.once("exit", (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Installed UI exited ${code}: ${output} ${errors}`));
-      });
+  const exited = new Promise((resolveExit, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`Installed UI startup deadline: ${errors}`)),
+      15000
+    );
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
     });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolveExit(code);
+    });
+  });
+  try {
+    assert.equal(await exited, 0, errors || output);
+    assert.equal(errors, "");
+    const url = output.match(/http:\/\/127\.0\.0\.1:\d+\/#pair=[a-f0-9]+/)?.[0];
+    assert(url, output);
     const origin = new URL(url).origin;
     const page = await http(origin, "/");
     assert.equal(page.status, 200);
@@ -271,63 +275,23 @@ async function installedCliSmoke() {
       body: { code },
     });
     assert.equal(session.status, 200, session.text);
-    const authorization = `Bearer ${session.json.token}`;
-    const config = await http(origin, "/api/configuration", {
-      headers: { Authorization: authorization },
-    });
+    const headers = { Authorization: `Bearer ${session.json.token}` };
+    const config = await http(origin, "/api/configuration", { headers });
     assert.equal(config.status, 200, config.text);
     assert.deepEqual(config.json.environments, []);
-    const startupMs = performance.now() - startupStart;
-    let launcherProcesses = [{ pid: child.pid, command: "node" }];
-    if (process.platform === "win32") {
-      const measurement = spawnSync(
-        "powershell.exe",
-        [
-          "-NoLogo",
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name; $ids = [System.Collections.Generic.HashSet[int]]::new(); [void]$ids.Add([int]$env:RUNNEL_MEASURE_ROOT); do { $changed = $false; foreach ($p in $all) { if ($ids.Contains([int]$p.ParentProcessId) -and $ids.Add([int]$p.ProcessId)) { $changed = $true } } } while ($changed); @($all | Where-Object { $ids.Contains([int]$_.ProcessId) } | ForEach-Object { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; if ($p) { @{pid=$p.Id; command=$_.Name; rssBytes=$p.WorkingSet64; cpuSeconds=$p.TotalProcessorTime.TotalSeconds} } }) | ConvertTo-Json -Compress",
-        ],
-        {
-          env: { ...process.env, RUNNEL_MEASURE_ROOT: String(child.pid) },
-          encoding: "utf8",
-          timeout: 10000,
-          windowsHide: true,
-        }
-      );
-      assert.equal(measurement.status, 0, measurement.stderr);
-      const values = JSON.parse(measurement.stdout || "[]");
-      launcherProcesses = Array.isArray(values) ? values : values === null ? [] : [values];
-      assert(launcherProcesses.some((item) => item.command === "node.exe"));
-    }
-    assert(!existsSync(join(env.RUNNEL_HOME, "daemon")));
-    const shutdownStart = performance.now();
-    const exited = new Promise((resolveExit) => child.once("exit", (code) => resolveExit(code)));
-    const stopped = await http(origin, "/api/operation", {
-      method: "POST",
-      headers: { Authorization: authorization, Origin: origin, "Content-Type": "application/json" },
-      body: { action: "stopManager" },
-    });
-    assert.equal(stopped.status, 200, stopped.text);
-    let exitTimer;
-    const exitCode = await Promise.race([
-      exited,
-      new Promise((_resolve, reject) => {
-        exitTimer = setTimeout(
-          () => reject(new Error("Installed UI did not exit after stop")),
-          10000
-        );
-      }),
-    ]).finally(() => clearTimeout(exitTimer));
-    assert.equal(exitCode, 0, errors);
+    const status = await http(origin, "/api/status", { headers });
+    const ipc = await daemonCommand(env.RUNNEL_HOME, "status");
+    assert.equal(status.status, 200, status.text);
+    assert.equal(ipc.ok, true);
+    assert.equal(status.json.pid, ipc.data.pid);
+    assert.notEqual(status.json.pid, child.pid);
     process.stdout.write(
-      `${JSON.stringify({ fixture: "installed-cli-ui", platform: process.platform, launcherProcesses, startupToPairedHttpMs: startupMs, stopHttpToProcessExitMs: performance.now() - shutdownStart, methodology: "Wall-clock performance.now around the installed foreground CLI process. Native Windows starts the actual npm .cmd shim via PowerShell; Linux invokes its installed cli.js through Node. Startup includes static document, pairing and offline configuration HTTP requests. Shutdown includes authenticated stopManager HTTP response and actual process exit. No browser, native vault or database is used." })}\n`
+      `Installed UI launcher exited and server PID ${status.json.pid} served HTTP and IPC. Startup to paired HTTP: ${(performance.now() - startupStart).toFixed(2)} ms.\n`
     );
-    assert.equal(errors, "");
   } finally {
     child.stdin.end();
-    if (child.exitCode === null) child.kill();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await daemonCommand(env.RUNNEL_HOME, "stop");
   }
 }
 
@@ -352,7 +316,7 @@ export async function installedHttpSmoke() {
     const headers = { Authorization: `Bearer ${token}` };
     const config = await http(manager.origin, "/api/configuration", { headers });
     assert.equal(config.status, 200, config.text);
-    assert.equal(config.json.settings.idleTimeoutMs, 300000);
+    assert.equal(config.json.settings.idleTimeoutMs, 1800000);
     const revision = config.json.revision;
     assert.match(revision, /^[a-f0-9]{64}$/);
     const operation = (body, extra = {}) =>

@@ -43,6 +43,8 @@ export function managerError(code: string) {
     ConnectionNotFound: "The connection is not configured. Refresh the catalog.",
     EnvironmentNotFound: "The environment is not configured. Refresh the catalog.",
     ConnectionInvalid: "Enter a valid MongoDB URI.",
+    WindowsCredentialTooLarge:
+      "Windows Credential Manager accepts at most 2560 bytes per credential.",
     SecretInvalid: "Enter a MongoDB URI of at most 16 KiB.",
     SecretNotFound: "The stored credential is missing. Replace the connection credential.",
     SecretUnavailable: "OS credential storage is unavailable or locked. Unlock it and retry.",

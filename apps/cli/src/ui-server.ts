@@ -103,6 +103,7 @@ export type ManagerOptions = ManagerDependencies & {
   readonly idleTimeoutMs?: number;
   readonly sessionTimeoutMs?: number;
   readonly pairingTimeoutMs?: number;
+  readonly onActivity?: () => void;
 };
 const duration = (value: number | undefined, fallback: number) => {
   if (value === undefined) return fallback;
@@ -111,7 +112,7 @@ const duration = (value: number | undefined, fallback: number) => {
   return value;
 };
 
-/** Foreground, loopback-only HTTP manager. No database or vault access on startup. */
+/** Loopback-only HTTP manager. No database or vault access on startup. */
 export async function startManager(directory: string, options: ManagerOptions = {}) {
   const staticAssets = await assets();
   const idleMs = duration(options.idleTimeoutMs, 30 * 60 * 1000);
@@ -122,7 +123,7 @@ export async function startManager(directory: string, options: ManagerOptions = 
   let origin = "";
   let stopping = false;
   let closing: Promise<void> | undefined;
-  let idle: NodeJS.Timeout;
+  let idle: NodeJS.Timeout | undefined;
   const active = new Map<AbortController, Promise<void>>();
   const sockets = new Set<Socket>();
   let resolveClosed: () => void;
@@ -130,6 +131,10 @@ export async function startManager(directory: string, options: ManagerOptions = 
     resolveClosed = resolve;
   });
   function touch() {
+    if (options.onActivity) {
+      options.onActivity();
+      return;
+    }
     clearTimeout(idle);
     idle = setTimeout(() => {
       void stop();
@@ -220,6 +225,7 @@ export async function startManager(directory: string, options: ManagerOptions = 
       fail(res, 401, "Unauthorized");
       return;
     }
+    options.onActivity?.();
     if (path === "/api/configuration" && req.method === "GET") {
       const config = await managerConfiguration(directory);
       if (config.ok) json(res, 200, config.data);
@@ -227,7 +233,7 @@ export async function startManager(directory: string, options: ManagerOptions = 
       return;
     }
     if (path === "/api/status" && req.method === "GET") {
-      const status = await daemonCommand(directory, "status");
+      const status = await (options.status?.() ?? daemonCommand(directory, "status"));
       if (status.ok) json(res, 200, status.data);
       else fail(res, 503, status.error.code);
       return;
@@ -355,10 +361,15 @@ export async function startManager(directory: string, options: ManagerOptions = 
     origin,
     closed,
     stop,
+    activeUntil() {
+      return Math.max(pairing?.expires ?? 0, ...sessions.values());
+    },
+    hasRequests: () => active.size > 0,
     pairingUrl() {
       if (stopping) throw new Error("Manager is stopped");
       const code = random();
       pairing = { digest: hash(code), expires: Date.now() + pairingMs };
+      touch();
       return `${origin}/#pair=${code}`;
     },
   };

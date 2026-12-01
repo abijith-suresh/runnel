@@ -350,7 +350,7 @@ async function runInstalledLifecycle() {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "& $env:RUNNEL_INSTALLED_LAUNCHER daemon $env:RUNNEL_INSTALLED_ACTION; exit $LASTEXITCODE",
+                "& $env:RUNNEL_INSTALLED_LAUNCHER server $env:RUNNEL_INSTALLED_ACTION; exit $LASTEXITCODE",
               ],
               {
                 cwd: consumer,
@@ -364,7 +364,7 @@ async function runInstalledLifecycle() {
                 stdio: ["ignore", "pipe", "pipe"],
               }
             )
-          : spawn(process.execPath, [executable, "daemon", action], {
+          : spawn(process.execPath, [executable, "server", action], {
               cwd: consumer,
               env: { ...process.env, RUNNEL_HOME: home },
               windowsHide: true,

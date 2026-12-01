@@ -7,7 +7,8 @@ export type SecretError = {
     | "SecretReferenceInvalid"
     | "SecretUnavailable"
     | "SecretNotFound"
-    | "SecretInvalid";
+    | "SecretInvalid"
+    | "WindowsCredentialTooLarge";
   readonly message: string;
 };
 export interface CredentialEntry {
@@ -58,6 +59,12 @@ export function credentialStore(entryFactory: CredentialEntryFactory = nativeEnt
       use: (reference: string) => Effect.Effect<A, E>
     ): Effect.Effect<A, E | SecretError> =>
       Effect.gen(function* () {
+        // The Windows keyring stores passwords as UTF-16 without a terminator.
+        if (process.platform === "win32" && Buffer.byteLength(value, "utf16le") > 2560)
+          return yield* Effect.fail({
+            code: "WindowsCredentialTooLarge" as const,
+            message: "Windows Credential Manager accepts at most 2560 bytes per credential.",
+          });
         if (!value || Buffer.byteLength(value, "utf8") > 1024 * 1024)
           return yield* Effect.fail({
             code: "SecretInvalid" as const,

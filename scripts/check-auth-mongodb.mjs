@@ -105,14 +105,14 @@ try {
     const catalog = await fixture.Effect.runPromise(readCatalog(home));
     fixture.references.add(catalog.environments.sandbox.connections.primary.secretRef);
   };
-  const workerPid = cli(["daemon", "status"]).worker.pid;
+  const serverPid = cli(["server", "status"]).pid;
   await rotate(fixture.uris.reader);
   cli(["run", "write.mjs", "-e", "sandbox", "-d", database], "PermissionDenied");
   assert.equal(cli(["count", "orders", "-e", "sandbox", "-d", database]).count, 6);
   await rotate(fixture.uris.writer);
   cli(["run", "write.mjs", "-e", "sandbox", "-d", database]);
   assert.equal(await client.db(database).collection("attempts").countDocuments(), 2);
-  assert.equal(cli(["daemon", "status"]).worker.pid, workerPid);
+  assert.equal(cli(["server", "status"]).pid, serverPid);
   stage = "catalog lifecycle without physical database changes";
   assert.equal(cli(["count", "orders", "-e", "sandbox", "-d", database, "-c", "primary"]).count, 6);
   stage = "truncation and export";
@@ -133,7 +133,7 @@ try {
   assert.equal(JSON.parse(await readFile(join(directory, "many.ejson"), "utf8")).length, 1000);
   stage = "expired credential and recovery";
   await client.db(database).command({ updateUser: "reader", pwd: "expired-synthetic-password" });
-  cli(["daemon", "reset"]);
+  cli(["server", "reset"]);
   cli(["count", "orders", "-e", "readonly", "-d", database], "AuthenticationFailed");
   assert.equal(cli(["count", "orders", "-e", "sandbox", "-d", database]).count, 6);
   stage = "history redaction";

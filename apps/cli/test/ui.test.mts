@@ -115,7 +115,7 @@ test("manager pairs independently once; catalog/settings/status and bundled shel
   assert.equal(used.status, 401); // issuing a new link invalidated the earlier one
   const current = await f.configuration(token);
   assert.deepEqual(current.environments, []);
-  assert.equal(current.settings.idleTimeoutMs, 300000);
+  assert.equal(current.settings.idleTimeoutMs, 1800000);
   const status = await f.send("/api/status", {}, token);
   assert.deepEqual(await status.json(), { running: false });
   assert.deepEqual(f.calls, { reads: 0, writes: 0, removes: 0 });

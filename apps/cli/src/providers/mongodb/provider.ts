@@ -63,13 +63,17 @@ export function createMongoProvider(pool: MongoPool): Provider {
     pool.database(target.key, await target.credential(), target.db);
   return {
     ...mongoRegistration,
-    async test(target) {
-      await (await admin(target)).command({ ping: 1 }, { timeoutMS: 10000 });
+    async test(target, signal) {
+      await (await admin(target)).command(
+        { ping: 1 },
+        { timeoutMS: 10000, ...(signal ? { signal } : {}) }
+      );
     },
-    async listDatabases(target) {
+    async listDatabases(target, signal) {
       const result = await (await admin(target)).admin().listDatabases({
         nameOnly: true,
         authorizedDatabases: true,
+        ...(signal ? { signal } : {}),
         timeoutMS: 10000,
       });
       const names = result.databases.map(({ name }) => name).sort();

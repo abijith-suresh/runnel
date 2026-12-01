@@ -244,7 +244,7 @@ function App() {
         "Connection removed."
       );
     } else if (active.kind === "stopDaemon") {
-      void operate({ action: "stopDaemon" }, "Database daemon stopped. The manager is still open.");
+      void operate({ action: "stopDaemon" }, "Database pools closed. The manager is still open.");
     } else {
       void operate({ action: "stopManager" }, "Manager stopped.");
     }
@@ -354,10 +354,10 @@ function App() {
               </h1>
               <p>
                 {phase() === "pairing"
-                  ? "Pairing this page with the manager in your terminal."
+                  ? "Opening a session with the local Runnel server."
                   : phase() === "stopped"
-                    ? "This manager has stopped. The database daemon has its own lifecycle. Start runnel ui again when you need it."
-                    : "Open the one-use pairing link printed by runnel ui. For a new link, press Enter in that terminal. Refreshing this page requires a fresh link."}
+                    ? "This manager has stopped. Run runnel ui for a new link."
+                    : "Open the one-use pairing link printed by runnel ui. Run runnel ui again for a new link. Refreshing this page requires a fresh link."}
               </p>
               <Show when={error()}>
                 <p class="notice error" role="alert">
@@ -384,8 +384,8 @@ function App() {
                   {view() === "connections"
                     ? "Register an environment and MongoDB URI."
                     : view() === "settings"
-                      ? "Configure database worker behavior."
-                      : "Manage the manager and database daemon separately."}
+                      ? "Configure server and script timeouts."
+                      : "View server activity and manage browser access."}
                 </p>
               </div>
               <button
@@ -690,15 +690,15 @@ function App() {
                 }}
               >
                 <div class="panel-title">
-                  <h2>Database worker</h2>
+                  <h2>Server settings</h2>
                   <p>Changes do not interrupt work already in progress.</p>
                 </div>
                 <label class="setting-row">
                   <span>
                     <strong>Idle shutdown</strong>
                     <small>
-                      Milliseconds of database inactivity before the daemon stops. Applies at the
-                      next daemon start. The default is five minutes. Zero disables idle shutdown.
+                      Milliseconds the server can sit idle with no browser session. Applies at the
+                      next server start. The default is 30 minutes. Zero disables idle shutdown.
                     </small>
                   </span>
                   <input
@@ -780,25 +780,24 @@ function App() {
                     Stop manager
                   </button>
                   <small>
-                    Revokes browser sessions and finishes committed configuration transactions. The
-                    database daemon is separate.
+                    Revokes browser sessions and finishes committed configuration transactions.
                   </small>
                 </section>
                 <section class="runtime-card">
                   <div class="runtime-heading">
-                    <span class="section-caption">Daemon status</span>
+                    <span class="section-caption">Server status</span>
                     <span classList={{ "status-pill": true, stopped: !status().running }}>
                       <span class="status-dot" /> {status().running ? "Running" : "Stopped"}
                     </span>
                   </div>
-                  <h2>Database daemon</h2>
+                  <h2>Database server</h2>
                   <dl>
                     <div>
-                      <dt>Daemon process</dt>
+                      <dt>Server process</dt>
                       <dd>{status().pid ?? "None"}</dd>
                     </div>
                     <div>
-                      <dt>Worker</dt>
+                      <dt>Database activity</dt>
                       <dd>
                         {status().worker
                           ? `${status().worker?.state}${status().worker?.pid ? ` · PID ${status().worker?.pid}` : ""}`
@@ -814,7 +813,7 @@ function App() {
                     </div>
                     <div>
                       <dt>Configured idle shutdown</dt>
-                      <dd>{duration(config()?.settings.idleTimeoutMs ?? 300000)}</dd>
+                      <dd>{duration(config()?.settings.idleTimeoutMs ?? 1800000)}</dd>
                     </div>
                   </dl>
                   <button
@@ -823,7 +822,7 @@ function App() {
                     disabled={busy() || !status().running}
                     onClick={() => openSheet({ kind: "stopDaemon" })}
                   >
-                    Stop database daemon
+                    Close database pools
                   </button>
                   <small>
                     Stopping cancels active or queued database work. This manager stays open. On
@@ -915,7 +914,7 @@ function App() {
               <Show when={active.kind === "rotate"}>
                 <p class="callout">
                   This action explicitly validates the replacement URI against MongoDB before
-                  saving. It can start the database daemon. A permission-denied ping does not block
+                  saving. It can open a database pool. A permission-denied ping does not block
                   replacement. Database-user permissions still determine subsequent access.
                 </p>
               </Show>
@@ -950,19 +949,14 @@ function App() {
                   mutation may already have occurred. Windows worker termination can be forced and
                   does not establish graceful driver cleanup.
                 </p>
-                <p>
-                  The manager will remain open. A later explicit database operation can start the
-                  daemon again.
-                </p>
+                <p>The manager stays open. The next database operation can reopen the pools.</p>
               </Show>
               <Show when={active.kind === "stopManager"}>
                 <p>
                   All browser sessions will end. Already committed credential and catalog
-                  transactions will finish before the process exits.
+                  transactions will finish before the manager closes.
                 </p>
-                <p>
-                  The database daemon is separate. Stop it first if you also want its pools closed.
-                </p>
+                <p>Use Close database pools to release database connections.</p>
               </Show>
               <Show when={error()}>
                 <p class="notice error" role="alert">
@@ -989,7 +983,7 @@ function App() {
                     : active.kind === "rotate"
                       ? "Validate & replace"
                       : active.kind === "stopDaemon"
-                        ? "Stop database daemon"
+                        ? "Close database pools"
                         : active.kind === "stopManager"
                           ? "Stop manager"
                           : active.kind === "removeConnection"

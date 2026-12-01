@@ -306,7 +306,10 @@ test("history records one script operation and excludes paths, args, script bodi
     t,
     "export default async({connect,args})=>{await connect({env:'other',db:'physical_analytics'});return {private:args};};"
   );
-  const recorder = createOperationHistory(f.directory, f.operations);
+  const recorder = createOperationHistory(f.directory, {
+    execute: (input, _timeout, signal) =>
+      f.operations.execute(input as Parameters<typeof f.operations.execute>[0], signal),
+  });
   try {
     const { result, historyFailed } = await recorder.execute({
       ...f.request,

@@ -567,7 +567,7 @@ try {
     { width: 390, height: 844 },
   ]) {
     await page.setViewportSize(size);
-    await page.getByRole("button", { name: "Stop database daemon", exact: true }).click();
+    await page.getByRole("button", { name: "Close database pools", exact: true }).click();
     if (process.env.RUNNEL_UI_SCREENSHOT)
       await page.screenshot({
         path: process.env.RUNNEL_UI_SCREENSHOT.replace(
@@ -578,14 +578,14 @@ try {
     await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
   }
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.getByRole("button", { name: "Stop database daemon", exact: true }).click();
+  await page.getByRole("button", { name: "Close database pools", exact: true }).click();
   await page
     .getByRole("dialog")
-    .getByRole("button", { name: "Stop database daemon", exact: true })
+    .getByRole("button", { name: "Close database pools", exact: true })
     .click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await page
-    .getByText("Database daemon stopped. The manager is still open.", { exact: true })
+    .getByText("Database pools closed. The manager is still open.", { exact: true })
     .waitFor();
   assert.equal((await api("/api/status")).body.running, false);
   assert.equal(

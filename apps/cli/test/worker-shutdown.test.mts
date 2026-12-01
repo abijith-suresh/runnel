@@ -189,16 +189,18 @@ test("slow worker close and a held history lock preserve responses before daemon
       action: "execute",
       request: { operation: "list", env: "queued" },
     });
-    const deadline = Date.now() + 2000;
-    while (Date.now() < deadline) {
+    const deadline = Date.now() + 3000;
+    for (;;) {
       const status = await daemonCommand(f.home, "status");
       if (
         status.ok &&
         "worker" in status.data &&
         status.data.worker.active &&
-        status.data.worker.queued === 1
+        status.data.worker.queued === 1 &&
+        (await f.events()).filter((event) => event.event === "execute").length === 2
       )
         break;
+      assert(Date.now() < deadline, "Active and queued operations were not admitted");
       await delay(5);
     }
     const start = performance.now();

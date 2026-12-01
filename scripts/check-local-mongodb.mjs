@@ -82,7 +82,7 @@ try {
   const target = ["-e", "local", "-d", names[0]];
   assert(cli(["list", ...target]).collections.some(({ name }) => name === "users"));
   assert.equal(cli(["list", "-e", "other", "-d", names[1]]).db, names[1]);
-  const initialPid = cli(["daemon", "status"]).worker.pid;
+  const initialPid = cli(["server", "status"]).pid;
   assert.equal(cli(["describe", "users", ...target]).metadata.name, "users");
   await writeFile(join(directory, "filter.json"), '{"active":true}\n');
   const found = cli([
@@ -136,12 +136,12 @@ export default async ({ db, args, connect, signal, bson }) => {
   await writeFile(join(directory, "args.json"), '{"filter":{}}\n');
   assert.equal(cli([...run, "--args-file", "args.json"]).value.runs, 2);
   assert.equal(cli([...run, "--args-file", "-"], undefined, '{"filter":{}}').value.runs, 3);
-  assert.equal(cli(["daemon", "status"]).worker.pid, initialPid);
+  assert.equal(cli(["server", "status"]).pid, initialPid);
   await writeFile(script, "export default async ({ db }) => ({ name: db.databaseName });\n");
   cli(run, "ScriptChanged");
-  cli(["daemon", "reset"]);
+  cli(["server", "reset"]);
   assert.equal(cli(run).value.name, names[0]);
-  assert.notEqual(cli(["daemon", "status"]).worker.pid, initialPid);
+  assert.equal(cli(["server", "status"]).pid, initialPid);
   const exported = cli(["export", "users", ...target, "--limit", "2", "--output", "users.ejson"]);
   assert.equal(exported.documents, 2);
   assert.equal(exported.truncated, true);
@@ -165,10 +165,10 @@ export default async ({ db, args, connect, signal, bson }) => {
     "active",
   ])
     assert(!history.includes(excluded));
-  cli(["daemon", "stop"]);
-  assert.equal(cli(["daemon", "status"]).running, false);
+  cli(["server", "stop"]);
+  assert.equal(cli(["server", "status"]).running, false);
   assert.equal(cli(["ls"]).environments.length, 2);
-  assert.equal(cli(["daemon", "status"]).running, false);
+  assert.equal(cli(["server", "status"]).running, false);
   const catalog = await Effect.runPromise(readCatalog(home));
   assert.equal(Object.keys(catalog.environments).length, 2);
 } catch {
@@ -178,7 +178,7 @@ export default async ({ db, args, connect, signal, bson }) => {
   stage = "cleanup";
   try {
     const cleanup = await Promise.allSettled([
-      Promise.resolve().then(() => cli(["daemon", "stop"])),
+      Promise.resolve().then(() => cli(["server", "stop"])),
       ...references.map(async (reference) =>
         assert.equal(await Effect.runPromise(secrets.remove(reference)), true)
       ),

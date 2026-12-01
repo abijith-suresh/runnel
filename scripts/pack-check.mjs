@@ -178,7 +178,7 @@ try {
       timeout: 30000,
     });
   try {
-    const absent = daemonCli(["daemon", "status"]);
+    const absent = daemonCli(["server", "status"]);
     assert.equal(absent.status, 0, absent.stderr);
     assert.deepEqual(JSON.parse(absent.stdout), { ok: true, data: { running: false } });
     const target = daemonCli(["list", "-e", "unknown", "-c", "primary", "-d", "accounts"]);
@@ -221,20 +221,22 @@ try {
     const history = daemonCli(["history"]);
     assert.equal(history.status, 0, history.stderr);
     const records = JSON.parse(history.stdout).data.entries;
-    assert.equal(records.length, 4);
-    assert(records.every((entry) => entry.outcome.code === "EnvironmentNotFound"));
-    assert(records.every((entry) => Object.keys(entry.targets).length === 0));
-    const status = daemonCli(["daemon", "status"]);
+    assert.deepEqual(records, []);
+    assert.deepEqual(JSON.parse(daemonCli(["server", "status"]).stdout).data, { running: false });
+    const ui = daemonCli(["ui"]);
+    assert.equal(ui.status, 0, ui.stderr);
+    assert.match(ui.stdout, /http:\/\/127\.0\.0\.1:\d+\/#pair=/);
+    const status = daemonCli(["server", "status"]);
     assert.equal(status.status, 0, status.stderr);
     const running = JSON.parse(status.stdout);
     assert.equal(running.data.running, true);
     assert.equal(running.data.version, manifest.version);
-    assert(running.data.worker.pid);
-    const reset = daemonCli(["daemon", "reset"]);
+    assert.equal(running.data.protocol, 2);
+    const reset = daemonCli(["server", "reset"]);
     assert.equal(reset.status, 0, reset.stderr);
     assert.deepEqual(JSON.parse(reset.stdout), { ok: true, data: { reset: true } });
   } finally {
-    const stop = daemonCli(["daemon", "stop"]);
+    const stop = daemonCli(["server", "stop"]);
     assert.equal(stop.status, 0, stop.stderr);
   }
   process.stdout.write(

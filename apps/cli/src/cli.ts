@@ -23,7 +23,7 @@ Usage:
   runnel ls [--refresh]
   runnel config
   runnel ui [--open]
-  runnel settings [get | set --idle-timeout-ms <n> --script-timeout-ms <n> --history-enabled true|false]
+  runnel settings [get | set --idle-timeout-ms <n> --pool-idle-timeout-ms <n> --script-timeout-ms <n> --history-enabled true|false]
   runnel connection rotate | remove | test | databases <name> -e <environment>
   runnel environment remove <name>
   runnel history
@@ -34,7 +34,7 @@ Usage:
   runnel aggregate <collection> [-e <environment>] [-c <connection>] [-d <database>] (--pipeline <json> | --pipeline-file <file>) [options]
   runnel run <script.mjs> [-e <environment>] [-c <connection>] [-d <database>] [--args-file <file>] [--timeout 5m]
   runnel export <collection> [-e <environment>] [-c <connection>] [-d <database>] --output <file> [--format ejson] [--limit <n>]
-  runnel daemon status | reset | stop
+  runnel server status | reset | stop [--force]
 
 Options:
   -h, --help     Show this help
@@ -67,6 +67,7 @@ Exports save bounded JSON/EJSON arrays to new files with --output.
 `;
 
 const optionHelp = {
+  force: "--force                   Terminate an unresponsive server",
   open: "--open                    Explicitly open the browser pairing link",
   env: "-e, --env <environment>      Environment name",
   db: "-d, --db <database>          Database name",
@@ -86,7 +87,9 @@ const optionHelp = {
   "args-file": "--args-file <file>          Arguments file; - reads stdin",
   timeout: "--timeout <duration>        One integer/unit: 1500ms, 30s, 5m, 1h; 0 disables it",
   connection: "-c, --connection <name>      Select a connection",
-  refresh: "--refresh                   Update known databases through the database daemon",
+  refresh: "--refresh                   Update known databases through the database server",
+  "pool-idle-timeout-ms":
+    "--pool-idle-timeout-ms <n>   Close idle pools after n milliseconds; 0 disables",
   "idle-timeout-ms":
     "--idle-timeout-ms <n>      Integer milliseconds 0-2147483647; 0 disables idle expiry",
   "script-timeout-ms":
@@ -134,10 +137,12 @@ const commands: Record<string, CommandDefinition> = {
   ui: { usage: "ui [--open]", options: ["open"] },
   settings: {
     usage:
-      "settings [get | set --idle-timeout-ms <n> --script-timeout-ms <n> --history-enabled true|false]",
+      "settings [get | set --idle-timeout-ms <n> --pool-idle-timeout-ms <n> --script-timeout-ms <n> --history-enabled true|false]",
     actions: ["get", "set"],
     defaultAction: true,
-    actionOptions: { set: ["idle-timeout-ms", "script-timeout-ms", "history-enabled"] },
+    actionOptions: {
+      set: ["idle-timeout-ms", "pool-idle-timeout-ms", "script-timeout-ms", "history-enabled"],
+    },
   },
   connection: {
     usage: "connection rotate | remove | test | databases <name> -e <environment> [options]",
@@ -187,7 +192,11 @@ const commands: Record<string, CommandDefinition> = {
     options: [...targetOptions, "format", "args", "args-file", "timeout"],
     operand: "script",
   },
-  daemon: { usage: "daemon status | reset | stop", actions: ["status", "reset", "stop"] },
+  server: {
+    usage: "server status | reset | stop [--force]",
+    actions: ["status", "reset", "stop"],
+    actionOptions: { stop: ["force"] },
+  },
 };
 const options: NonNullable<ParseArgsConfig["options"]> = {
   ...Object.fromEntries(Object.keys(optionHelp).map((key) => [key, { type: "string" as const }])),
@@ -198,6 +207,7 @@ const options: NonNullable<ParseArgsConfig["options"]> = {
   connection: { type: "string", short: "c" },
   refresh: { type: "boolean" },
   open: { type: "boolean" },
+  force: { type: "boolean" },
 } as const;
 
 function supportsOption(
@@ -236,14 +246,13 @@ function commandHelp(command: string, definition: CommandDefinition, action?: st
     );
   if (command === "ui")
     options.push(
-      "Explicit foreground loopback manager; no database access on open or save.",
-      "Browser opening is opt-in. Pairing expires after 60s; sessions after 15m.",
-      "Stop manager and Stop database daemon are separate. Idle manager closes after 30m."
+      "Print a one-time login link for the local manager.",
+      "Browser opening is opt-in. Pairing expires after 60s; sessions after 15m."
     );
   if (command === "settings")
     options.push(
       "Settings are read/written offline. Supply at least one setting for set.",
-      "Idle changes apply at next daemon start; script defaults to the next run without --timeout.",
+      "Idle changes apply at next server start; script defaults to the next run without --timeout.",
       "History changes apply to new submissions. Existing history and active work remain intact."
     );
   const details =
@@ -302,7 +311,9 @@ async function main(): Promise<number> {
       connection?: string;
       refresh?: boolean;
       open?: boolean;
+      force?: boolean;
       "idle-timeout-ms"?: string;
+      "pool-idle-timeout-ms"?: string;
       "script-timeout-ms"?: string;
       "history-enabled"?: string;
     };
@@ -371,6 +382,9 @@ async function main(): Promise<number> {
       value === undefined ? undefined : /^\d+$/.test(value) ? Number(value) : value;
     const history = values["history-enabled"];
     const patch = {
+      ...(values["pool-idle-timeout-ms"] === undefined
+        ? {}
+        : { poolIdleTimeoutMs: parsedSetting(values["pool-idle-timeout-ms"]) }),
       ...(values["idle-timeout-ms"] === undefined
         ? {}
         : { idleTimeoutMs: parsedSetting(values["idle-timeout-ms"]) }),
@@ -529,17 +543,18 @@ async function main(): Promise<number> {
       return 1;
     }
   }
-  if (command === "list" || command === "daemon" || definition?.operand === "collection") {
+  if (command === "list" || command === "server" || definition?.operand === "collection") {
     const [{ catalogDirectory }, { daemonCommand, executeWithDaemon }] = await Promise.all([
       import("./catalog.js"),
       import("./daemon-client.js"),
     ]);
     let result: DaemonResponse | import("./export-command.js").ExportResponse;
     try {
-      if (command === "daemon") {
+      if (command === "server") {
         result = await daemonCommand(
           catalogDirectory(),
-          positionals[1] as "status" | "reset" | "stop"
+          positionals[1] as "status" | "reset" | "stop",
+          values.force
         );
       } else {
         const directory = catalogDirectory();

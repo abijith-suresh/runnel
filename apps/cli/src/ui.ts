@@ -1,32 +1,18 @@
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
-import { startManager } from "./ui-server.js";
+import { managerLink } from "./daemon-client.js";
 
-/** Explicit foreground lifecycle. Browser launch is opt-in and receives only our generated URL. */
 export async function runManager(directory: string, openBrowser = false): Promise<number> {
-  const manager = await startManager(directory);
-  const printPairing = () => {
-    const url = manager.pairingUrl();
-    process.stdout.write(`Runnel manager: ${url}\n`);
-    return url;
-  };
-  const url = printPairing();
-  process.stdout.write(
-    "Pair within 60 seconds. Sessions last 15 minutes. Stop with Ctrl+C or Stop manager.\n"
-  );
-  const terminal = process.stdin.isTTY ? createInterface({ input: process.stdin }) : undefined;
-  if (terminal) {
-    process.stdout.write("Press Enter for a fresh pairing link.\n");
-    terminal.on("line", printPairing);
-    terminal.on("SIGINT", () => {
-      void manager.stop();
-    });
+  const result = await managerLink(directory);
+  if (!result.ok || !("url" in result.data) || typeof result.data.url !== "string") {
+    process.stderr.write(
+      `${result.ok ? "Cannot create a manager login link." : result.error.message}\n`
+    );
+    return 1;
   }
-  const stop = () => {
-    void manager.stop();
-  };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  const url = result.data.url;
+  process.stdout.write(
+    `Runnel manager: ${url}\nPair within 60 seconds. Sessions last 15 minutes.\n`
+  );
   if (openBrowser) {
     const command =
       process.platform === "win32"
@@ -41,12 +27,5 @@ export async function runManager(directory: string, openBrowser = false): Promis
     );
     child.unref();
   }
-  try {
-    await manager.closed;
-    return 0;
-  } finally {
-    terminal?.close();
-    process.removeListener("SIGINT", stop);
-    process.removeListener("SIGTERM", stop);
-  }
+  return 0;
 }

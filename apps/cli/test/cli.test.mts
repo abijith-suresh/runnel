@@ -21,7 +21,7 @@ test("no arguments print available options on stdout", () => {
   assert.match(result.stdout, /-h, --help/);
   assert.match(result.stdout, /-v, --version/);
   assert.match(result.stdout, /runnel list \[-e/);
-  assert.match(result.stdout, /runnel daemon status/);
+  assert.match(result.stdout, /runnel server status/);
   assert.match(result.stdout, /runnel add/);
   assert.match(result.stdout, /runnel ls/);
   assert.doesNotMatch(
@@ -34,7 +34,7 @@ test("no arguments print available options on stdout", () => {
 
 test("command help works without operands or catalog access and lists only supported options", () => {
   const helpByCommand = new Map<string, string>();
-  for (const command of ["find", "count", "run", "export", "daemon"]) {
+  for (const command of ["find", "count", "run", "export", "server"]) {
     const result = spawnSync(process.execPath, [executable, command, "--help"], {
       encoding: "utf8",
       env: { ...process.env, RUNNEL_HOME: "invalid-relative-catalog" },
@@ -56,7 +56,7 @@ test("command help works without operands or catalog access and lists only suppo
   assert.match(scripts, /For 2m30s use 150s/);
   assert(!scripts.includes("--filter"));
   assert.match(helpByCommand.get("export") ?? "", /never replaces/);
-  assert.match(run(["daemon", "status", "-h"]).stdout, /status \| reset \| stop/);
+  assert.match(run(["server", "status", "-h"]).stdout, /status \| reset \| stop/);
 });
 
 test("syntax recovery distinguishes failures, redacts arguments, and never waits for stdin or creates state", async (t) => {
@@ -71,7 +71,7 @@ test("syntax recovery distinguishes failures, redacts arguments, and never waits
     [["find", "users", "--synthetic-secret=value"], /Unknown option/, "find"],
     [["find", "users", "--limit", "--help"], /Missing value for --limit/, "find"],
     [["find", "--help=synthetic-secret"], /Option --help does not take a value/, "find"],
-    [["daemon"], /Missing daemon action/, "daemon"],
+    [["server"], /Missing server action/, "server"],
     [["environment", "constructor"], /Invalid environment action/, "environment"],
     [["connection", "remove"], /Missing connection name operand/, "connection"],
     [["add", "work", "--uri", "synthetic-secret"], /Unknown option/, "add"],
@@ -157,7 +157,7 @@ test("double dash and JSON option values retain their argument meaning", (t) => 
     } finally {
       // Syntactically valid queries reach the worker and fail on an unconfigured
       // synthetic environment. Stop that worker before removing its private home.
-      const stopped = spawnSync(process.execPath, [executable, "daemon", "stop"], {
+      const stopped = spawnSync(process.execPath, [executable, "server", "stop"], {
         env: { ...process.env, RUNNEL_HOME: home },
         encoding: "utf8",
         timeout: 10000,

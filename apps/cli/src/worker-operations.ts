@@ -173,7 +173,7 @@ export function workerOperations(
     };
   };
   return {
-    async execute(input: WorkerOperation): Promise<WorkerResult> {
+    async execute(input: WorkerOperation, signal?: AbortSignal): Promise<WorkerResult> {
       if (closing)
         return failure(
           "WorkerStopped",
@@ -199,10 +199,10 @@ export function workerOperations(
           try {
             const target = { key: "setup", credential: async () => request.uri };
             if (request.testOnly) {
-              await temporary.test(target);
+              await temporary.test(target, signal);
               return { ok: true, data: { databases: [], truncated: false } };
             }
-            return boundedResult({ ok: true, data: await temporary.listDatabases(target) });
+            return boundedResult({ ok: true, data: await temporary.listDatabases(target, signal) });
           } finally {
             await temporary.close();
             temporaryProviders.delete(temporary);
@@ -211,8 +211,8 @@ export function workerOperations(
         if (request.operation === "inspectConnection") {
           const target = await database({ ...request, db: "admin" });
           provider = target.provider;
-          if (request.testOnly) await provider.test(target);
-          return boundedResult({ ok: true, data: await provider.listDatabases(target) });
+          if (request.testOnly) await provider.test(target, signal);
+          return boundedResult({ ok: true, data: await provider.listDatabases(target, signal) });
         }
         if (
           request.operation !== "run" &&

@@ -332,3 +332,30 @@ test("native credential failures omit underlying secret-bearing diagnostics and 
   assert.equal(read.failure.code, "SecretUnavailable");
   assert.doesNotMatch(JSON.stringify([write.failure, read.failure]), /synthetic-private-value/);
 });
+
+test("Windows credential writes enforce the UTF-16 blob limit before opening the vault", {
+  skip: process.platform !== "win32",
+}, async () => {
+  let opened = 0;
+  const secrets = credentialStore(async () => {
+    opened++;
+    return {
+      async setPassword() {},
+      async getPassword() {
+        return null;
+      },
+      async deleteCredential() {
+        return true;
+      },
+    };
+  });
+  const oversized = await Effect.runPromise(
+    secrets.withStored("a".repeat(1279) + "🚦", Effect.succeed).pipe(Effect.result)
+  );
+  assert(Result.isFailure(oversized));
+  assert.equal(oversized.failure.code, "WindowsCredentialTooLarge");
+  assert.match(oversized.failure.message, /2560 bytes/);
+  assert.equal(opened, 0);
+  await Effect.runPromise(secrets.withStored("a".repeat(1280), Effect.succeed));
+  assert.equal(opened, 1);
+});
