@@ -215,7 +215,7 @@ export const [state, setState] = createStore({
     idlePoolMinutes: 5,
     idleExitMinutes: 30,
     historyLimit: 500,
-    theme: "dark",
+    theme: "system",
   } as Settings,
 });
 

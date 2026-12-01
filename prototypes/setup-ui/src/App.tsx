@@ -22,9 +22,24 @@ export function App() {
       <AppShell
         brand={<Wordmark href={href.overview()} />}
         nav={[
-          { href: href.overview(), label: "Connections", current: section() === "connections" },
-          { href: href.activity(), label: "Activity", current: section() === "activity" },
-          { href: href.settings(), label: "Settings", current: section() === "settings" },
+          {
+            href: href.overview(),
+            label: "Connections",
+            icon: "database",
+            current: section() === "connections",
+          },
+          {
+            href: href.activity(),
+            label: "Activity",
+            icon: "activity",
+            current: section() === "activity",
+          },
+          {
+            href: href.settings(),
+            label: "Settings",
+            icon: "settings",
+            current: section() === "settings",
+          },
         ]}
       >
         <Switch>

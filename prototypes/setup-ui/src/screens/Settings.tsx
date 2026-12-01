@@ -55,7 +55,7 @@ export function Settings() {
                 s.settings.theme = t as Theme;
               })
             }
-            options={(["dark", "light", "system"] as S["theme"][]).map((t) => ({
+            options={(["system", "dark", "light"] as S["theme"][]).map((t) => ({
               value: t,
               label: t[0]?.toUpperCase() + t.slice(1),
             }))}

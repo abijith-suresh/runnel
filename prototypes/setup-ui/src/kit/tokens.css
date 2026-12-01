@@ -1,22 +1,23 @@
 /*
  * Runnel design tokens: plain CSS custom properties that need neither Tailwind nor Solid.
  *
- * Dark is the default. Set data-theme="light" on <html> (or any element) for the light
- * theme, or data-theme="system" to follow the operating system. Colours are written as
- * light-dark(light, dark) and resolve against the element's color-scheme.
+ * The theme follows the operating system by default. Set data-theme="dark" or
+ * data-theme="light" on <html> (or any element) to choose one; data-theme="system" goes back
+ * to following the OS. Colours are written as light-dark(light, dark) and resolve against
+ * the element's color-scheme.
  */
 
 :root,
+[data-theme="system"] {
+  color-scheme: light dark;
+}
+
 [data-theme="dark"] {
   color-scheme: dark;
 }
 
 [data-theme="light"] {
   color-scheme: light;
-}
-
-[data-theme="system"] {
-  color-scheme: light dark;
 }
 
 :root {
@@ -92,7 +93,8 @@
   --rn-control-sm: 1.75rem; /* 28px */
   --rn-control: 2rem; /* 32px */
   --rn-row: 2.5rem; /* 40px: table and list rows */
-  --rn-topbar: 3rem; /* 48px */
+  --rn-topbar: 3rem; /* 48px: the top bar on narrow screens */
+  --rn-sidebar: 14rem; /* 224px */
 
   --rn-radius-sm: 4px;
   --rn-radius: 6px;

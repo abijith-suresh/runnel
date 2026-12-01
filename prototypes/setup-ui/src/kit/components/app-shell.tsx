@@ -1,6 +1,8 @@
+import { Dialog as K } from "@kobalte/core/dialog";
 import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { cn } from "./cn";
+import { Icon, type IconName } from "./icon";
 
 /** The Runnel mark and name. */
 export function Wordmark(props: { href?: string; class?: string }) {
@@ -33,6 +35,7 @@ export function Wordmark(props: { href?: string; class?: string }) {
 export interface NavItem {
   href: string;
   label: string;
+  icon?: IconName;
   current?: boolean;
 }
 
@@ -40,52 +43,87 @@ export interface AppShellProps {
   /** Usually <Wordmark />. */
   brand: JSX.Element;
   nav: NavItem[];
-  /** Controls at the right end of the top bar. */
+  /** Controls pinned to the bottom of the sidebar, such as a theme switch. */
   actions?: JSX.Element;
   children: JSX.Element;
 }
 
+function NavList(props: { items: NavItem[]; onNavigate?: () => void }) {
+  return (
+    <nav aria-label="Main" class="flex flex-col gap-px px-2">
+      <For each={props.items}>
+        {(item) => (
+          <a
+            href={item.href}
+            aria-current={item.current ? "page" : undefined}
+            onClick={() => props.onNavigate?.()}
+            class="flex h-8 items-center gap-2.5 rounded-md px-2 text-base text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=page]:bg-active aria-[current=page]:font-medium aria-[current=page]:text-fg"
+          >
+            <Show when={item.icon}>{(name) => <Icon name={name()} />}</Show>
+            {item.label}
+          </a>
+        )}
+      </For>
+    </nav>
+  );
+}
+
+function SidebarBody(props: AppShellProps & { onNavigate?: () => void }) {
+  return (
+    <>
+      <div class="flex h-topbar shrink-0 items-center px-4">{props.brand}</div>
+      <div class="flex-1 overflow-y-auto py-2">
+        <NavList items={props.nav} onNavigate={props.onNavigate} />
+      </div>
+      <Show when={props.actions}>
+        <div class="flex shrink-0 items-center gap-2 border-t border-line px-4 py-3">
+          {props.actions}
+        </div>
+      </Show>
+    </>
+  );
+}
+
 /**
- * Full-width page frame: a sticky top bar with the brand, the main navigation and a slot
- * for actions, then the page. No sidebar and no maximum width.
+ * Full-width page frame. From the md breakpoint up: a fixed-width sidebar with the brand,
+ * the main navigation and an actions slot, next to the page. Below it: a top bar whose
+ * menu button opens the same sidebar as a drawer.
  */
 export function AppShell(props: AppShellProps) {
+  const [open, setOpen] = createSignal(false);
   return (
-    <div class="flex min-h-dvh flex-col">
+    <div class="min-h-dvh md:grid md:grid-cols-[var(--rn-sidebar)_minmax(0,1fr)]">
       <a
         href="#main"
         class="sr-only z-50 rounded-md bg-primary px-3 py-1.5 text-primary-fg focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
       >
         Skip to content
       </a>
-      <header class="sticky top-0 z-40 border-b border-line bg-bg/85 backdrop-blur-md">
-        <div class="flex h-topbar items-center gap-3 px-3 sm:gap-6 sm:px-6">
-          {props.brand}
-          <nav aria-label="Main" class="flex h-full min-w-0 items-stretch">
-            <For each={props.nav}>
-              {(item) => (
-                <a
-                  href={item.href}
-                  aria-current={item.current ? "page" : undefined}
-                  class="relative inline-flex items-center px-2 text-base text-fg-muted transition-colors hover:text-fg aria-[current=page]:text-fg sm:px-3"
-                >
-                  <span class="rounded-md px-1 py-1">{item.label}</span>
-                  <Show when={item.current}>
-                    <span
-                      aria-hidden="true"
-                      class="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-fg sm:inset-x-3"
-                    />
-                  </Show>
-                </a>
-              )}
-            </For>
-          </nav>
-          <Show when={props.actions}>
-            <div class="ml-auto flex items-center gap-2">{props.actions}</div>
-          </Show>
-        </div>
+
+      <aside class="sticky top-0 hidden h-dvh flex-col border-r border-line bg-surface md:flex">
+        <SidebarBody {...props} />
+      </aside>
+
+      <header class="sticky top-0 z-40 flex h-topbar items-center gap-2 border-b border-line bg-bg/85 px-2 backdrop-blur-md md:hidden">
+        <K open={open()} onOpenChange={setOpen}>
+          <K.Trigger
+            aria-label="Open navigation"
+            class="inline-flex size-control cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+          >
+            <Icon name="menu" />
+          </K.Trigger>
+          <K.Portal>
+            <K.Overlay class="fixed inset-0 z-50 bg-overlay data-closed:animate-[rn-fade-in_150ms_var(--rn-ease)_reverse] data-expanded:animate-[rn-fade-in_150ms_var(--rn-ease)]" />
+            <K.Content class="fixed inset-y-0 left-0 z-50 flex w-[min(var(--rn-sidebar),85vw)] flex-col overscroll-contain border-r border-line bg-surface shadow-dialog outline-none data-closed:animate-[rn-drawer-out_150ms_var(--rn-ease)_forwards] data-expanded:animate-[rn-drawer-in_180ms_var(--rn-ease)]">
+              <K.Title class="sr-only">Navigation</K.Title>
+              <SidebarBody {...props} onNavigate={() => setOpen(false)} />
+            </K.Content>
+          </K.Portal>
+        </K>
+        {props.brand}
       </header>
-      <main id="main" tabindex="-1" class="flex-1 outline-none">
+
+      <main id="main" tabindex="-1" class="min-w-0 outline-none">
         {props.children}
       </main>
     </div>

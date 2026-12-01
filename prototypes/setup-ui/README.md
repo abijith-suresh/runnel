@@ -1,6 +1,6 @@
 # Setup UI prototype
 
-A throwaway, clickable prototype of the Runnel setup UI for issue #56, round 3. It is built
+A throwaway, clickable prototype of the Runnel setup UI for issue #56, round 4. It is built
 on the UI kit from #64, with fake in-memory data. It never touches the server, the catalog
 or the OS keychain, and it needs no database. Reload the page to reset everything.
 
@@ -16,6 +16,9 @@ npm start
 
 `npm start` installs the dependencies, starts Vite and opens the page in your browser
 (usually http://localhost:5199).
+
+The theme follows the OS; Settings can pin Dark or Light. Navigation is a sidebar that
+collapses to a top bar with a menu button on narrow screens.
 
 ## Screens
 
