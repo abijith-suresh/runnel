@@ -22,42 +22,40 @@ See [CLI usage](apps/cli/README.md) for commands and limits,
 [contributing](CONTRIBUTING.md) for local installation and development, and
 [agent trials](AGENT_TRIALS.md) for observed usability and remaining limitations.
 
+## Install
+
+Development builds are published from `main` under the npm `dev` tag, once npm
+publishing is set up ([#52](https://github.com/abijith-suresh/runnel/issues/52)).
+Runnel needs Node 24.19.0 or newer.
+
+```sh
+npm install --global @abijith-suresh/runnel@dev
+```
+
+There is no stable release yet. `0.0.1` will be the first.
+
 ## Development
 
-Use the exact Node and npm versions in `mise.toml`. Then run:
+Use the Node and npm versions pinned in `mise.toml`, then run:
 
 ```sh
 npm ci
 npm run verify
 ```
 
-`verify` checks release policy, formatting, lint, builds, strict typechecking,
-policy and behavior tests, and isolated tarball installs. It needs no database
-or credential configuration and does not publish or install anything globally.
-
-| Workspace | Package | Responsibility |
-| --- | --- | --- |
-| `packages/core` | `@abijith-suresh/runnel-core` | In-memory database target selection |
-| `packages/mongodb` | `@abijith-suresh/runnel-mongodb` | Worker-owned MongoDB connection pools |
-| `apps/cli` | `@abijith-suresh/runnel` | Catalog, daemon, worker, and executable `runnel` |
-
-All three packages are configured for public npm distribution with matching exact
-versions and a fixed Changesets group. None has been published. The root is
-private; unpacked artifacts depend only on public packages. Bare npm `runnel`
-is already taken, so this project uses the scoped package.
+`verify` checks formatting and lint, builds once, typechecks, runs the tests,
+and installs the packed tarball in a temporary directory to check the installed
+CLI. It needs no database or credentials. See [contributing](CONTRIBUTING.md)
+for the workflow and how dev builds are published.
 
 ## Architecture
 
-The private root coordinates three public npm packages with TypeScript project
-references building core, MongoDB, then CLI:
+The repository is an npm workspace. `apps/cli` is the only published package,
+`@abijith-suresh/runnel` (bare `runnel` is taken on npm). Inside it,
+`src/core` holds provider-independent target selection and
+`src/providers/mongodb` holds the MongoDB connection parsing and pools. Biome
+rejects provider imports in core.
 
-```text
-apps/cli -> packages/mongodb -> packages/core
-         -> packages/core
-```
-
-Core must not import concrete providers or the CLI. Biome rejects MongoDB imports
-in core.
 MongoDB pools use one client per registered connection. Aliases share a client;
 independent registrations do not. Native driver handles stay inside the worker.
 Only JSON application values cross IPC.
@@ -120,17 +118,3 @@ then escalates if needed and observes actual child exit. A close acknowledgement
 alone is not an exit guarantee. Cancellation, active deadlines and broken workers
 use forceful termination, so interrupted database writes can have unknown outcomes
 and are never replayed.
-
-## Development artifacts
-
-Manual dev/alpha preparation builds three aligned tarballs from one Git commit in
-an isolated temporary snapshot. Source versions stay at `0.0.7`; candidate versions
-use `0.0.0-dev.YYYYMMDD.RUN.ATTEMPT` or the matching `alpha` form. `runnel build-info`
-prints a bounded offline receipt containing the source SHA, channel and build
-identity. Ordinary source/local installs without a staged receipt report `build: null`.
-
-The manual Actions workflow only prepares and validates artifacts. Publication is
-disabled, including when its publish input is requested. No `latest` tag or GitHub
-Release is created. [Distribution instructions](docs/distribution.md) cover approved
-source/local-tarball PowerShell installation, artifact checksums and final owner
-authorization requirements.

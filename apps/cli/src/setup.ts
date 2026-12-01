@@ -1,4 +1,4 @@
-import { mongoConnectionDatabase } from "@abijith-suresh/runnel-mongodb";
+import { mongoConnectionDatabase } from "./providers/mongodb/connection.js";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import {

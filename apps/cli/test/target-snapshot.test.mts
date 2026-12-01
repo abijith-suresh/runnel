@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import type { MongoPool } from "@abijith-suresh/runnel-mongodb";
+import type { MongoPool } from "../dist/providers/mongodb/pool.js";
 import * as Effect from "effect/Effect";
 import { type Catalog, emptyCatalog } from "../dist/catalog.js";
 import {

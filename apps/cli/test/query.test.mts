@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import type { MongoPool } from "@abijith-suresh/runnel-mongodb";
+import type { MongoPool } from "../dist/providers/mongodb/pool.js";
 import * as Effect from "effect/Effect";
 import { BSON, MongoOperationTimeoutError } from "mongodb";
 import { emptyCatalog } from "../dist/catalog.js";

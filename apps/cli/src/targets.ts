@@ -1,4 +1,4 @@
-import { type ConnectionTargetRequest, resolveConnectionTarget } from "@abijith-suresh/runnel-core";
+import { type ConnectionTargetRequest, resolveConnectionTarget } from "./core/target.js";
 import type { Catalog } from "./catalog.js";
 
 /** Shared selection for worker execution and redacted history/discovery. */

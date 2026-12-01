@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Db } from "mongodb";
-import { createMongoPool } from "../dist/index.js";
+import { createMongoPool } from "../dist/providers/mongodb/pool.js";
 
 function fixture() {
   const clients: Array<{
@@ -125,7 +125,7 @@ test("client creation failure does not poison subsequent pool acquisition", asyn
 });
 
 test("offline URI parsing distinguishes its default database from authSource", async () => {
-  const { mongoConnectionDatabase } = await import("../dist/index.js");
+  const { mongoConnectionDatabase } = await import("../dist/providers/mongodb/connection.js");
   for (const [uri, database] of [
     ["mongodb://user:synthetic@host.invalid/accounts?authSource=admin", "accounts"],
     ["mongodb://host.invalid/?authSource=admin", undefined],

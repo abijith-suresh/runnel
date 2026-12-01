@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { MongoPool } from "@abijith-suresh/runnel-mongodb";
+import type { MongoPool } from "../dist/providers/mongodb/pool.js";
 import * as Effect from "effect/Effect";
 import { emptyCatalog } from "../dist/catalog.js";
 import { credentialStore } from "../dist/secrets.js";

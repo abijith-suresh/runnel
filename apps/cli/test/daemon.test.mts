@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -186,6 +186,35 @@ test("long catalog paths use a bounded socket path", () => {
   const socket = socketPath(join(tmpdir(), "x".repeat(200), "daemon"), "a".repeat(36));
   if (process.platform !== "win32") assert(Buffer.byteLength(socket) < 100);
   else assert(socket.startsWith("\\\\.\\pipe\\runnel-"));
+});
+test("a long TMPDIR falls back to a private /tmp socket the daemon can serve", {
+  skip: process.platform === "win32",
+}, async () => {
+  const original = process.env["TMPDIR"];
+  const base = await mkdtemp(join(tmpdir(), "runnel-long-tmp-"));
+  const longTemporary = join(base, "t".repeat(120));
+  await mkdir(longTemporary);
+  process.env["TMPDIR"] = longTemporary;
+  const { directory, cleanup } = await fixture();
+  let daemon: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  try {
+    assert(directory.startsWith(longTemporary));
+    daemon = await startDaemon(directory, { workerEntrypoint });
+    const endpoint = daemon.descriptor.endpoint;
+    assert(endpoint.startsWith(`/tmp/runnel-${process.getuid?.()}-`), endpoint);
+    assert(Buffer.byteLength(endpoint) < 100);
+    assert.equal((await stat(dirname(endpoint))).mode & 0o777, 0o700);
+    assert.equal(status(await daemonCommand(directory, "status")).worker.state, "idle");
+    assert.deepEqual(await daemonCommand(directory, "stop"), { ok: true, data: { stopped: true } });
+    await daemon.closed;
+  } finally {
+    if (original === undefined) delete process.env["TMPDIR"];
+    else process.env["TMPDIR"] = original;
+    await daemon?.stop();
+    if (daemon) await rm(dirname(daemon.descriptor.endpoint), { recursive: true, force: true });
+    await cleanup();
+    await rm(base, { recursive: true, force: true });
+  }
 });
 
 test("a lost result reports an unknown outcome and never replays the submitted request", async () => {

@@ -1,5 +1,5 @@
 // Real script execution and IPC, injected synthetic credentials, and lazy native handles.
-import { createMongoPool } from "@abijith-suresh/runnel-mongodb";
+import { createMongoPool } from "../../dist/providers/mongodb/pool.js";
 import * as Effect from "effect/Effect";
 import { MongoClient } from "mongodb";
 import { credentialStore } from "../../dist/secrets.js";
