@@ -3,7 +3,17 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { runNpm } from "./npm-command.mjs";
+import { parseNpmPackOutput, runNpm } from "./npm-command.mjs";
+
+test("parse npm 11 and npm 12 pack output", () => {
+  const entry = {
+    name: "@abijith-suresh/runnel",
+    filename: "abijith-suresh-runnel-0.0.0.tgz",
+    files: [{ path: "dist/cli.js" }],
+  };
+  assert.deepEqual(parseNpmPackOutput(JSON.stringify([entry])), [entry]);
+  assert.deepEqual(parseNpmPackOutput(JSON.stringify({ [entry.name]: entry })), [entry]);
+});
 
 test("npm paths and arguments preserve spaces and shell punctuation without a shell", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "runnel npm check "));

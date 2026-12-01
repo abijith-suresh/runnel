@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
-import { runNpm } from "./npm-command.mjs";
+import { parseNpmPackOutput, runNpm } from "./npm-command.mjs";
 
 export const packageName = "@abijith-suresh/runnel";
 export const packageDirectory = "apps/cli";
@@ -53,7 +53,7 @@ export function installLocal(root, destination) {
   try {
     const artifacts = join(directory, "artifacts");
     mkdirSync(artifacts);
-    const packed = JSON.parse(
+    const packed = parseNpmPackOutput(
       invoke(
         [
           "pack",
