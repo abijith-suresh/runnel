@@ -29,24 +29,22 @@ async function fixture(
     ...emptyCatalog(),
     environments: {
       local: {
-        defaultConnection: "primary",
         connections: {
           primary: {
             refreshedAt: null,
             knownDatabases: [],
-            defaultDatabase: "physical_accounts",
+
             provider: "mongodb",
             secretRef: "keyring:runnel/synthetic",
           },
         },
       },
       other: {
-        defaultConnection: "primary",
         connections: {
           primary: {
             refreshedAt: null,
             knownDatabases: [],
-            defaultDatabase: "physical_analytics",
+
             provider: "mongodb",
             secretRef: "keyring:runnel/synthetic2",
           },
@@ -88,7 +86,13 @@ async function fixture(
       }
     }
   });
-  const request: ScriptOperation = { operation: "run", env: "local", path, timeoutMs: 300000 };
+  const request: ScriptOperation = {
+    operation: "run",
+    env: "local",
+    db: "physical_accounts",
+    path,
+    timeoutMs: 300000,
+  };
   return {
     directory,
     path,
@@ -113,7 +117,7 @@ test("scripts receive real native handles and BSON without driver imports, reuse
     t,
     `let calls=0; const handles=[];
 export default async ({db,args,connect,signal,bson}) => {
- const [a,b]=await Promise.all([connect({env:'other'}),connect({env:'local',db:'accounts'})]);
+ const [a,b]=await Promise.all([connect({env:'other',db:'physical_analytics'}),connect({env:'local',db:'accounts'})]);
  calls++; handles.push(db);
  return {calls, args, same:db.client===b.client, warm:handles.every(x=>x.client===db.client), other:a.databaseName, oid:new bson.ObjectId('000000000000000000000001'), long:bson.Long.fromString('9007199254740993'), live:!signal.aborted};
 }`
@@ -300,7 +304,7 @@ test("supervisor script deadlines start on dispatch, allow zero, and discard unc
 test("history records one script operation and excludes paths, args, script bodies, secondary targets and returned data", async (t) => {
   const f = await fixture(
     t,
-    "export default async({connect,args})=>{await connect({env:'other'});return {private:args};};"
+    "export default async({connect,args})=>{await connect({env:'other',db:'physical_analytics'});return {private:args};};"
   );
   const recorder = createOperationHistory(f.directory, f.operations);
   try {

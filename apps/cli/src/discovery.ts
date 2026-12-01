@@ -9,20 +9,18 @@ export function describeEnvironments(
   return Object.keys(catalog.environments)
     .sort()
     .map((name) => {
-      const { defaultConnection, connections } = catalog.environments[name]!;
+      const { connections } = catalog.environments[name]!;
       const errors = refreshErrors?.get(name);
       return {
         name,
-        ...(defaultConnection === undefined ? {} : { defaultConnection }),
         connections: Object.keys(connections)
           .sort()
           .map((name) => {
-            const { provider, defaultDatabase, knownDatabases, refreshedAt } = connections[name]!;
+            const { provider, knownDatabases, refreshedAt } = connections[name]!;
             const code = errors?.get(name);
             return {
               name,
               provider,
-              ...(defaultDatabase === undefined ? {} : { defaultDatabase }),
               knownDatabases,
               refreshedAt,
               ...(code === undefined ? {} : { refreshError: { code } }),

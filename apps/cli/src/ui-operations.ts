@@ -47,8 +47,6 @@ export async function managerOperation(
       return effectResult(registerEnvironment(directory, input, secrets, input.revision));
     case "registerConnection":
       return effectResult(registerConnection(directory, input, secrets, input.revision));
-    case "defaultConnection":
-      return management.defaultConnection(directory, target!, input.revision);
     case "removeConnection":
       return management.removeConnection(directory, target!, secrets, input.revision);
     case "replaceCredential":

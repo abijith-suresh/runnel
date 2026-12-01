@@ -61,10 +61,9 @@ Only JSON application values cross IPC.
 The CLI uses a user-wide `catalog.json` (`$XDG_CONFIG_HOME/runnel` or
 `~/.config/runnel` on Linux; `%APPDATA%/runnel` on Windows; an absolute
 `RUNNEL_HOME` overrides it). Schema version 3 stores settings and named
-environments. Each environment contains named connections and an optional
-default connection. Each connection records its provider, a credential reference,
-an optional default database, cached known databases, and the last successful
-refresh time. Environment and
+environments. Each environment contains named connections. Each connection records
+its provider, a credential reference, cached known databases, and the last
+successful refresh time. Environment and
 connection names use 1–64 ASCII letters, digits, underscores, or hyphens,
 excluding `__proto__`, `constructor`, and `prototype`.
 

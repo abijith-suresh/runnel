@@ -11,7 +11,7 @@ const unused = async () => {
 const fake = {
   name: "fake",
   schemes: ["fake"],
-  validateConnection: () => ({}),
+  validateConnection: () => {},
   test: async (target) => assert.match(await target.credential(), /alternate-private-value/),
   async listDatabases(target) {
     await this.test(target);

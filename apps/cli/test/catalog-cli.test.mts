@@ -71,34 +71,31 @@ test("CLI registers offline, refreshes MongoDB and a fake provider through IPC, 
     assert(!existsSync(vault));
     assert.deepEqual(await run(["add", "work"], { answer: primary }), {
       ok: true,
-      data: { env: "work", connection: "primary", provider: "mongodb", defaultDatabase: "app" },
+      data: { env: "work", connection: "primary", provider: "mongodb" },
     });
     assert.equal((await run(["add", "work"], { status: 1 })).error.code, "ConnectionNameConflict");
-    const adminNote = "admin treated as the authentication database; no default database set";
+    const unrefreshed = await run(["list"], { status: 1 });
+    assert.equal(unrefreshed.error.code, "DatabaseRequired");
+    assert.match(unrefreshed.error.message, /runnel ls --refresh/);
+    assert(!existsSync(join(home, "daemon")));
     assert.deepEqual(
       (
         await run(["add", "fresh", "-c", "reporting"], {
           answer: "mongodb://fixture:admin-private-value@synthetic.invalid/admin",
         })
       ).data,
-      { env: "fresh", connection: "reporting", provider: "mongodb", note: adminNote }
+      { env: "fresh", connection: "reporting", provider: "mongodb" }
     );
-    assert.equal((await run(["ls"])).data.environments[0].defaultConnection, "reporting");
     await run(["add", "fresh"], { answer: primary });
-    assert.equal((await run(["ls"])).data.environments[0].defaultConnection, "reporting");
-    await run(["add", "fresh", "-c", "third"], { answer: alternate });
-    await run(["connection", "remove", "reporting", "-e", "fresh"]);
-    assert.equal((await run(["ls"])).data.environments[0].defaultConnection, undefined);
-    assert.equal(
-      (await run(["connection", "default-db", "chosen", "-e", "fresh"], { status: 1 })).error.code,
-      "ConnectionRequired"
-    );
-    await run(["connection", "default-db", "chosen", "-e", "fresh", "-c", "third"]);
-    await run(["connection", "default", "primary", "-e", "fresh"]);
-    await run(["connection", "remove", "primary", "-e", "fresh"]);
-    const remaining = (await run(["ls"])).data.environments[0];
-    assert.equal(remaining.defaultConnection, "third");
-    assert.equal(remaining.connections[0].defaultDatabase, "chosen");
+    const environments = await run(["list", "-d", "app"], { status: 1 });
+    assert.equal(environments.error.code, "EnvironmentRequired");
+    assert.match(environments.error.message, /fresh, work/);
+    const connections = await run(["list", "-e", "fresh", "-d", "app"], { status: 1 });
+    assert.equal(connections.error.code, "ConnectionRequired");
+    assert.match(connections.error.message, /primary, reporting/);
+    const unknown = await run(["list", "-e", "fresh", "-c", "reporting"], { status: 1 });
+    assert.equal(unknown.error.code, "DatabaseRequired");
+    assert.match(unknown.error.message, /runnel ls --refresh/);
     await run(["environment", "remove", "fresh"]);
     await run(["add", "work", "-c", "warehouse"], { answer: alternate });
     await run(["add", "blocked"], { answer: denied });
@@ -127,19 +124,16 @@ test("CLI registers offline, refreshes MongoDB and a fake provider through IPC, 
     await writeFile(path, JSON.stringify(catalog));
     const cached = (known: [string[], string[]], refreshed: boolean) => ({
       name: "work",
-      defaultConnection: "primary",
       connections: [
         {
           name: "primary",
           provider: "mongodb",
-          defaultDatabase: "app",
           knownDatabases: known[0],
           refreshedAt: refreshed ? MatchDate : null,
         },
         {
           name: "warehouse",
           provider: "fake",
-          defaultDatabase: "warehouse",
           knownDatabases: known[1],
           refreshedAt: refreshed ? MatchDate : null,
         },
@@ -187,22 +181,57 @@ test("CLI registers offline, refreshes MongoDB and a fake provider through IPC, 
     await writeFile(path, JSON.stringify(beforeTest));
     await run(["connection", "test", "primary", "-e", "work"]);
     checkRefreshed((await run(["ls"])).data.environments[0]);
-    await run(["connection", "default-db", "chosen", "-e", "work"]);
-    assert.equal((await run(["list", "-e", "work"])).data.collections[0].name, "chosen");
-    assert.equal(
-      (await run(["list", "-e", "work", "-c", "primary", "-d", "uncached"])).data.db,
-      "uncached"
-    );
+    const databases = await run(["list", "-c", "primary"], { status: 1 });
+    assert.equal(databases.error.code, "DatabaseRequired");
+    assert.match(databases.error.message, /"app", "reporting"/);
+    const exportPath = join(root, "selection.json");
+    for (const operation of [
+      ["describe", "users"],
+      ["find", "users"],
+      ["count", "users"],
+      ["aggregate", "users", "--pipeline", "[]"],
+      ["export", "users", "--output", exportPath],
+      ["run", join(root, "selection.mjs")],
+    ]) {
+      const failure = await run([...operation, "-c", "primary"], { status: 1 });
+      assert.equal(failure.error.code, "DatabaseRequired");
+      assert.match(failure.error.message, /"app", "reporting"/);
+    }
+    assert(!existsSync(exportPath));
+    const empty = await run(["list", "-c", "warehouse"], { status: 1 });
+    assert.equal(empty.error.code, "DatabaseRequired");
+    assert.match(empty.error.message, /No databases are cached/);
+    assert.equal((await run(["list", "-c", "primary", "-d", "uncached"])).data.db, "uncached");
+    await run(["connection", "remove", "warehouse", "-e", "work"]);
+    assert.equal((await run(["list", "-d", "app"])).data.collections[0].name, "app");
+    const cache = JSON.parse(await readFile(path, "utf8"));
+    cache.environments.work.connections.primary.knownDatabases = [
+      "admin",
+      "app",
+      "config",
+      "local",
+    ];
+    await writeFile(path, JSON.stringify(cache));
+    assert.equal((await run(["list"])).data.db, "app");
     const queryFailure = await run(["list", "-e", "work", "-d", "denied"], { status: 1 });
     assert.equal(queryFailure.error.code, "PermissionDenied");
     const history = await run(["history"]);
-    assert.equal(history.data.entries.length, 3);
+    assert.equal(
+      history.data.entries.filter((entry: { operation: string }) => entry.operation === "list")
+        .length,
+      4
+    );
+    assert(
+      history.data.entries.some(
+        (entry: { targets: { env?: string; connection?: string } }) =>
+          entry.targets.env === "work" && entry.targets.connection === "primary"
+      )
+    );
     assert.equal(history.data.entries[0].outcome.code, "PermissionDenied");
     assert.doesNotMatch(
       await readFile(join(home, "history", "entries.json"), "utf8"),
       secretPattern
     );
-    await run(["connection", "remove", "warehouse", "-e", "work"]);
     assert.equal((await readdir(vault)).length, 1);
     await run(["add", "work", "-c", "another"], { answer: alternate });
     assert.equal((await readdir(vault)).length, 2);

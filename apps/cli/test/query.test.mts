@@ -706,12 +706,11 @@ test("worker sanitizes permission errors after closing the query cursor", async 
       ...emptyCatalog(),
       environments: {
         local: {
-          defaultConnection: "primary",
           connections: {
             primary: {
               refreshedAt: null,
               knownDatabases: [],
-              defaultDatabase: "physical_accounts",
+
               provider: "mongodb",
               secretRef: "keyring:runnel/fake",
             },
@@ -735,7 +734,7 @@ test("worker sanitizes permission errors after closing the query cursor", async 
     { database: async () => handle, close: async () => {} },
     { ...credentialStore(), read: () => Effect.succeed("synthetic-secret") }
   );
-  const result = await operations.execute(query("find"));
+  const result = await operations.execute(query("find", { db: "physical_accounts" }));
   assert(!result.ok);
   assert.equal(result.error.code, "PermissionDenied");
   assert.equal(state.closed, 1);

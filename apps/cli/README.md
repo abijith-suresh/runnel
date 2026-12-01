@@ -23,7 +23,7 @@ runnel guide
 
 `runnel help`, `--help`, `-h`, and no arguments show the available commands.
 Use `runnel help find` or `runnel find --help` for command options, and
-`runnel help connection default-db` for a management action. Help needs no operands,
+`runnel help connection remove` for a management action. Help needs no operands,
 catalog, or database access, but still checks supplied syntax. `--version` or
 `-v` prints the installed version.
 
@@ -39,23 +39,21 @@ starting with a dash. Short options accept `-e local` or `-elocal`; use
 
 ## Choosing a database
 
-`runnel ls` shows all environments, connections, providers, default databases,
-and cached known databases in one offline result. `runnel ls --refresh` contacts
+`runnel ls` shows all environments, connections, providers, and
+cached known databases in one offline result. `runnel ls --refresh` contacts
 each registered connection and updates its cache. Each connection's `refreshedAt`
 is the last successful refresh time, or `null`
 for a new credential. If any refresh fails, the command exits nonzero and still
 returns the full tree. Failed connections keep their cache and get
 `refreshError.code`. Successful refreshes update their caches.
 
-Every database operation requires `-e` or `--env`. Omit `-c` to select the default
-connection and omit `-d` to use that connection's default database. You can select
-a database by name even if it is absent from the cache. MongoDB permissions govern
-access.
+Omit `-e`, `-c` or `-d` only when there is exactly one choice at that level, counting only cached non-system databases for `-d`.
+Database inference excludes `admin`, `local` and `config`. Run `runnel ls --refresh`
+when database choices are unknown, or pass a database name explicitly.
 
 ```sh
 runnel list -e local -d accounts
 runnel find users -e local -c reporting -d accounts --limit 10
-runnel connection default primary -e local
 ```
 
 `list` queries the selected database for collection names and types, returning
@@ -93,7 +91,7 @@ See [the architecture section](../../README.md#architecture) for its schema.
 ## Settings
 
 `runnel config` returns effective settings and whitelisted environment, connection,
-default and known database metadata. It omits stored URIs and secret
+known database metadata. It omits stored URIs and secret
 references. It does not test credential availability. `runnel settings` and
 `runnel settings get` return settings, supported numeric limits and application
 timing. Reads do not create a missing catalog or start/connect to a daemon.
@@ -132,11 +130,8 @@ asking for input. No HTTP server or browser query/script editor is included.
 ## Registering a connection
 
 Run `runnel add local` in an interactive terminal and enter the connection string
-at the hidden prompt. Runnel saves a default connection named `primary` in
-`local`. It detects MongoDB from the URI scheme and reads the optional default
-database from the path. The `authSource` option is for authentication only. A path
-of `/admin` without
-`authSource` is treated as the authentication database, leaving the default unset.
+at the hidden prompt. Runnel registers a connection named `primary` in `local`.
+It detects MongoDB from the URI scheme.
 Saving stores the credential in the OS vault and commits the catalog offline.
 
 Use `runnel add local -c reporting` for an additional connection. To replace
@@ -150,8 +145,7 @@ Linux requires an unlocked Secret Service store and a session D-Bus connection.
 
 Change an existing connection's credentials with `runnel connection rotate primary
 -e local`. A human enters the replacement URI in a hidden interactive terminal
-prompt. Runnel checks the connection with a bounded ping, preserves the default connection selection,
-uses the new URI's database when present, commits a new credential
+prompt. Runnel checks the connection with a bounded ping, commits a new credential
 reference, then removes the old credential when no registration references it.
 A concurrent connection change rejects the rotation instead of overwriting it.
 If old-credential cleanup fails after the commit, the result stays successful
@@ -177,15 +171,11 @@ names and reports truncation. Listing can fail with `PermissionDenied` when the
 credential can still access a named database.
 
 ```sh
-runnel connection default-db accounts -e local
 runnel connection remove primary -e local
 runnel environment remove local
 ```
 
-Setting the default database changes the catalog offline. Removal deletes
-registrations and credentials that the catalog no longer references. Removing the default promotes a sole remaining connection. With several
-remaining connections, set a replacement with `runnel connection default NAME -e ENV`.
-Use `-c NAME` with `connection default-db` to select a specific connection.
+Removal deletes registrations and credentials that the catalog no longer references.
 
 ## Querying a named database
 
@@ -242,7 +232,7 @@ Exports use the same query execution and encoding rules.
 paths resolve from the CLI's working directory. The module default-exports an
 async function receiving `{ db, args, connect, signal, bson }`. Native MongoDB
 handles and connection pools remain in that worker. Scripts need no separate
-driver installation to use `bson.ObjectId` or `connect({ env, db })`.
+driver installation to use `bson.ObjectId` or `connect({ env, connection, db })`.
 
 ```js
 export default async function ({ db, args, signal }) {
@@ -405,7 +395,7 @@ isolation, not protection against malware already running as your OS user.
 
 Connections needs only an environment name and hidden MongoDB URI to save. Save
 is offline and atomic through the same vault/catalog transaction as terminal
-registration. Additional connection names and defaults are optional.
+registration. Additional connections can use their own names.
 Registration and refresh never test or enumerate databases. Stored URIs and
 secret references never appear in responses. Entered URIs are cleared on submit,
 cancel, navigation and session expiry; they are sent only in the bounded

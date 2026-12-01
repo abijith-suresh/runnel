@@ -36,12 +36,11 @@ function fixture(name, scenario = {}, idleTimeoutMs = 300000) {
       settings: { idleTimeoutMs, scriptTimeoutMs: 300000 },
       environments: {
         local: {
-          defaultConnection: "primary",
           connections: {
             primary: {
               provider: "mongodb",
               secretRef: "keyring:runnel/synthetic",
-              defaultDatabase: "accounts",
+
               refreshedAt: null,
               knownDatabases: [],
             },
@@ -69,7 +68,7 @@ async function waitFor(probe, message, timeout = 5000) {
   }
   assert.fail(message);
 }
-const list = { operation: "list", env: "local" };
+const list = { operation: "list", env: "local", db: "accounts" };
 function completeClose(events, pid) {
   const own = events.filter((event) => event.pid === pid);
   const opened = own.filter((event) => event.event === "client-open");

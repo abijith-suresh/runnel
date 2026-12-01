@@ -205,7 +205,6 @@ export async function createAuthenticatedFixture(consumer) {
           env,
           connection: "primary",
           uri: env === "readonly" ? uris.reader : uris.writer,
-          makeDefault: true,
         })
       );
       const catalog = await Effect.runPromise(readCatalog(home));

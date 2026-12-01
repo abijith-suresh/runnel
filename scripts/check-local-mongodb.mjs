@@ -65,7 +65,6 @@ try {
         env,
         connection: "primary",
         uri: connection.href,
-        makeDefault: true,
       })
     );
     const catalog = await Effect.runPromise(readCatalog(home));
@@ -82,7 +81,7 @@ try {
   cli(["list"], "EnvironmentRequired");
   const target = ["-e", "local", "-d", names[0]];
   assert(cli(["list", ...target]).collections.some(({ name }) => name === "users"));
-  assert.equal(cli(["list", "-e", "other"]).db, names[1]);
+  assert.equal(cli(["list", "-e", "other", "-d", names[1]]).db, names[1]);
   const initialPid = cli(["daemon", "status"]).worker.pid;
   assert.equal(cli(["describe", "users", ...target]).metadata.name, "users");
   await writeFile(join(directory, "filter.json"), '{"active":true}\n');
@@ -119,7 +118,7 @@ try {
     script,
     `let runs = 0;
 export default async ({ db, args, connect, signal, bson }) => {
-  const other = await connect({ env: "other" });
+  const other = await connect({ env: "other", db: ${JSON.stringify(names[1])} });
   return {
     runs: ++runs,
     users: await db.collection("users").countDocuments(args.filter, { signal }),

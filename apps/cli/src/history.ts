@@ -234,9 +234,11 @@ function targets(
   catalog: Catalog,
   request: Exclude<WorkerOperation, { operation: "inspect" | "inspectConnection" }>
 ): HistoryEntry["targets"] {
-  if (request.env === undefined || !Object.hasOwn(catalog.environments, request.env)) return {};
   const selected = resolveCatalogTarget(catalog, request);
-  if (Result.isFailure(selected)) return { env: request.env };
+  if (Result.isFailure(selected))
+    return request.env !== undefined && Object.hasOwn(catalog.environments, request.env)
+      ? { env: request.env }
+      : {};
   // Physical database names can come from input or a credential. Record catalog names only.
   const { env, connection } = selected.success;
   return { env, connection };

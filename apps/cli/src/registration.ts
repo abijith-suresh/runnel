@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { type Catalog, isCatalogName, isDatabaseName, readCatalog } from "./catalog.js";
+import { type Catalog, isCatalogName, readCatalog } from "./catalog.js";
 import { updateCatalog } from "./catalog-write.js";
 import { mongoRegistration } from "./providers/mongodb/connection.js";
 import type { RegistrationProvider } from "./providers/provider.js";
@@ -11,7 +11,6 @@ type Registration = {
   readonly env: string;
   readonly connection: string;
   readonly uri: string;
-  readonly makeDefault?: boolean;
 };
 type RegistrationError = { readonly code: string; readonly message: string };
 const invalidNames = () => ({
@@ -28,7 +27,7 @@ const shippedProviders: readonly RegistrationProvider[] = [mongoRegistration];
 export function validateConnection(
   uri: string,
   providers = shippedProviders
-): Effect.Effect<{ provider: string; defaultDatabase?: string; note?: string }, RegistrationError> {
+): Effect.Effect<string, RegistrationError> {
   return Effect.gen(function* () {
     if (!uri || Buffer.byteLength(uri, "utf8") > 16384)
       return yield* Effect.fail({
@@ -46,18 +45,12 @@ export function validateConnection(
       });
     return yield* Effect.try({
       try: () => {
-        const { defaultDatabase: database, note } = provider.validateConnection(uri);
-        if (database !== undefined && !isDatabaseName(database))
-          throw new Error("Invalid database");
-        return {
-          provider: provider.name,
-          ...(note === undefined ? {} : { note }),
-          ...(database === undefined ? {} : { defaultDatabase: database }),
-        };
+        provider.validateConnection(uri);
+        return provider.name;
       },
       catch: () => ({
         code: "ConnectionInvalid",
-        message: "Enter a valid connection string with a valid optional default database.",
+        message: "Enter a valid connection string.",
       }),
     });
   });
@@ -86,7 +79,7 @@ export function registerConnection(
     if (![input.env, input.connection].every(isCatalogName))
       return yield* Effect.fail(invalidNames());
     yield* registrationEnvironment(yield* readCatalog(directory), input);
-    const { note, ...registration } = yield* validateConnection(input.uri);
+    const provider = yield* validateConnection(input.uri);
     return yield* secrets.withStored(input.uri, (reference) =>
       updateCatalog(
         directory,
@@ -98,13 +91,10 @@ export function registerConnection(
                 ...catalog.environments,
                 [input.env]: {
                   ...current,
-                  ...(input.makeDefault || Object.keys(current.connections).length === 0
-                    ? { defaultConnection: input.connection }
-                    : {}),
                   connections: {
                     ...current.connections,
                     [input.connection]: {
-                      ...registration,
+                      provider,
                       secretRef: reference,
                       knownDatabases: [],
                       refreshedAt: null,
@@ -115,14 +105,7 @@ export function registerConnection(
             }))
           ),
         expectedRevision
-      ).pipe(
-        Effect.map(() => ({
-          env: input.env,
-          connection: input.connection,
-          ...registration,
-          ...(note === undefined ? {} : { note }),
-        }))
-      )
+      ).pipe(Effect.map(() => ({ env: input.env, connection: input.connection, provider })))
     );
   });
 }
@@ -135,7 +118,7 @@ export function registerEnvironment(
 ) {
   return registerConnection(
     directory,
-    { ...input, connection: "primary", makeDefault: true },
+    { ...input, connection: "primary" },
     secrets,
     expectedRevision
   );

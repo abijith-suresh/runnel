@@ -124,19 +124,18 @@ test("client creation failure does not poison subsequent pool acquisition", asyn
   await pool.close();
 });
 
-test("offline URI parsing distinguishes its default database from authSource", async () => {
-  const { mongoConnectionDatabase } = await import("../dist/providers/mongodb/connection.js");
-  for (const [uri, database] of [
-    ["mongodb://user:synthetic@host.invalid/accounts?authSource=admin", "accounts"],
-    ["mongodb://host.invalid/?authSource=admin", undefined],
-    ["mongodb://host.invalid/admin?AUTHSOURCE=admin", "admin"],
-    ["mongodb+srv://cluster.invalid/reports?authSource=auth", "reports"],
-    ["mongodb://host.invalid/%E6%9D%B1%E4%BA%AC", "東京"],
-    ["mongodb://[::1]:27017/accounts", "accounts"],
-    ["mongodb://host.invalid:65535,other.invalid:27017/accounts", "accounts"],
-    ["mongodb://%2Ftmp%2Frunnel-fixture.sock/accounts", "accounts"],
-  ] as const)
-    assert.equal(mongoConnectionDatabase(uri).defaultDatabase, database);
+test("offline URI validation accepts database paths and authSource", async () => {
+  const { validateMongoConnection } = await import("../dist/providers/mongodb/connection.js");
+  for (const uri of [
+    "mongodb://user:synthetic@host.invalid/accounts?authSource=admin",
+    "mongodb://host.invalid/admin",
+    "mongodb://host.invalid/?authSource=admin",
+    "mongodb+srv://cluster.invalid/reports?authSource=auth",
+    "mongodb://[::1]:27017/accounts",
+    "mongodb://host.invalid:65535,other.invalid:27017/accounts",
+    "mongodb://%2Ftmp%2Frunnel-fixture.sock/accounts",
+  ])
+    assert.doesNotThrow(() => validateMongoConnection(uri));
   for (const uri of [
     "https://host.invalid",
     "mongodb://",
@@ -149,7 +148,7 @@ test("offline URI parsing distinguishes its default database from authSource", a
     "mongodb://host.invalid,,other.invalid/accounts",
   ]) {
     assert.throws(
-      () => mongoConnectionDatabase(uri),
+      () => validateMongoConnection(uri),
       (error: unknown) =>
         error instanceof Error && error.message === "The MongoDB connection string is invalid."
     );

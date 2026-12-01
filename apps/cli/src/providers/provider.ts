@@ -8,7 +8,7 @@ export type DatabaseNames = { readonly databases: readonly string[]; readonly tr
 export interface RegistrationProvider {
   readonly name: string;
   readonly schemes: readonly string[];
-  validateConnection(uri: string): { readonly defaultDatabase?: string; readonly note?: string };
+  validateConnection(uri: string): void;
 }
 
 export interface ProviderConnection {

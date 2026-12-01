@@ -20,7 +20,7 @@ test("no arguments print available options on stdout", () => {
   assert.match(result.stdout, /runnel \[--help \| --version\]/);
   assert.match(result.stdout, /-h, --help/);
   assert.match(result.stdout, /-v, --version/);
-  assert.match(result.stdout, /runnel list -e/);
+  assert.match(result.stdout, /runnel list \[-e/);
   assert.match(result.stdout, /runnel daemon status/);
   assert.match(result.stdout, /runnel add/);
   assert.match(result.stdout, /runnel ls/);
@@ -120,14 +120,11 @@ test("syntax recovery distinguishes failures, redacts arguments, and never waits
 });
 
 test("help verb prints management action usage without catalog access", () => {
-  const result = run(["help", "connection", "default-db"]);
+  const result = run(["help", "connection", "remove"]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
-  assert.match(
-    result.stdout,
-    /runnel connection default-db <database> -e <environment> \[-c <connection>\]/
-  );
-  assert(result.stdout.includes("--connection"));
+  assert.match(result.stdout, /runnel connection remove <name> -e <environment>/);
+  assert.doesNotMatch(result.stdout, /default-db|Set the connection/);
 });
 
 test("double dash and JSON option values retain their argument meaning", (t) => {

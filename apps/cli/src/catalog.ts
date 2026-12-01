@@ -15,7 +15,6 @@ export const isDatabaseName = (value: string): boolean =>
 const name = Schema.String.check(Schema.isPattern(namePattern));
 const connection = Schema.Struct({
   provider: name,
-  defaultDatabase: Schema.optionalKey(Schema.String.check(Schema.isPattern(databasePattern))),
   refreshedAt: Schema.NullOr(
     Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/))
   ),
@@ -37,7 +36,6 @@ const catalogSchema = Schema.Struct({
   environments: Schema.Record(
     name,
     Schema.Struct({
-      defaultConnection: Schema.optionalKey(name),
       connections: Schema.Record(name, connection),
     })
   ),
@@ -106,18 +104,8 @@ export function decodeCatalog(input: unknown): Effect.Effect<Catalog, CatalogErr
     for (const [envName, env] of Object.entries(catalog.environments)) {
       if (![envName, ...Object.keys(env.connections)].every(isCatalogName))
         return yield* Effect.fail(invalid());
-      if (
-        env.defaultConnection !== undefined &&
-        (!isCatalogName(env.defaultConnection) ||
-          !Object.hasOwn(env.connections, env.defaultConnection))
-      )
-        return yield* Effect.fail(invalid());
       for (const entry of Object.values(env.connections)) {
-        if (
-          !isCatalogName(entry.provider) ||
-          (entry.defaultDatabase !== undefined && !isDatabaseName(entry.defaultDatabase)) ||
-          !entry.knownDatabases.every(isDatabaseName)
-        )
+        if (!isCatalogName(entry.provider) || !entry.knownDatabases.every(isDatabaseName))
           return yield* Effect.fail(invalid());
       }
     }

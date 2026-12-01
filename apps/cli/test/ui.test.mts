@@ -283,11 +283,6 @@ test("offline two-input save, settings and stale-browser protection never expose
     ).status,
     409
   );
-  assert.equal(
-    (await Effect.runPromise(readCatalog(f.home))).environments["local"]!.connections["primary"]!
-      .defaultDatabase,
-    "accounts"
-  );
   const raw = await readFile(join(f.home, "catalog.json"), "utf8");
   assert.doesNotMatch(raw, /fixture-password|mongodb:\/\//);
   assert.equal((await daemonCommand(f.home, "status")).ok, true);
@@ -369,7 +364,7 @@ test("lost registration response commits exactly once; shutdown drains atomic st
   finish.release();
   await stopping;
   const catalog = await Effect.runPromise(readCatalog(f.home));
-  assert.equal(catalog.environments["local"]!.defaultConnection, "primary");
+  assert(Object.hasOwn(catalog.environments["local"]!.connections, "primary"));
   assert.equal(writes, 1);
   assert.equal(values.size, 1);
   assert.doesNotMatch(JSON.stringify(catalog), /fixture-password/);

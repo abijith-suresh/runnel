@@ -62,7 +62,7 @@ const cli = (args) => {
   assert.equal(result.status, 0, result.stderr || result.stdout);
   return JSON.parse(result.stdout).data;
 };
-assert.equal(cli(["ls"]).environments[0].connections[0].defaultDatabase, "accounts");
+assert.equal(cli(["ls"]).environments[0].connections[0].name, "primary");
 assert.deepEqual(cli(["ls"]).environments[0].connections[0].knownDatabases, []);
 const settingsResult = cli([
   "settings",
@@ -115,10 +115,7 @@ if (process.platform === "win32") {
     assert.equal(result.stderr, "");
     if (command === "help add") assert.match(result.stdout, /hidden interactive prompt/);
     else if (command === "ls")
-      assert.equal(
-        JSON.parse(result.stdout).data.environments[0].connections[0].defaultDatabase,
-        "accounts"
-      );
+      assert.equal(JSON.parse(result.stdout).data.environments[0].connections[0].name, "primary");
     else assert.equal(JSON.parse(result.stdout).data.settings.scriptTimeoutMs, 45000);
     assert.doesNotMatch(result.stdout, /private-fixture|keyring:|secretRef/);
   }
@@ -144,10 +141,19 @@ const operations = workerOperations(
   secrets
 );
 try {
-  const initial = await operations.execute({ operation: "list", env: "local" });
+  const initial = await operations.execute({
+    operation: "list",
+    env: "local",
+    connection: "primary",
+    db: "accounts",
+  });
   assert(initial.ok && initial.data.db === "accounts");
-  cli(["connection", "default", "reporting", "-e", "local"]);
-  const next = await operations.execute({ operation: "list", env: "local", db: "unregistered" });
+  const next = await operations.execute({
+    operation: "list",
+    env: "local",
+    connection: "reporting",
+    db: "unregistered",
+  });
   assert(next.ok && next.data.db === "unregistered");
   assert.equal(acquired.at(-1)[0], JSON.stringify(["local", "reporting"]));
   const entry = fileURLToPath(new URL("./fake-connect.mjs", import.meta.url));
@@ -162,6 +168,8 @@ try {
     operation: "run",
     path: entry,
     env: "local",
+    connection: "reporting",
+    db: "reports",
     timeoutMs: 5000,
   });
   assert(script.ok);
@@ -204,7 +212,7 @@ try {
     { secrets, inspect: async () => ({ ok: true }) }
   );
   assert.deepEqual(rotated, { ok: true, data: { env: "local", connection: "primary" } });
-  assert.equal(cli(["config"]).environments[0].connections[0].defaultDatabase, "new_accounts");
+  assert.equal(cli(["config"]).environments[0].connections[0].refreshedAt, null);
   assert.equal(stored.size, 2);
   const current = await Effect.runPromise(readCatalog(directory));
   for (const schemaVersion of [1, 2]) {

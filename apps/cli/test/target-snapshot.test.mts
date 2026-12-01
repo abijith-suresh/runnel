@@ -8,9 +8,8 @@ import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import * as Effect from "effect/Effect";
 import { type Catalog, emptyCatalog } from "../dist/catalog.js";
-import { removeConnection, rotateConnection, setDefaultDatabase } from "../dist/management.js";
+import { rotateConnection } from "../dist/management.js";
 import type { MongoPool } from "../dist/providers/mongodb/pool.js";
-import { registerConnection } from "../dist/registration.js";
 import { credentialStore } from "../dist/secrets.js";
 import { workerOperations } from "../dist/worker-operations.js";
 
@@ -26,7 +25,6 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     ...emptyCatalog(),
     environments: {
       local: {
-        defaultConnection: "primary",
         connections: {
           primary: {
             provider: "mongodb",
@@ -139,9 +137,9 @@ test("parallel connects share the actual missing reference and recover together 
   await writeFile(
     path,
     `export default async ({db,connect}) => {
-    const first = connect({env:'local',db:'shop'});
+    const first = connect({env:'local',connection:'primary',db:'shop'});
     await db.collection('resume').findOne();
-    const second = connect({env:'local',db:'reporting'});
+    const second = connect({env:'local',connection:'primary',db:'reporting'});
     await db.collection('second-started').findOne();
     return (await Promise.allSettled([first,second])).map(result =>
       result.status === 'fulfilled' ? result.value.databaseName : result.reason.code);
@@ -185,77 +183,6 @@ test("parallel connects share the actual missing reference and recover together 
   }
 });
 
-for (const edit of ["remove and register", "set a new default database"] as const) {
-  test(`a credential retry rejects changed connection mappings during ${edit}`, async (t) => {
-    const f = await fixture(t);
-    const reading = latch(),
-      resume = latch();
-    const secrets = f.store(async (id) => {
-      if (id === "old") {
-        reading.release();
-        await resume.wait;
-      }
-      return f.values.get(id);
-    });
-    let acquired = 0;
-    const operations = workerOperations(
-      f.directory,
-      {
-        database: async () => {
-          acquired++;
-          throw new Error("No handle should be acquired");
-        },
-        close: async () => {},
-      },
-      secrets
-    );
-    const pending = operations.execute({ operation: "list", env: "local", db: "shop" });
-    try {
-      await reading.wait;
-      if (edit === "remove and register") {
-        assert.equal(
-          (await removeConnection(f.directory, { env: "local", connection: "primary" }, f.store()))
-            .ok,
-          true
-        );
-        await Effect.runPromise(
-          registerConnection(
-            f.directory,
-            {
-              env: "local",
-              connection: "primary",
-              uri: "mongodb://new-server.invalid",
-            },
-            f.store()
-          )
-        );
-      } else {
-        assert.equal((await f.rotate()).ok, true);
-        assert.equal(
-          (
-            await setDefaultDatabase(f.directory, {
-              env: "local",
-              connection: "primary",
-              database: "reports",
-            })
-          ).ok,
-          true
-        );
-      }
-      resume.release();
-      const result = await pending;
-      assert(!result.ok);
-      assert.equal(result.error.code, "TargetChanged");
-      assert.equal(acquired, 0);
-      assert.deepEqual(f.reads, ["old"]);
-    } finally {
-      resume.release();
-      await pending;
-      await operations.close();
-    }
-  });
-}
-
 test("credential retries stop after three distinct missing references without database work", async (t) => {
   const f = await fixture(t);
   const reading = [latch(), latch(), latch()];
@@ -279,7 +206,12 @@ test("credential retries stop after three distinct missing references without da
     },
     secrets
   );
-  const pending = operations.execute({ operation: "list", env: "local", db: "shop" });
+  const pending = operations.execute({
+    operation: "list",
+    env: "local",
+    db: "shop",
+    connection: "primary",
+  });
   try {
     for (let index = 0; index < 3; index++) {
       await reading[index]?.wait;
@@ -298,79 +230,77 @@ test("credential retries stop after three distinct missing references without da
   }
 });
 
-for (const change of ["default connection", "URI database"] as const) {
-  test(`credential recovery refuses changed ${change} before acquiring any pool`, async (t) => {
-    const f = await fixture(t);
-    const { updateCatalog } = await import("../dist/catalog-write.js");
-    const edit = (changed: boolean) =>
-      updateCatalog(f.directory, (catalog) => {
-        const env = catalog.environments["local"]!;
-        return Effect.succeed({
-          ...catalog,
-          environments: {
-            local: {
-              ...env,
-              defaultConnection: changed && change === "default connection" ? "other" : "primary",
-              connections: {
-                ...env.connections,
-                primary: {
-                  ...env.connections["primary"]!,
-                  defaultDatabase:
-                    changed && change === "URI database" ? "new_database" : "old_database",
-                },
-              },
-            },
-          },
-        });
-      });
-    await Effect.runPromise(edit(false));
-    let acquired = 0;
-    let reads = 0;
-    const operations = workerOperations(
-      f.directory,
-      {
-        database: async () => {
-          acquired++;
-          throw new Error("Must not acquire");
-        },
-        close: async () => {},
-      },
-      f.store(async () => {
-        reads++;
-        await Effect.runPromise(edit(true));
-        return undefined;
-      })
-    );
-    t.after(() => operations.close());
-    const result = await operations.execute({ operation: "list", env: "local" });
-    assert(!result.ok && result.error.code === "TargetChanged");
-    assert.equal(reads, 1);
-    assert.equal(acquired, 0);
-  });
-}
-
-test("scripts pin default and physical selection across a concurrent default change", async (t) => {
+test("credential recovery stops when an implied database becomes ambiguous", async (t) => {
   const f = await fixture(t);
   const { updateCatalog } = await import("../dist/catalog-write.js");
-  const { defaultConnection } = await import("../dist/management.js");
-  await Effect.runPromise(
+  const setCache = (knownDatabases: string[]) =>
     updateCatalog(f.directory, (catalog) => {
       const env = catalog.environments["local"]!;
       return Effect.succeed({
         ...catalog,
         environments: {
           local: {
-            ...env,
-            defaultConnection: "primary",
             connections: {
-              primary: { ...env.connections["primary"]!, defaultDatabase: "primary_database" },
-              other: { ...env.connections["other"]!, defaultDatabase: "other_database" },
+              ...env.connections,
+              primary: {
+                ...env.connections["primary"]!,
+                knownDatabases,
+                refreshedAt: new Date().toISOString(),
+              },
             },
           },
         },
       });
+    });
+  await Effect.runPromise(setCache(["shop"]));
+  let reads = 0;
+  const operations = workerOperations(
+    f.directory,
+    {
+      database: async () => {
+        throw new Error("Must not acquire");
+      },
+      close: async () => {},
+    },
+    f.store(async () => {
+      reads++;
+      await Effect.runPromise(setCache(["shop", "reports"]));
+      return undefined;
     })
   );
+  t.after(() => operations.close());
+  const result = await operations.execute({
+    operation: "list",
+    env: "local",
+    connection: "primary",
+  });
+  assert(!result.ok && result.error.code === "TargetChanged");
+  assert.equal(reads, 1);
+});
+
+test("scripts pin inferred database selection across a concurrent cache change", async (t) => {
+  const f = await fixture(t);
+  const { updateCatalog } = await import("../dist/catalog-write.js");
+  const setCache = (database: string) =>
+    updateCatalog(f.directory, (catalog) => {
+      const env = catalog.environments["local"]!;
+      return Effect.succeed({
+        ...catalog,
+        environments: {
+          local: {
+            connections: {
+              ...env.connections,
+              primary: {
+                ...env.connections["primary"]!,
+                knownDatabases: [database],
+                refreshedAt: new Date().toISOString(),
+              },
+            },
+          },
+        },
+      });
+    });
+  await Effect.runPromise(setCache("primary_database"));
   const started = latch(),
     resume = latch();
   const acquired: string[][] = [];
@@ -400,15 +330,21 @@ test("scripts pin default and physical selection across a concurrent default cha
     path,
     `export default async ({db,connect}) => {
     await db.collection('barrier').findOne();
-    return [(await connect({env:'local'})).databaseName,
-      (await connect({env:'local',db:'unregistered'})).databaseName,
+    return [(await connect({env:'local',connection:'primary'})).databaseName,
+      (await connect({env:'local',connection:'primary',db:'unregistered'})).databaseName,
       (await connect({env:'local',connection:'other',db:'explicit'})).databaseName];
   };`
   );
-  const running = operations.execute({ operation: "run", env: "local", path, timeoutMs: 5000 });
+  const running = operations.execute({
+    operation: "run",
+    env: "local",
+    connection: "primary",
+    path,
+    timeoutMs: 5000,
+  });
   try {
     await started.wait;
-    assert((await defaultConnection(f.directory, { env: "local", connection: "other" })).ok);
+    await Effect.runPromise(setCache("new_database"));
   } finally {
     resume.release();
   }
@@ -417,6 +353,6 @@ test("scripts pin default and physical selection across a concurrent default cha
   assert.deepEqual(result.data.value, ["primary_database", "unregistered", "explicit"]);
   assert.equal(acquired[1]?.[0], JSON.stringify(["local", "primary"]));
   assert.equal(acquired[2]?.[0], JSON.stringify(["local", "primary"]));
-  const next = await operations.execute({ operation: "list", env: "local" });
-  assert(next.ok && "db" in next.data && next.data.db === "other_database");
+  const next = await operations.execute({ operation: "list", env: "local", connection: "primary" });
+  assert(next.ok && "db" in next.data && next.data.db === "new_database");
 });

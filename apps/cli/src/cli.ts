@@ -7,6 +7,8 @@ import type { DaemonResponse } from "./daemon-protocol.js";
 import type { QueryCommand, QueryValues } from "./query-command.js";
 import type { ScriptValues } from "./script-command.js";
 
+const targetingHelp =
+  "Omit -e, -c or -d only when there is exactly one choice at that level, counting only cached non-system databases for -d.";
 const guideUsage = `guide [${agentGuideTopics.join(" | ")}]`;
 const help = `Runnel
 
@@ -22,25 +24,26 @@ Usage:
   runnel config
   runnel ui [--open]
   runnel settings [get | set --idle-timeout-ms <n> --script-timeout-ms <n> --history-enabled true|false]
-  runnel connection rotate | remove | default | test | databases <name> -e <environment>
-  runnel connection default-db <database> -e <environment> [-c <connection>]
+  runnel connection rotate | remove | test | databases <name> -e <environment>
   runnel environment remove <name>
   runnel history
-  runnel list -e <environment> [-c <connection>] [-d <database>]
-  runnel describe <collection> -e <environment> [-c <connection>] [-d <database>]
-  runnel find <collection> -e <environment> [--filter <json> | --filter-file <file>] [options]
-  runnel count <collection> -e <environment> [--filter <json> | --filter-file <file>]
-  runnel aggregate <collection> -e <environment> (--pipeline <json> | --pipeline-file <file>) [options]
-  runnel run <script.mjs> -e <environment> [-c <connection>] [-d <database>] [--args-file <file>] [--timeout 5m]
-  runnel export <collection> -e <environment> --output <file> [--format ejson] [--limit <n>]
+  runnel list [-e <environment>] [-c <connection>] [-d <database>]
+  runnel describe <collection> [-e <environment>] [-c <connection>] [-d <database>]
+  runnel find <collection> [-e <environment>] [-c <connection>] [-d <database>] [--filter <json> | --filter-file <file>] [options]
+  runnel count <collection> [-e <environment>] [-c <connection>] [-d <database>] [--filter <json> | --filter-file <file>]
+  runnel aggregate <collection> [-e <environment>] [-c <connection>] [-d <database>] (--pipeline <json> | --pipeline-file <file>) [options]
+  runnel run <script.mjs> [-e <environment>] [-c <connection>] [-d <database>] [--args-file <file>] [--timeout 5m]
+  runnel export <collection> [-e <environment>] [-c <connection>] [-d <database>] --output <file> [--format ejson] [--limit <n>]
   runnel daemon status | reset | stop
 
 Options:
   -h, --help     Show this help
   -v, --version  Print the package version
   -e, --env      Select an environment
-  -d, --db       Select a database
+  -d, --db       Database name
   -c, --connection  Select a connection
+
+${targetingHelp}
 
 Query options:
   --filter, --filter-file          JSON/EJSON filter; file - reads stdin
@@ -65,7 +68,7 @@ Exports save bounded JSON/EJSON arrays to new files with --output.
 
 const optionHelp = {
   open: "--open                    Explicitly open the browser pairing link",
-  env: "-e, --env <environment>      Required environment name",
+  env: "-e, --env <environment>      Environment name",
   db: "-d, --db <database>          Database name",
   filter: "--filter <json>              JSON/EJSON filter",
   "filter-file": "--filter-file <file>         Filter file; - reads stdin",
@@ -137,11 +140,9 @@ const commands: Record<string, CommandDefinition> = {
     actionOptions: { set: ["idle-timeout-ms", "script-timeout-ms", "history-enabled"] },
   },
   connection: {
-    usage:
-      "connection rotate | remove | default | test | databases <name> -e <environment> [options]",
+    usage: "connection rotate | remove | test | databases <name> -e <environment> [options]",
     options: ["env"],
-    actions: ["rotate", "remove", "default", "default-db", "test", "databases"],
-    actionOptions: { "default-db": ["connection"] },
+    actions: ["rotate", "remove", "test", "databases"],
     operand: "connection name",
   },
   environment: {
@@ -151,37 +152,38 @@ const commands: Record<string, CommandDefinition> = {
   },
   history: { usage: "history" },
   list: {
-    usage: "list -e <environment> [-c <connection>] [-d <database>]",
+    usage: "list [-e <environment>] [-c <connection>] [-d <database>]",
     options: targetOptions,
   },
   describe: {
-    usage: "describe <collection> -e <environment> [options]",
+    usage: "describe <collection> [-e <environment>] [-c <connection>] [-d <database>] [options]",
     options: [...targetOptions, "format"],
     operand: "collection",
   },
   find: {
-    usage: "find <collection> -e <environment> [options]",
+    usage: "find <collection> [-e <environment>] [-c <connection>] [-d <database>] [options]",
     options: findOptions,
     operand: "collection",
   },
   count: {
-    usage: "count <collection> -e <environment> [options]",
+    usage: "count <collection> [-e <environment>] [-c <connection>] [-d <database>] [options]",
     options: [...targetOptions, ...filterOptions, "format"],
     operand: "collection",
   },
   aggregate: {
     usage:
-      "aggregate <collection> -e <environment> (--pipeline <json> | --pipeline-file <file>) [options]",
+      "aggregate <collection> [-e <environment>] [-c <connection>] [-d <database>] (--pipeline <json> | --pipeline-file <file>) [options]",
     options: [...targetOptions, "pipeline", "pipeline-file", "limit", "format"],
     operand: "collection",
   },
   export: {
-    usage: "export <collection> -e <environment> --output <file> [options]",
+    usage:
+      "export <collection> [-e <environment>] [-c <connection>] [-d <database>] --output <file> [options]",
     options: [...findOptions, "output"],
     operand: "collection",
   },
   run: {
-    usage: "run <script.mjs> -e <environment> [options]",
+    usage: "run <script.mjs> [-e <environment>] [-c <connection>] [-d <database>] [options]",
     options: [...targetOptions, "format", "args", "args-file", "timeout"],
     operand: "script",
   },
@@ -229,8 +231,6 @@ function commandHelp(command: string, definition: CommandDefinition, action?: st
     options.push(
       "rotate                     Replace a credential through a hidden prompt",
       "remove                     Remove a connection and its stored credential",
-      "default                    Select the environment's default connection",
-      "default-db                Set the connection's default database",
       "test                       Ping the connection and refresh known databases",
       "databases                  Refresh known databases for this connection"
     );
@@ -248,19 +248,17 @@ function commandHelp(command: string, definition: CommandDefinition, action?: st
     );
   const details =
     command === "run"
-      ? "\nDefault-export an async function receiving { db, args, connect, signal, bson }.\nUse connect({ env, db }) for another named target. Return bounded data under\ndata.value; console output is discarded. Script args are plain JSON. Pass large\nintegers as strings and construct bson.Long.fromString(args.value) in the script.\nRun runnel guide scripts for examples and reset/cancellation rules.\n"
+      ? "\nDefault-export an async function receiving { db, args, connect, signal, bson }.\nUse connect({ env, db, connection }) for another named target. Return bounded data under\ndata.value; console output is discarded. Script args are plain JSON. Pass large\nintegers as strings and construct bson.Long.fromString(args.value) in the script.\nRun runnel guide scripts for examples and reset/cancellation rules.\n"
       : ["find", "aggregate", "export"].includes(command)
         ? "\nResults are bounded to 1000 documents and 512 KiB. Check data.truncated and\ndata.truncationReason before treating them as complete. Export is not a backup.\n"
         : command === "add"
-          ? "\nEnter the connection string at one hidden interactive prompt. Saving is offline.\nThe first connection becomes the default. Its name is primary unless you supply -c.\n"
+          ? "\nEnter the connection string at one hidden interactive prompt. Saving is offline.\nThe connection name is primary unless you supply -c.\n"
           : "";
   const usage =
     command === "connection" && action !== undefined
-      ? action === "default-db"
-        ? "connection default-db <database> -e <environment> [-c <connection>]"
-        : `connection ${action} <name> -e <environment>`
+      ? `connection ${action} <name> -e <environment>`
       : definition.usage;
-  return `Runnel ${command}\n\nUsage:\n  runnel ${usage}\n\nOptions:\n  ${options.join("\n  ")}\n${details}\nOffline agent instructions: runnel guide. Bundled skill: runnel skill path.\n`;
+  return `Runnel ${command}\n\nUsage:\n  runnel ${usage}\n\nOptions:\n  ${options.join("\n  ")}\n${details}${definition.options?.includes("db") ? `\n${targetingHelp}\n` : ""}\nOffline agent instructions: runnel guide. Bundled skill: runnel skill path.\n`;
 }
 async function main(): Promise<number> {
   // Tokenize without Node's diagnostics: they can include arbitrary argument values.
@@ -326,11 +324,8 @@ async function main(): Promise<number> {
         Number(choices !== undefined) +
         Number(!helpCommand && definition.operand !== undefined);
   if (positionals.length > maximum) return fail("Unexpected operand.");
-  if (!wantsHelp && definition?.operand !== undefined && positionals.length < maximum) {
-    const operand =
-      command === "connection" && positionals[1] === "default-db" ? "database" : definition.operand;
-    return fail(`Missing ${operand} operand.`);
-  }
+  if (!wantsHelp && definition?.operand !== undefined && positionals.length < maximum)
+    return fail(`Missing ${definition.operand} operand.`);
   if (wantsHelp || (positionals.length === 0 && !values.version)) {
     process.stdout.write(
       command === undefined || definition === undefined
@@ -450,16 +445,6 @@ async function main(): Promise<number> {
             case "rotate":
               result = await management.rotateConnection(directory, input);
               break;
-            case "default":
-              result = await management.defaultConnection(directory, input);
-              break;
-            case "default-db":
-              result = await management.setDefaultDatabase(directory, {
-                env: values.env,
-                database: name,
-                ...(values.connection === undefined ? {} : { connection: values.connection }),
-              });
-              break;
             case "test":
             case "databases":
               result = await management.inspectConnection(
@@ -556,32 +541,30 @@ async function main(): Promise<number> {
           catalogDirectory(),
           positionals[1] as "status" | "reset" | "stop"
         );
-      } else if (values.env === undefined) {
-        result = {
-          ok: false,
-          error: {
-            code: "EnvironmentRequired",
-            message: "Specify an environment with -e or --env.",
-          },
-        };
-      } else if (command === "export") {
-        const { runExportCommand } = await import("./export-command.js");
-        result = await runExportCommand(catalogDirectory(), positionals[1] ?? "", values);
-      } else if (command === "list") {
-        result = await executeWithDaemon(catalogDirectory(), {
-          operation: "list",
-          env: values.env,
-          ...(values.db === undefined ? {} : { db: values.db }),
-          ...(values.connection === undefined ? {} : { connection: values.connection }),
-        });
       } else {
-        const { runQueryCommand } = await import("./query-command.js");
-        result = await runQueryCommand(
-          catalogDirectory(),
-          command as QueryCommand,
-          positionals[1] ?? "",
-          values
-        );
+        const directory = catalogDirectory();
+        if (command === "export") {
+          const { runExportCommand } = await import("./export-command.js");
+          result = await runExportCommand(directory, positionals[1] ?? "", values);
+        } else if (command === "list") {
+          const { checkTarget } = await import("./targets.js");
+          result =
+            (await checkTarget(directory, values)) ??
+            (await executeWithDaemon(directory, {
+              operation: "list",
+              ...(values.env === undefined ? {} : { env: values.env }),
+              ...(values.db === undefined ? {} : { db: values.db }),
+              ...(values.connection === undefined ? {} : { connection: values.connection }),
+            }));
+        } else {
+          const { runQueryCommand } = await import("./query-command.js");
+          result = await runQueryCommand(
+            directory,
+            command as QueryCommand,
+            positionals[1] ?? "",
+            values
+          );
+        }
       }
     } catch {
       result = {

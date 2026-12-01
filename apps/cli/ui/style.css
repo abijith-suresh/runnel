@@ -578,14 +578,6 @@ h1 {
   font-weight: 650;
   overflow-wrap: anywhere;
 }
-.default-badge {
-  color: #4d6539;
-  background: #e6edd9;
-  padding: 3px 6px;
-  border-radius: 3px;
-  font-size: 8px;
-  font-weight: 650;
-}
 .connection-info p {
   margin-top: 8px;
   font-size: 10px;
@@ -1431,7 +1423,6 @@ h1 {
 .connection-actions {
   padding-left: 0;
 }
-.default-badge,
 .outline-badge {
   font-size: 11px;
   color: #315b48;

@@ -6,7 +6,7 @@ import { createMongoProvider, mongoFailure } from "./providers/mongodb/provider.
 import type { Provider } from "./providers/provider.js";
 import { QueryError } from "./query-input.js";
 import { credentialStore } from "./secrets.js";
-import { resolveCatalogTarget } from "./targets.js";
+import { resolveCatalogTarget, targetError, targetMessages } from "./targets.js";
 import {
   bounded,
   decodeOperation,
@@ -15,15 +15,8 @@ import {
   type WorkerResult,
 } from "./worker-protocol.js";
 
-const targetMessages = {
-  EnvironmentRequired: "Specify an environment with -e or --env.",
-  EnvironmentNotFound: "The named environment is not configured. Run runnel ls.",
-  DatabaseRequired:
-    "Specify a database with -d or set a default with runnel connection default-db.",
-  ConnectionRequired:
-    "Specify a connection with -c or set a default with runnel connection default.",
-  ConnectionNotFound: "The named connection is not configured. Run runnel ls.",
-};
+// Keep catalog-derived diagnostics separate from exceptions a script can mutate.
+const targetFailures = new WeakMap<QueryError, ReturnType<typeof targetError>>();
 
 const operationMessages = {
   ...targetMessages,
@@ -61,6 +54,8 @@ export function databaseFailure(error: unknown, mapError = mongoFailure): Worker
   try {
     if (error instanceof QueryError) {
       // Scripts can catch and mutate application errors; never copy their messages.
+      const target = targetFailures.get(error);
+      if (target) return failure(target.code, target.message);
       const code = error.code;
       if (typeof code === "string" && Object.hasOwn(operationMessages, code))
         return failure(code, operationMessages[code as keyof typeof operationMessages]);
@@ -105,12 +100,6 @@ export function workerOperations(
     if (Result.isFailure(result)) throw new QueryError(result.failure.code, result.failure.message);
     return result.success;
   };
-  const connectionMappings = (catalog: Catalog, env: string, connection: string) => ({
-    defaultConnection: catalog.environments[env]?.defaultConnection,
-    defaultDatabase: catalog.environments[env]?.connections[connection]?.defaultDatabase,
-    provider: catalog.environments[env]?.connections[connection]?.provider,
-  });
-
   const operationDatabase = () => {
     let snapshot: Promise<Catalog> | undefined;
     // The shared promise owns the actual reference and its bounded retry, so a
@@ -120,7 +109,9 @@ export function workerOperations(
       catalog: Catalog,
       env: string,
       connection: string,
-      initialReference: string
+      initialReference: string,
+      target: Parameters<typeof resolveCatalogTarget>[1],
+      db: string
     ): Promise<string> => {
       let reference = initialReference;
       for (let refreshes = 0; ; refreshes++) {
@@ -133,10 +124,14 @@ export function workerOperations(
         // with a replacement registration's credential. Never replay database work.
         const current = await catalogSnapshot();
         const replacement = current.environments[env]?.connections[connection];
+        const selection = resolveCatalogTarget(current, target);
         if (
           !replacement ||
-          JSON.stringify(connectionMappings(current, env, connection)) !==
-            JSON.stringify(connectionMappings(catalog, env, connection))
+          replacement.provider !== catalog.environments[env]?.connections[connection]?.provider ||
+          Result.isFailure(selection) ||
+          selection.success.env !== env ||
+          selection.success.connection !== connection ||
+          selection.success.db !== db
         )
           throw new QueryError("TargetChanged", operationMessages.TargetChanged);
         if (replacement.secretRef === reference)
@@ -149,8 +144,12 @@ export function workerOperations(
       snapshot ??= catalogSnapshot();
       const catalog = await snapshot;
       const selected = resolveCatalogTarget(catalog, target);
-      if (Result.isFailure(selected))
-        throw new QueryError(selected.failure._tag, targetMessages[selected.failure._tag]);
+      if (Result.isFailure(selected)) {
+        const description = targetError(catalog, selected.failure);
+        const error = new QueryError(description.code, description.message);
+        targetFailures.set(error, description);
+        throw error;
+      }
       const { env, db, connection: connectionName } = selected.success;
       if (!isDatabaseName(db)) throw new QueryError("InputInvalid", operationMessages.InputInvalid);
       const environment = catalog.environments[env];
@@ -165,7 +164,7 @@ export function workerOperations(
         credential: () => {
           let pending = credentials.get(key);
           if (!pending) {
-            pending = credential(catalog, env, connectionName, connection.secretRef);
+            pending = credential(catalog, env, connectionName, connection.secretRef, target, db);
             credentials.set(key, pending);
           }
           return pending;

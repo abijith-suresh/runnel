@@ -11,7 +11,6 @@ import {
   removeConnection,
   removeEnvironment,
   rotateConnection,
-  setDefaultDatabase,
 } from "../dist/management.js";
 import { credentialStore } from "../dist/secrets.js";
 import { PromptError, type SetupPrompt } from "../dist/setup-prompt.js";
@@ -58,7 +57,6 @@ function fixture(t: TestContext) {
             environments: {
               ...current.environments,
               local: {
-                defaultConnection: "primary",
                 connections: {
                   primary: {
                     provider: "mongodb",
@@ -116,10 +114,9 @@ const gate = () => {
   return { promise, resolve };
 };
 
-test("rotation uses a hidden prompt, creates a new reference, preserves the default connection and cleans the old secret", async (t) => {
+test("rotation uses a hidden prompt, creates a new reference and cleans the old secret", async (t) => {
   const f = fixture(t);
   const old = await f.seed();
-  const before = await f.catalog();
   const io = input();
   const result = await rotateConnection(f.directory, target, io.prompt, {
     secrets: f.secrets,
@@ -140,10 +137,6 @@ test("rotation uses a hidden prompt, creates a new reference, preserves the defa
   const current = after.environments[envName]?.connections[connectionName]?.secretRef;
   assert(current);
   assert.notEqual(current, old);
-  assert.equal(
-    after.environments[envName]?.defaultConnection,
-    before.environments[envName]?.defaultConnection
-  );
   assert.equal(await Effect.runPromise(f.secrets.read(current)), replacement);
   assert.equal(f.stored.size, 1);
   assert.deepEqual(f.removed, [old.slice("keyring:runnel/".length)]);
@@ -194,14 +187,6 @@ test("missing names and collisions fail without changing mappings or touching cr
   await f.seed();
   const before = f.text();
   failure(
-    await setDefaultDatabase(f.directory, {
-      ...target,
-      connection: "missing",
-      database: "physical",
-    }),
-    "ConnectionNotFound"
-  );
-  failure(
     await removeConnection(f.directory, { ...target, env: "missing" }, f.secrets),
     "EnvironmentNotFound"
   );
@@ -217,7 +202,7 @@ test("missing names and collisions fail without changing mappings or touching cr
   assert.equal(f.removed.length, 0);
 });
 
-test("management rejects reserved names and oversized database names", async (t) => {
+test("management rejects reserved names", async (t) => {
   const f = fixture(t);
   await f.seed();
   const before = f.text();
@@ -233,8 +218,6 @@ test("management rejects reserved names and oversized database names", async (t)
     }),
     "ManagementInvalid"
   );
-  const database = "é".repeat(32);
-  failure(await setDefaultDatabase(f.directory, { ...target, database }), "ManagementInvalid");
   assert.equal(f.text(), before);
   assert.equal(f.writes(), 1);
 });
@@ -429,68 +412,6 @@ test("credential deletion holds the catalog writer lock through its reference ch
   assert.equal(writerEntered, true);
 });
 
-test("default selection validates connections and removal promotes a sole remaining connection", async (t) => {
-  const { defaultConnection } = await import("../dist/management.js");
-  const { registerConnection } = await import("../dist/registration.js");
-  const f = fixture(t);
-  await f.seed();
-  failure(
-    await defaultConnection(f.directory, { env: "local", connection: "missing" }),
-    "ConnectionNotFound"
-  );
-  assert((await defaultConnection(f.directory, target)).ok);
-  await Effect.runPromise(
-    registerConnection(
-      f.directory,
-      {
-        env: "local",
-        connection: "other",
-        uri: "mongodb://synthetic.invalid",
-      },
-      f.secrets
-    )
-  );
-  assert.equal((await f.catalog()).environments[envName]?.defaultConnection, "primary");
-  assert((await removeConnection(f.directory, target, f.secrets)).ok);
-  const env = (await f.catalog()).environments[envName];
-  assert.equal(env?.defaultConnection, "other");
-  assert.deepEqual(Object.keys(env?.connections ?? {}), ["other"]);
-});
-
-test("rotation uses a supplied database and preserves a configured default when the path is empty", async (t) => {
-  const { registerConnection } = await import("../dist/registration.js");
-  const f = fixture(t);
-  await Effect.runPromise(
-    registerConnection(
-      f.directory,
-      {
-        ...target,
-        uri: `${original}/old_database`,
-        makeDefault: true,
-      },
-      f.secrets
-    )
-  );
-  for (const [uri, database] of [
-    [`${replacement}/new_database?authSource=auth`, "new_database"],
-    [`${replacement}/?authSource=admin`, "chosen_database"],
-  ] as const) {
-    if (database === "chosen_database")
-      assert((await setDefaultDatabase(f.directory, { ...target, database })).ok);
-    assert(
-      (
-        await rotateConnection(f.directory, target, input(uri).prompt, {
-          secrets: f.secrets,
-          inspect,
-        })
-      ).ok
-    );
-    const env = (await f.catalog()).environments[envName];
-    assert.equal(env?.defaultConnection, "primary");
-    assert.equal(env?.connections[connectionName]?.defaultDatabase, database);
-  }
-});
-
 test("shared registration and credential replacement return only redacted results and preserve metadata", async (t) => {
   const { registerEnvironment } = await import("../dist/registration.js");
   const { replaceConnectionCredential } = await import("../dist/management.js");
@@ -509,7 +430,6 @@ test("shared registration and credential replacement return only redacted result
   );
   assert.deepEqual(result, { ok: true, data: target });
   assert.doesNotMatch(JSON.stringify(result), /private-value|keyring|secretRef|mongodb:/);
-  assert.equal((await f.catalog()).environments[envName]?.defaultConnection, "primary");
   assert.equal(f.stored.size, 1);
   assert.deepEqual([...f.stored.values()], [replacement]);
 });

@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { type Catalog, isCatalogName, isDatabaseName, readCatalog } from "./catalog.js";
+import { type Catalog, isCatalogName, readCatalog } from "./catalog.js";
 import { acquireCatalogLock, updateCatalog } from "./catalog-write.js";
 import { executeWithDaemon } from "./daemon-client.js";
 import { validateConnection } from "./registration.js";
@@ -135,14 +135,7 @@ export async function removeConnection(
             const connections = { ...current.connections };
             delete connections[input.connection];
             obsolete = connection.secretRef;
-            const next = { ...current, connections };
-            if (next.defaultConnection === input.connection) {
-              const remaining = Object.keys(connections);
-              const promoted = remaining.length === 1 ? remaining[0] : undefined;
-              if (promoted === undefined) delete next.defaultConnection;
-              else next.defaultConnection = promoted;
-            }
-            return next;
+            return { ...current, connections };
           }),
         expectedRevision
       );
@@ -184,69 +177,6 @@ export async function removeEnvironment(
   return warning ? { ...result, warning } : result;
 }
 
-export async function setDefaultDatabase(
-  directory: string,
-  input: { readonly env: string; readonly connection?: string; readonly database: string }
-): Promise<ManagementResult<ConnectionTarget & { readonly database: string }>> {
-  return run(
-    Effect.gen(function* () {
-      if (
-        !isCatalogName(input.env) ||
-        (input.connection !== undefined && !isCatalogName(input.connection)) ||
-        !isDatabaseName(input.database)
-      )
-        return yield* Effect.fail(error("ManagementInvalid"));
-      let selected: string | undefined;
-      yield* updateEnvironment(directory, input.env, (current) =>
-        Effect.gen(function* () {
-          const name = input.connection ?? current.defaultConnection;
-          if (name === undefined)
-            return yield* Effect.fail({
-              code: "ConnectionRequired",
-              message:
-                "Specify a connection with -c or set a default with runnel connection default.",
-            });
-          const connection = yield* connectionIn(current, name);
-          selected = name;
-          return {
-            ...current,
-            connections: {
-              ...current.connections,
-              [name]: { ...connection, defaultDatabase: input.database },
-            },
-          };
-        })
-      );
-      return { env: input.env, connection: selected!, database: input.database };
-    })
-  );
-}
-
-/** Changes target selection only; credentials and physical databases are untouched. */
-export async function defaultConnection(
-  directory: string,
-  input: ConnectionTarget,
-  expectedRevision?: string
-): Promise<ManagementResult<ConnectionTarget>> {
-  return run(
-    Effect.gen(function* () {
-      if (![input.env, input.connection].every(isCatalogName))
-        return yield* Effect.fail(error("ManagementInvalid"));
-      yield* updateEnvironment(
-        directory,
-        input.env,
-        (current) =>
-          Effect.gen(function* () {
-            yield* connectionIn(current, input.connection);
-            return { ...current, defaultConnection: input.connection };
-          }),
-        expectedRevision
-      );
-      return { env: input.env, connection: input.connection };
-    })
-  );
-}
-
 type Inspection = { readonly ok: true } | { readonly ok: false; readonly error: ManagementError };
 type RotationDependencies = {
   readonly secrets?: Secrets;
@@ -285,8 +215,7 @@ async function replaceCredential(
     return { ok: false, error: error("SecretInvalid") };
   const parsed = await run(validateConnection(uri));
   if (!parsed.ok) return parsed;
-  if (parsed.data.provider !== expected.provider)
-    return { ok: false, error: error("ConnectionInvalid") };
+  if (parsed.data !== expected.provider) return { ok: false, error: error("ConnectionInvalid") };
   const inspected = await (dependencies.inspect
     ? dependencies.inspect(uri, dependencies.signal)
     : executeWithDaemon(
@@ -318,12 +247,8 @@ async function replaceCredential(
         (current) =>
           Effect.gen(function* () {
             const connection = yield* connectionIn(current, input.connection);
-            if (
-              connection.secretRef !== expected.secretRef ||
-              connection.defaultDatabase !== expected.defaultDatabase
-            )
+            if (connection.secretRef !== expected.secretRef)
               return yield* Effect.fail(error("ConnectionChanged"));
-            const defaultDatabase = parsed.data.defaultDatabase ?? connection.defaultDatabase;
             return {
               ...current,
               connections: {
@@ -333,7 +258,6 @@ async function replaceCredential(
                   secretRef: reference,
                   knownDatabases: [],
                   refreshedAt: null,
-                  ...(defaultDatabase === undefined ? {} : { defaultDatabase }),
                 },
               },
             };

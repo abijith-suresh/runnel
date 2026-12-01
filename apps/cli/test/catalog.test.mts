@@ -14,14 +14,13 @@ const fixture = () => ({
   ...emptyCatalog(),
   environments: {
     work: {
-      defaultConnection: "primary",
       connections: {
         primary: {
           provider: "mongodb",
           secretRef: "keyring:runnel/fixture-01",
-          defaultDatabase: "fixture_accounts",
+
           refreshedAt: null,
-          knownDatabases: ["cached"],
+          knownDatabases: ["fixture_accounts"],
         },
       },
     },
@@ -116,14 +115,14 @@ test("physical database names obey cross-platform restrictions and UTF-8 byte li
     "é".repeat(32),
   ]) {
     const input = fixture();
-    input.environments.work.connections.primary.defaultDatabase = database;
+    input.environments.work.connections.primary.knownDatabases = [database];
     const result = await decode(input);
     assert(Result.isFailure(result), database);
     assert.equal(result.failure.code, "CatalogInvalid");
   }
   for (const database of ["x".repeat(63), "é".repeat(31)]) {
     const input = fixture();
-    input.environments.work.connections.primary.defaultDatabase = database;
+    input.environments.work.connections.primary.knownDatabases = [database];
     assert(Result.isSuccess(await decode(input)), database);
   }
 });
@@ -180,7 +179,7 @@ test("catalog reads preserve valid multibyte names and literal replacement chara
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   for (const database of ["fixture_東京é😀", "fixture_\ufffd"]) {
     const input = fixture();
-    input.environments.work.connections.primary.defaultDatabase = database;
+    input.environments.work.connections.primary.knownDatabases = [database];
     writeFileSync(join(directory, "catalog.json"), JSON.stringify(input));
     assert.deepEqual(await Effect.runPromise(readCatalog(directory)), input);
   }
@@ -246,14 +245,14 @@ test("offline CLI discovery lists sorted names and mappings without secret refer
         { name: "empty", connections: [] },
         {
           name: "work",
-          defaultConnection: "primary",
+
           connections: [
             {
               name: "primary",
               provider: "mongodb",
-              defaultDatabase: "fixture_accounts",
+
               refreshedAt: null,
-              knownDatabases: ["cached"],
+              knownDatabases: ["fixture_accounts"],
             },
           ],
         },
@@ -311,24 +310,14 @@ test("CLI refuses to read or write v1 and v2 catalogs and leaves their bytes int
   }
 });
 
-test("catalog validates default references and database metadata", async () => {
-  for (const environment of [
-    { ...fixture().environments.work, defaultConnection: "missing" },
-    { ...fixture().environments.work, defaultConnection: "constructor" },
-    {
-      ...fixture().environments.work,
-      connections: {
-        primary: {
-          provider: "mongodb",
-          secretRef: "keyring:runnel/fixture-01",
-          defaultDatabase: "bad.name",
-          refreshedAt: null,
-          knownDatabases: [],
-        },
-      },
+test("catalog validates timestamps for database discovery", async () => {
+  const input = fixture();
+  const connection = input.environments.work.connections.primary;
+  const result = await decode({
+    ...input,
+    environments: {
+      work: { connections: { primary: { ...connection, refreshedAt: "not-a-date" } } },
     },
-  ]) {
-    const result = await decode({ ...fixture(), environments: { work: environment } });
-    assert(Result.isFailure(result) && result.failure.code === "CatalogInvalid");
-  }
+  });
+  assert(Result.isFailure(result) && result.failure.code === "CatalogInvalid");
 });

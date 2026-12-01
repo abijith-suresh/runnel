@@ -5,11 +5,9 @@ import "./style.css";
 type Connection = {
   name: string;
   provider: string;
-  defaultDatabase?: string;
 };
 type Environment = {
   name: string;
-  defaultConnection?: string;
   connections: Connection[];
 };
 type Settings = { idleTimeoutMs: number; scriptTimeoutMs: number; historyEnabled: boolean };
@@ -227,7 +225,6 @@ function App() {
           env: active.env,
           connection: field(form, "connection"),
           uri: takeUri(form),
-          makeDefault: false,
         },
         "Connection saved without contacting MongoDB."
       );
@@ -525,8 +522,8 @@ function App() {
                           <summary>CLI usage</summary>
                           <p>
                             Use <code>-e {environment.name} -d database_name</code> to select a
-                            database through the default connection. Use <code>-c</code> to select
-                            another connection.
+                            database. Use <code>-c</code> when the environment has multiple
+                            connections.
                           </p>
                         </details>
                         <div class="section-heading">
@@ -549,19 +546,7 @@ function App() {
                                     <strong>
                                       <ObjectName value={connection.name} />
                                     </strong>
-                                    <Show when={connection.name === environment.defaultConnection}>
-                                      <span class="default-badge">Default</span>
-                                    </Show>
                                   </div>
-                                  <p>
-                                    {connection.defaultDatabase ? (
-                                      <>
-                                        Default database <code>{connection.defaultDatabase}</code>
-                                      </>
-                                    ) : (
-                                      "Choose a physical database at operation time"
-                                    )}
-                                  </p>
                                 </div>
                               </div>
                               <div class="connection-actions">
@@ -601,26 +586,6 @@ function App() {
                                 >
                                   Discover databases
                                 </button>
-                                <Show when={connection.name !== environment.defaultConnection}>
-                                  <button
-                                    type="button"
-                                    class="text-button"
-                                    disabled={busy()}
-                                    onClick={() =>
-                                      void operate(
-                                        {
-                                          action: "defaultConnection",
-                                          env: environment.name,
-                                          connection: connection.name,
-                                        },
-                                        "Default connection updated.",
-                                        false
-                                      )
-                                    }
-                                  >
-                                    Make default
-                                  </button>
-                                </Show>
                                 <button
                                   type="button"
                                   class="text-button"

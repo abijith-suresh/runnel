@@ -26,12 +26,11 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       ...emptyCatalog(),
       environments: {
         local: {
-          defaultConnection: "primary",
           connections: {
             primary: {
               refreshedAt: null,
               knownDatabases: [],
-              defaultDatabase: "physical_shop",
+
               provider: "mongodb",
               secretRef: "keyring:runnel/old",
             },
@@ -96,7 +95,7 @@ test("a catalog reference retired during credential read resolves the current re
     },
     secrets
   );
-  const pending = operations.execute({ operation: "list", env: "local" });
+  const pending = operations.execute({ operation: "list", env: "local", db: "physical_shop" });
   try {
     await reading.wait;
     assert.equal((await f.rotate(secrets)).ok, true);
@@ -149,13 +148,14 @@ test("an active script pins its credentials while future operations refresh the 
     path,
     `export default async ({db,connect}) => {
     const before = await db.collection('items').countDocuments();
-    const again = await connect({env:'local'});
+    const again = await connect({env:'local',db:'physical_shop'});
     return {before, other:await again.collection('items').countDocuments(), after:await db.collection('items').countDocuments()};
   };`
   );
   const pending = operations.execute({
     operation: "run",
     env: "local",
+    db: "physical_shop",
     path,
     timeoutMs: 5000,
     format: "json",
@@ -172,6 +172,7 @@ test("an active script pins its credentials while future operations refresh the 
     const next = await operations.execute({
       operation: "count",
       env: "local",
+      db: "physical_shop",
       collection: "items",
     });
     assert(next.ok && "count" in next.data);

@@ -50,24 +50,22 @@ const catalog = () => ({
   ...emptyCatalog(),
   environments: {
     local: {
-      defaultConnection: "primary",
       connections: {
         primary: {
           provider: "mongodb",
           secretRef: "keyring:runnel/synthetic-secret-reference",
-          defaultDatabase: "synthetic_physical_database",
+
           refreshedAt: null,
           knownDatabases: [],
         },
       },
     },
     hang: {
-      defaultConnection: "primary",
       connections: {
         primary: {
           provider: "mongodb",
           secretRef: "keyring:runnel/synthetic-secret-reference",
-          defaultDatabase: "synthetic_physical_database",
+
           refreshedAt: null,
           knownDatabases: [],
         },
@@ -229,6 +227,7 @@ test("recording uses configured names and allowlisted outcome codes without argu
   const args = {
     operation: "find",
     env: "local",
+    db: "accounts",
     collection: "private-collection-argument",
     filter: '{"secret":"private-filter"}',
     projection: '{"private-projection":1}',
@@ -362,10 +361,14 @@ test("CLI reports history failure on stderr without changing successful database
   try {
     const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
       (resolve, reject) => {
-        const child = spawn(process.execPath, [executable, "list", "-e", "local"], {
-          env: { ...process.env, RUNNEL_HOME: home },
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+        const child = spawn(
+          process.execPath,
+          [executable, "list", "-e", "local", "-d", "accounts"],
+          {
+            env: { ...process.env, RUNNEL_HOME: home },
+            stdio: ["ignore", "pipe", "pipe"],
+          }
+        );
         let stdout = "",
           stderr = "";
         child.stdout.on("data", (bytes: Buffer) => {
@@ -477,30 +480,11 @@ test("an atomic replacement after open preserves the reader's valid snapshot", {
   assert.deepEqual(await readHistory(home), [entry(99)]);
 });
 
-test("physical targets and default databases stay out of history metadata", async (t) => {
+test("physical database names stay out of history metadata", async (t) => {
   const { home, path } = await fixture(t);
-  const configured = catalog();
-  await writeFile(
-    join(home, "catalog.json"),
-    JSON.stringify({
-      ...configured,
-      environments: {
-        local: {
-          ...configured.environments.local,
-          defaultConnection: "primary",
-          connections: {
-            primary: {
-              ...configured.environments.local.connections.primary,
-              defaultDatabase: "private_uri_database",
-            },
-          },
-        },
-      },
-    })
-  );
+  await writeFile(join(home, "catalog.json"), JSON.stringify(catalog()));
   const history = createOperationHistory(home, { execute: async () => success });
   for (const target of [
-    {},
     { db: "private_physical_database" },
     { db: "private_東京" },
     { connection: "primary", db: "accounts" },

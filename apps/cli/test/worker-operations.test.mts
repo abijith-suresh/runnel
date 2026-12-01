@@ -16,12 +16,11 @@ async function fixture() {
     ...emptyCatalog(),
     environments: {
       local: {
-        defaultConnection: "primary",
         connections: {
           primary: {
             refreshedAt: null,
             knownDatabases: [],
-            defaultDatabase: "physical_accounts",
+
             provider: "mongodb",
             secretRef: "keyring:runnel/synthetic",
           },
@@ -67,7 +66,11 @@ test("worker resolves names, reads the secret, uses the physical mapping and bou
   }));
   const operations = workerOperations(directory, pool, secrets);
   try {
-    const result = await operations.execute({ operation: "list", env: "local" });
+    const result = await operations.execute({
+      operation: "list",
+      env: "local",
+      db: "physical_accounts",
+    });
     assert(result.ok && "collections" in result.data);
     assert.equal(result.data.env, "local");
     assert.equal(result.data.db, "physical_accounts");
@@ -105,7 +108,11 @@ test("missing credentials fail before MongoDB pool acquisition", async () => {
     }))
   );
   try {
-    const result = await operations.execute({ operation: "list", env: "local" });
+    const result = await operations.execute({
+      operation: "list",
+      env: "local",
+      db: "physical_accounts",
+    });
     assert(!result.ok);
     assert.equal(result.error.code, "SecretNotFound");
     assert.equal(acquired, false);
@@ -137,7 +144,11 @@ test("cursor errors still close the cursor and never expose returned document co
     { ...credentialStore(), read: () => Effect.succeed("synthetic-uri") }
   );
   try {
-    const result = await operations.execute({ operation: "list", env: "local" });
+    const result = await operations.execute({
+      operation: "list",
+      env: "local",
+      db: "physical_accounts",
+    });
     assert(!result.ok);
     assert.equal(result.error.code, "PermissionDenied");
     assert.equal(closed, true);
@@ -148,27 +159,9 @@ test("cursor errors still close the cursor and never expose returned document co
   }
 });
 
-test("a default connection accepts physical databases and rejects invalid names before vault/pool access", async (t) => {
+test("a sole connection accepts physical databases and rejects invalid names before vault/pool access", async (t) => {
   const { directory, cleanup } = await fixture();
   t.after(cleanup);
-  const { updateCatalog } = await import("../dist/catalog-write.js");
-  await Effect.runPromise(
-    updateCatalog(directory, (catalog) => {
-      const env = catalog.environments["local"]!;
-      return Effect.succeed({
-        ...catalog,
-        environments: {
-          local: {
-            ...env,
-            defaultConnection: "primary",
-            connections: {
-              primary: { ...env.connections["primary"]!, defaultDatabase: "uri_default" },
-            },
-          },
-        },
-      });
-    })
-  );
   const acquired: string[][] = [];
   let reads = 0;
   const operations = workerOperations(
@@ -192,7 +185,6 @@ test("a default connection accepts physical databases and rejects invalid names 
   );
   t.after(() => operations.close());
   for (const [target, db, physical] of [
-    [{}, "uri_default", "uri_default"],
     [{ db: "unregistered" }, "unregistered", "unregistered"],
     [{ db: "accounts" }, "accounts", "accounts"],
     [{ db: "accounts", connection: "primary" }, "accounts", "accounts"],
@@ -212,7 +204,7 @@ test("a default connection accepts physical databases and rejects invalid names 
   assert.equal(reads, before);
 });
 
-test("missing credentials recover by rotating the existing connection, preserving the default connection", async (t) => {
+test("missing credentials recover by rotating the existing connection, without changing the connection name", async (t) => {
   const { registerConnection } = await import("../dist/registration.js");
   const { rotateConnection } = await import("../dist/management.js");
   const { readCatalog } = await import("../dist/catalog.js");
@@ -233,7 +225,6 @@ test("missing credentials recover by rotating the existing connection, preservin
         env: "local",
         connection: "primary",
         uri: "mongodb://old.invalid/accounts?authSource=admin",
-        makeDefault: true,
       },
       secrets
     )
@@ -257,7 +248,7 @@ test("missing credentials recover by rotating the existing connection, preservin
     secrets
   );
   t.after(() => operations.close());
-  const missing = await operations.execute({ operation: "list", env: "local" });
+  const missing = await operations.execute({ operation: "list", env: "local", db: "accounts" });
   assert(!missing.ok && missing.error.code === "SecretNotFound");
   assert.match(missing.error.message, /connection rotate NAME -e ENV/);
   assert.doesNotMatch(missing.error.message, /setup again/);
@@ -278,13 +269,13 @@ test("missing credentials recover by rotating the existing connection, preservin
   );
   assert(result.ok);
   const after = await Effect.runPromise(readCatalog(directory));
-  assert.equal(after.environments["local"]?.defaultConnection, "primary");
+  assert(Object.hasOwn(after.environments["local"]!.connections, "primary"));
   assert.deepEqual(after.settings, before.settings);
   assert.notEqual(
     after.environments["local"]?.connections["primary"]?.secretRef,
     before.environments["local"]?.connections["primary"]?.secretRef
   );
-  assert((await operations.execute({ operation: "list", env: "local" })).ok);
+  assert((await operations.execute({ operation: "list", env: "local", db: "accounts" })).ok);
   assert.equal(calls, 1);
 });
 

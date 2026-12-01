@@ -303,8 +303,6 @@ try {
     .fill("mongodb://synthetic:advanced-browser-value@fixture.invalid/reports");
   await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "Make default", exact: true }).click();
-  await page.getByText("Default connection updated.", { exact: true }).waitFor();
   assert.equal((await requestFixture("stats")).stats.inspections, 0);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByLabel(/^Idle shutdown/).fill(String(databaseIdleMs));
@@ -490,8 +488,7 @@ try {
   };
   const configuration = (await api("/api/configuration")).body;
   assert.equal(configuration.settings.idleTimeoutMs, databaseIdleMs);
-  assert.equal(configuration.environments[0].defaultConnection, "reporting");
-  assert.equal(configuration.environments[0].connections[1].defaultDatabase, "reports");
+  assert.equal(configuration.environments[0].connections[1].name, "reporting");
   await page.getByRole("button", { name: "Test connection", exact: true }).first().click();
   await page
     .getByText(/Connection test completed\./)

@@ -3,54 +3,45 @@ import test from "node:test";
 import * as Result from "effect/Result";
 import { resolveConnectionTarget } from "../dist/core/target.js";
 
-const environments = new Map([
-  [
-    "work",
-    {
-      defaultConnection: "primary",
-      connections: new Map([
-        ["primary", { defaultDatabase: "app" }],
-        ["other", { defaultDatabase: "reporting" }],
-      ]),
-    },
-  ],
-  ["personal", { connections: new Map([["local", {}]]) }],
-]);
+const refreshed = (knownDatabases: string[]) => ({
+  refreshedAt: "2026-12-01T00:00:00.000Z",
+  knownDatabases,
+});
+const environment = {
+  connections: new Map([["primary", refreshed(["admin", "app", "local", "config"])]]),
+};
 
-test("targets use connection and database defaults independently of discovery", () => {
+test("each omitted selector resolves only a sole eligible choice", () => {
+  const catalog = new Map([["work", environment]]);
   assert.deepEqual(
-    resolveConnectionTarget(environments, { env: "work" }),
+    resolveConnectionTarget(catalog, {}),
     Result.succeed({ env: "work", connection: "primary", db: "app" })
   );
   assert.deepEqual(
-    resolveConnectionTarget(environments, { env: "work", db: "uncached" }),
-    Result.succeed({ env: "work", connection: "primary", db: "uncached" })
-  );
-  assert.deepEqual(
-    resolveConnectionTarget(environments, { env: "work", connection: "other" }),
-    Result.succeed({ env: "work", connection: "other", db: "reporting" })
+    resolveConnectionTarget(catalog, { db: "admin" }),
+    Result.succeed({ env: "work", connection: "primary", db: "admin" })
   );
 });
 
-test("targets require an explicit environment and use exact names", () => {
+test("inference refuses zero choices and preserves exact explicit names", () => {
   assert.deepEqual(
-    resolveConnectionTarget(environments, {}),
+    resolveConnectionTarget(new Map(), {}),
     Result.fail({ _tag: "EnvironmentRequired" })
   );
+  const catalog = new Map([["empty", { connections: new Map() }]]);
   assert.deepEqual(
-    resolveConnectionTarget(environments, { env: "" }),
+    resolveConnectionTarget(catalog, {}),
+    Result.fail({ _tag: "ConnectionRequired", env: "empty" })
+  );
+  assert.deepEqual(
+    resolveConnectionTarget(catalog, { env: "" }),
     Result.fail({ _tag: "EnvironmentNotFound", env: "" })
   );
+  const systemOnly = new Map([
+    ["work", { connections: new Map([["primary", refreshed(["admin", "config"])]]) }],
+  ]);
   assert.deepEqual(
-    resolveConnectionTarget(environments, { env: "personal", db: "app" }),
-    Result.fail({ _tag: "ConnectionRequired", env: "personal" })
-  );
-  assert.deepEqual(
-    resolveConnectionTarget(environments, { env: "personal", connection: "local" }),
-    Result.fail({ _tag: "DatabaseRequired", env: "personal" })
-  );
-  assert.deepEqual(
-    resolveConnectionTarget(environments, { env: "work", connection: "local" }),
-    Result.fail({ _tag: "ConnectionNotFound", env: "work" })
+    resolveConnectionTarget(systemOnly, {}),
+    Result.fail({ _tag: "DatabaseRequired", env: "work", connection: "primary" })
   );
 });

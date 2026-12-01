@@ -8,9 +8,9 @@ import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { emptyCatalog, readCatalog } from "../dist/catalog.js";
+import { updateCatalog } from "../dist/catalog-write.js";
 import { daemonCommand } from "../dist/daemon-client.js";
 import { startDaemon } from "../dist/daemon-server.js";
-import { setDefaultDatabase } from "../dist/management.js";
 import { getConfiguration, getSettings, setSettings, settingsLimits } from "../dist/settings.js";
 
 const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -23,12 +23,11 @@ const catalog = () => ({
   ...emptyCatalog(),
   environments: {
     local: {
-      defaultConnection: "primary",
       connections: {
         primary: {
           provider: "mongodb",
           secretRef: "keyring:runnel/synthetic-private-reference",
-          defaultDatabase: "accounts",
+
           refreshedAt: null,
           knownDatabases: [],
         },
@@ -72,12 +71,12 @@ test("configuration whitelists settings and named metadata without reading crede
   assert.deepEqual(result.environments, [
     {
       name: "local",
-      defaultConnection: "primary",
+
       connections: [
         {
           name: "primary",
           provider: "mongodb",
-          defaultDatabase: "accounts",
+
           refreshedAt: null,
           knownDatabases: [],
         },
@@ -124,17 +123,20 @@ test("supported settings validate all fields before creating state or mutating e
   assert.equal(readFileSync(join(parent, "catalog.json"), "utf8"), before);
 });
 
-test("settings merge under the catalog lock and retain concurrent default database changes, references and unrelated fields", async (t) => {
+test("settings merge under the catalog lock and retain a concurrent environment change, references and unrelated fields", async (t) => {
   const home = fixture(t);
   writeFileSync(join(home, "catalog.json"), JSON.stringify(catalog()));
   await Promise.all([
     Effect.runPromise(setSettings(home, { idleTimeoutMs: 1000 })),
     Effect.runPromise(setSettings(home, { historyEnabled: false })),
-    setDefaultDatabase(home, {
-      env: "local",
-      connection: "primary",
-      database: "reports",
-    }).then((result) => assert(result.ok)),
+    Effect.runPromise(
+      updateCatalog(home, (current) =>
+        Effect.succeed({
+          ...current,
+          environments: { ...current.environments, other: { connections: {} } },
+        })
+      )
+    ),
   ]);
   const result = await Effect.runPromise(readCatalog(home));
   assert.deepEqual(result.settings, {
@@ -144,9 +146,8 @@ test("settings merge under the catalog lock and retain concurrent default databa
   });
   assert.deepEqual(result.environments["local"]?.connections["primary"], {
     ...catalog().environments.local.connections.primary,
-    defaultDatabase: "reports",
   });
-  assert.equal(result.environments["local"]?.defaultConnection, "primary");
+  assert.deepEqual(result.environments["other"], { connections: {} });
   assert(!existsSync(join(home, "daemon")));
   for (const field of ["idleTimeoutMs", "scriptTimeoutMs"] as const) {
     for (const value of [0, settingsLimits[field].maximum])
