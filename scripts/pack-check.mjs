@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installLocal, packageDirectory, packageName, readManifest } from "./local-install.mjs";
-import { runNpm as invokeNpm } from "./npm-command.mjs";
+import { runNpm as invokeNpm, parseNpmPackOutput } from "./npm-command.mjs";
 
 // Run after `npm run build`; this check packs with lifecycle scripts disabled.
 const root = process.cwd();
@@ -41,9 +41,9 @@ try {
     ...Object.values(manifest.exports["."]),
     ...Object.values(manifest.bin),
   ];
-  const dry = JSON.parse(
+  const [dry] = parseNpmPackOutput(
     runNpm(["pack", "--dry-run", "--json", "--ignore-scripts", "--workspace", packageName])
-  )[0];
+  );
   const files = new Set(dry.files.map((file) => file.path));
   for (const destination of destinations) {
     assert(
