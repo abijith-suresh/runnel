@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, readFileSync } from "node:fs";
 import { chmod, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readBuildInfo } from "./build-info.js";
 import { type DaemonDescriptor, decodeDescriptor } from "./daemon-protocol.js";
 
 export const daemonStateError = () => ({
@@ -14,8 +13,11 @@ export const daemonStateError = () => ({
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 export function packageVersion(): string {
   try {
-    // Prerelease daemons must use the same validated offline receipt as their CLI.
-    return readBuildInfo().version;
+    const manifest: { version?: unknown } = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8")
+    );
+    if (typeof manifest.version !== "string" || !manifest.version) throw new Error();
+    return manifest.version;
   } catch {
     throw daemonStateError();
   }
@@ -51,10 +53,16 @@ export function socketPath(runtime: string, instance: string): string {
   if (process.platform === "win32") return `\\\\.\\pipe\\runnel-${instance}`;
   const direct = join(runtime, "socket");
   if (Buffer.byteLength(direct) < 100) return direct;
+  // Unix socket paths are limited to about 100 bytes. A long TMPDIR (common on macOS
+  // and in sandboxes) would overflow too, so fall back to /tmp. The daemon creates
+  // the directory itself and refuses one owned by another user.
   const hash = createHash("sha256").update(runtime).digest("hex").slice(0, 20);
-  const fallback = join(tmpdir(), `runnel-${process.getuid?.() ?? "user"}-${hash}`, "socket");
-  if (Buffer.byteLength(fallback) >= 100) throw daemonStateError();
-  return fallback;
+  const name = `runnel-${process.getuid?.() ?? "user"}-${hash}`;
+  for (const base of [tmpdir(), "/tmp"]) {
+    const fallback = join(base, name, "socket");
+    if (Buffer.byteLength(fallback) < 100) return fallback;
+  }
+  throw daemonStateError();
 }
 export async function readDaemonState(directory: string): Promise<DaemonDescriptor | undefined> {
   let file: Awaited<ReturnType<typeof open>> | undefined;

@@ -1,6 +1,6 @@
 {
   "name": "@abijith-suresh/runnel",
-  "version": "0.0.7",
+  "version": "0.0.0",
   "description": "Named MongoDB access for agents, with human setup and a persistent local worker.",
   "type": "module",
   "license": "MIT",
@@ -20,7 +20,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=24.19.0 <25"
+    "node": ">=24.19.0"
   },
   "publishConfig": {
     "access": "public"
@@ -35,21 +35,27 @@
     "url": "https://github.com/abijith-suresh/runnel/issues"
   },
   "scripts": {
-    "build": "tsc --build && npm run build:ui",
+    "build": "tsc --build && vite build --config ui/vite.config.ts",
     "typecheck": "tsc --project tsconfig.typecheck.json && tsc --project tsconfig.test.json && tsc --project ui/tsconfig.json",
-    "test": "npm run build && node --test --test-concurrency=1 test/*.test.mts",
-    "prepack": "npm run build",
-    "build:ui": "vite build --config ui/vite.config.ts"
+    "test": "node --test --test-concurrency=1 test/*.test.mts",
+    "prepack": "npm run build"
   },
   "dependencies": {
-    "@abijith-suresh/runnel-core": "0.0.7",
-    "@abijith-suresh/runnel-mongodb": "0.0.7",
     "@napi-rs/keyring": "2.1.0",
     "effect": "4.0.1",
     "mongodb": "7.7.0",
+    "mongodb-connection-string-url": "7.0.2",
     "proper-lockfile": "4.1.2"
   },
   "bin": {
     "runnel": "dist/cli.js"
+  },
+  "devDependencies": {
+    "@fontsource-variable/manrope": "5.3.0",
+    "@fontsource-variable/newsreader": "5.3.0",
+    "@types/proper-lockfile": "4.1.4",
+    "solid-js": "1.9.17",
+    "vite": "8.3.5",
+    "vite-plugin-solid": "2.11.14"
   }
 }

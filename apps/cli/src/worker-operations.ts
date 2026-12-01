@@ -1,4 +1,4 @@
-import { createMongoPool, type MongoPool } from "@abijith-suresh/runnel-mongodb";
+import { createMongoPool, type MongoPool } from "./providers/mongodb/pool.js";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { BSON } from "mongodb";

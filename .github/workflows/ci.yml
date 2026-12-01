@@ -2,29 +2,64 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited, ready_for_review]
-  push:
     branches: [main]
-  workflow_dispatch:
+
+permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-permissions:
-  contents: read
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  npm-quality:
-    name: npm quality
-    uses: abijith-suresh/workflows/.github/workflows/npm-quality.yml@c299f85c6c0c73fff9b2a1e420484f5bdb482ff1 # v0.9.0
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      cli: ${{ steps.filter.outputs.cli }}
+    steps:
+      - name: Detect CLI changes
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')"
+          printf '%s\n' "$files"
+          # The CLI, the scripts that verify it, and root config it builds with.
+          pattern='^(apps/cli/|scripts/|package\.json$|package-lock\.json$|tsconfig\.base\.json$|biome\.json$|mise\.toml$|\.npmrc$|\.github/workflows/ci\.yml$)'
+          if grep -Eq "$pattern" <<< "$files"; then
+            echo "cli=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cli=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  dependency-review:
+    name: dependency-review
     permissions:
       contents: read
+    uses: abijith-suresh/workflows/.github/workflows/dependency-review.yml@c299f85c6c0c73fff9b2a1e420484f5bdb482ff1 # v0.9.0
 
-  windows-quality:
-    name: Windows quality
+  cli-quality:
+    name: cli-quality
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
+    permissions:
+      contents: read
+    uses: abijith-suresh/workflows/.github/workflows/npm-quality.yml@c299f85c6c0c73fff9b2a1e420484f5bdb482ff1 # v0.9.0
+
+  cli-windows:
+    name: cli-windows
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
     runs-on: windows-2025
     timeout-minutes: 15
+    permissions:
+      contents: read
     defaults:
       run:
         shell: bash
@@ -33,116 +68,117 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Read versions from mise.toml
+        run: |
+          set -euo pipefail
+          for tool in node npm; do
+            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
+            test -n "$version"
+            echo "${tool}_version=$version" >> "$GITHUB_ENV"
+          done
       - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: .node-version
+          node-version: ${{ env.node_version }}
           cache: npm
       - name: Install pinned npm and dependencies
         run: |
-          npm install --global npm@11.16.0
+          npm install --global "npm@${npm_version}"
           npm ci --ignore-scripts
-      - name: Verify packages, behavior and patch policy
-        run: npm run verify
-      - name: Check native credential persistence and cleanup
-        run: npm run check:native-credentials
+      # Formatting, lint and typecheck are platform independent and run on Linux.
+      - name: Build
+        run: npm run build
+      - name: Test
+        run: npm test
+      - name: Check installed tarball
+        run: npm run pack:check
+      - name: Check native credential storage
+        run: node scripts/check-native-credentials.mjs
 
-  installed-browser:
-    name: Installed browser (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    runs-on: ${{ matrix.os }}
+  cli-browser:
+    name: cli-browser
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Read versions from mise.toml
+        run: |
+          set -euo pipefail
+          for tool in node npm; do
+            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
+            test -n "$version"
+            echo "${tool}_version=$version" >> "$GITHUB_ENV"
+          done
       - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: .node-version
+          node-version: ${{ env.node_version }}
           cache: npm
       - name: Install pinned npm and dependencies
         run: |
-          npm install --global npm@11.16.0
+          npm install --global "npm@${npm_version}"
           npm ci --ignore-scripts
-      - name: Install owned browser runtime
+      - name: Install Chromium
         run: npm exec -- playwright install --with-deps chromium
-      - name: Exercise installed browser, HTTP and process lifecycle
+      - name: Exercise the installed manager in a browser
         env:
           RUNNEL_UI_EVIDENCE: ui-measurements.json
           RUNNEL_UI_SCREENSHOT: ui-installed.png
         run: npm run test:ui
-      - name: Retain measurements and browser image
+      - name: Keep measurements and screenshot
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: installed-ui-${{ matrix.os }}
+          name: installed-ui
           path: |
             ui-measurements.json
             ui-installed*.png
           if-no-files-found: ignore
 
-  pr-title:
-    name: PR title
-    if: github.event_name == 'pull_request'
-    uses: abijith-suresh/workflows/.github/workflows/conventional-commit-title.yml@c299f85c6c0c73fff9b2a1e420484f5bdb482ff1 # v0.9.0
-    permissions:
-      pull-requests: read
-
-  changeset-policy:
-    name: Patch release policy
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout complete PR history
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-      - name: Install pinned npm and dependencies
-        run: |
-          npm install --global npm@11.16.0
-          npm ci --ignore-scripts
-      - name: Validate Changesets and actual version diff
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: npm run changeset:check
-
-  baseline-verified:
-    name: Baseline verified
-    if: always()
-    needs: [npm-quality, windows-quality, installed-browser, pr-title, changeset-policy]
+  # The shared gate counts skipped jobs as failures. CLI jobs are skipped on
+  # purpose when a PR does not touch the CLI, so this job turns "skipped because
+  # nothing changed" into success and anything else into the jobs' own result.
+  cli:
+    name: cli
+    if: ${{ !cancelled() }}
+    needs: [changes, cli-quality, cli-windows, cli-browser]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions: {}
     steps:
-      - name: Require successful verification
+      - name: Require CLI jobs to succeed when the CLI changed
         env:
-          EVENT: ${{ github.event_name }}
-          QUALITY: ${{ needs.npm-quality.result }}
-          WINDOWS: ${{ needs.windows-quality.result }}
-          BROWSER: ${{ needs.installed-browser.result }}
-          TITLE: ${{ needs.pr-title.result }}
-          POLICY: ${{ needs.changeset-policy.result }}
+          CHANGES: ${{ needs.changes.result }}
+          CLI_CHANGED: ${{ needs.changes.outputs.cli }}
+          RESULTS: ${{ needs.cli-quality.result }} ${{ needs.cli-windows.result }} ${{ needs.cli-browser.result }}
         run: |
           set -euo pipefail
-          test "$QUALITY" = success
-          test "$WINDOWS" = success
-          test "$BROWSER" = success
-          if [[ "$EVENT" == pull_request ]]; then
-            test "$TITLE" = success
-            test "$POLICY" = success
-          fi
+          echo "changes=$CHANGES cli=$CLI_CHANGED results=$RESULTS"
+          test "$CHANGES" = success
+          for result in $RESULTS; do
+            if [[ "$CLI_CHANGED" == true ]]; then
+              test "$result" = success
+            else
+              test "$result" = skipped
+            fi
+          done
+
+  gate:
+    name: gate
+    if: ${{ !cancelled() }}
+    needs: [changes, dependency-review, cli]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to succeed
+        uses: abijith-suresh/workflows/.github/actions/gate@c299f85c6c0c73fff9b2a1e420484f5bdb482ff1 # v0.9.0
+        with:
+          needs: ${{ toJSON(needs) }}

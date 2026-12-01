@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runNpm } from "./npm-command.mjs";
-import { packages, validateRepository } from "./release-policy.mjs";
+
+export const packageName = "@abijith-suresh/runnel";
+export const packageDirectory = "apps/cli";
+export const readManifest = (root) =>
+  JSON.parse(readFileSync(resolve(root, packageDirectory, "package.json"), "utf8"));
 
 /** npm's Windows .cmd shim uses an unquoted SET dp0=%~dp0. */
 export function installationPath(destination, platform = process.platform) {
@@ -21,10 +25,10 @@ export function installationPath(destination, platform = process.platform) {
   return directory;
 }
 
-/** Install all public workspace artifacts together into a newly owned directory. */
+/** Install the packed CLI into a newly owned directory. */
 export function installLocal(root, destination) {
   let directory = installationPath(destination);
-  const { manifests } = validateRepository(root);
+  const manifest = readManifest(root);
   try {
     directory = join(realpathSync(dirname(directory)), basename(directory));
   } catch {
@@ -51,28 +55,35 @@ export function installLocal(root, destination) {
     mkdirSync(artifacts);
     const packed = JSON.parse(
       invoke(
-        ["pack", "--workspaces", "--json", "--ignore-scripts", "--pack-destination", artifacts],
+        [
+          "pack",
+          "--workspace",
+          packageName,
+          "--json",
+          "--ignore-scripts",
+          "--pack-destination",
+          artifacts,
+        ],
         root
       )
     );
     assert.deepEqual(
-      packed.map(({ name }) => name).sort(),
-      packages.map(({ name }) => name).sort()
+      packed.map(({ name }) => name),
+      [packageName]
     );
-    const tarballs = packed.map(({ filename }) => {
-      assert(
-        typeof filename === "string" && basename(filename) === filename && filename.endsWith(".tgz")
-      );
-      return join(artifacts, filename);
-    });
+    const { filename } = packed[0];
+    assert(
+      typeof filename === "string" && basename(filename) === filename && filename.endsWith(".tgz")
+    );
+    const tarball = join(artifacts, filename);
     writeFileSync(
       join(directory, "package.json"),
       `${JSON.stringify({ private: true, type: "module" })}\n`,
       { mode: 0o600 }
     );
-    // Keep tarballs beside the install so its file dependencies remain available for npm ci.
-    invoke(["install", "--ignore-scripts", "--no-audit", "--no-fund", ...tarballs], directory);
-    const version = manifests[0].version;
+    // Keep the tarball beside the install so its file dependency remains available for npm ci.
+    invoke(["install", "--ignore-scripts", "--no-audit", "--no-fund", tarball], directory);
+    const version = manifest.version;
     assert.equal(
       invoke(["exec", "--offline", "--no", "--", "runnel", "--version"], directory).trim(),
       version

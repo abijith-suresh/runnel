@@ -1,0 +1,87 @@
+name: Publish dev
+
+# Publishes 0.0.0-dev.<YYYYMMDD>.<run_number> under the npm `dev` tag through
+# npm trusted publishing (GitHub OIDC). No npm token is stored. The publish step
+# runs only when the repository variable NPM_PUBLISH_DEV is "true", which the
+# owner sets after configuring the trusted publisher (see CONTRIBUTING.md).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/cli/**"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.base.json"
+      - "mise.toml"
+      - ".npmrc"
+      - ".github/workflows/publish-dev.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-dev
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish
+    if: github.repository == 'abijith-suresh/runnel' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read versions from mise.toml
+        run: |
+          set -euo pipefail
+          for tool in node npm; do
+            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
+            test -n "$version"
+            echo "${tool}_version=$version" >> "$GITHUB_ENV"
+          done
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.node_version }}
+          registry-url: https://registry.npmjs.org
+      - name: Install pinned npm and dependencies
+        run: |
+          npm install --global "npm@${npm_version}"
+          npm ci --ignore-scripts
+      - name: Build
+        run: npm run build
+      - name: Test
+        run: npm test
+      - name: Check installed tarball
+        run: npm run pack:check
+      - name: Stamp dev version
+        id: version
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          version="0.0.0-dev.$(date -u +%Y%m%d).${RUN_NUMBER}"
+          # Changes only this runner's copy of the manifest; nothing is committed.
+          npm pkg set version="$version" --workspace @abijith-suresh/runnel
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Publish to npm
+        if: vars.NPM_PUBLISH_DEV == 'true'
+        working-directory: apps/cli
+        run: npm publish --tag dev --provenance --access public --ignore-scripts
+      - name: Summary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PUBLISH: ${{ vars.NPM_PUBLISH_DEV }}
+        run: |
+          if [[ "$PUBLISH" == true ]]; then
+            echo "Published \`@abijith-suresh/runnel@$VERSION\` under \`dev\`." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Built and tested \`$VERSION\`. Publishing is off until NPM_PUBLISH_DEV is true." >> "$GITHUB_STEP_SUMMARY"
+          fi

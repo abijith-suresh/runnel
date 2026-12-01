@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as Result from "effect/Result";
-import { type DatabaseAliasesByEnvironment, resolveDatabaseTarget } from "../dist/index.js";
+import { type DatabaseAliasesByEnvironment, resolveDatabaseTarget } from "../dist/core/target.js";
 
 const available: DatabaseAliasesByEnvironment = new Map([
   ["dint", new Set(["accounts"])],
@@ -81,7 +81,7 @@ test("matches names exactly and does not treat empty values as omitted", () => {
 
 // Registration-aware selection preserves the legacy resolver above as a public API.
 test("default connections select physical databases while aliases retain precedence", async () => {
-  const { resolveConnectionTarget } = await import("../dist/index.js");
+  const { resolveConnectionTarget } = await import("../dist/core/target.js");
   const available = new Map([
     [
       "local",
@@ -122,7 +122,7 @@ test("default connections select physical databases while aliases retain precede
 });
 
 test("legacy alias inference stays intact and physical selection never guesses a connection", async () => {
-  const { resolveConnectionTarget } = await import("../dist/index.js");
+  const { resolveConnectionTarget } = await import("../dist/core/target.js");
   const available = new Map([
     [
       "local",

@@ -11,10 +11,10 @@ import {
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { installLocal } from "./local-install.mjs";
+import { installLocal, packageDirectory, packageName, readManifest } from "./local-install.mjs";
 import { runNpm as invokeNpm } from "./npm-command.mjs";
-import { packages, validateRepository } from "./release-policy.mjs";
 
+// Run after `npm run build`; this check packs with lifecycle scripts disabled.
 const root = process.cwd();
 const integration = process.argv[2] === "--mongodb";
 assert(process.argv.length === (integration ? 3 : 2), "Unsupported packaging check arguments");
@@ -24,61 +24,60 @@ if (integration)
       Number(process.env.RUNNEL_TEST_MONGODB_PORT) <= 65535,
     "Set RUNNEL_TEST_MONGODB_PORT to a local test MongoDB port. The check creates synthetic databases."
   );
-const { manifests } = validateRepository(root);
+const manifest = readManifest(root);
+assert.equal(manifest.name, packageName);
+assert(!manifest.private && manifest.publishConfig?.access === "public", "CLI must be public");
+assert(
+  !Object.keys(manifest.dependencies ?? {}).some((name) => name.startsWith("@abijith-suresh/")),
+  "The CLI must not depend on other Runnel packages"
+);
 const temporary = mkdtempSync(join(tmpdir(), "runnel-pack-"));
 const runNpm = (args, cwd = root) =>
   invokeNpm(args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
 try {
-  for (const [index, pkg] of packages.entries()) {
-    const manifest = manifests[index];
-    const destinations = [
-      manifest.main,
-      manifest.types,
-      ...Object.values(manifest.exports["."]),
-      ...Object.values(manifest.bin ?? {}),
-    ];
-    const dry = JSON.parse(
-      runNpm(["pack", "--dry-run", "--json", "--ignore-scripts", "--workspace", pkg.name])
-    )[0];
-    const files = new Set(dry.files.map((file) => file.path));
-    for (const destination of destinations) {
-      assert(
-        files.has(destination.replace(/^\.\//, "")),
-        `${pkg.name}: packed destination missing: ${destination}`
-      );
-      assert(
-        existsSync(resolve(pkg.directory, destination)),
-        `Build output missing: ${destination}`
-      );
-    }
+  const destinations = [
+    manifest.main,
+    manifest.types,
+    ...Object.values(manifest.exports["."]),
+    ...Object.values(manifest.bin),
+  ];
+  const dry = JSON.parse(
+    runNpm(["pack", "--dry-run", "--json", "--ignore-scripts", "--workspace", packageName])
+  )[0];
+  const files = new Set(dry.files.map((file) => file.path));
+  for (const destination of destinations) {
     assert(
-      files.has("LICENSE") && files.has("README.md"),
-      `${pkg.name}: license and README must be packed`
+      files.has(destination.replace(/^\.\//, "")),
+      `Packed destination missing: ${destination}`
     );
     assert(
-      !dry.files.some((file) => file.path.startsWith("src/") || file.path.endsWith(".tsbuildinfo")),
-      "Source and build cache must not enter the package"
+      existsSync(resolve(packageDirectory, destination)),
+      `Build output missing: ${destination}. Run npm run build first.`
     );
-    if (manifest.bin) {
-      assert(files.has("skills/runnel/SKILL.md"), "CLI agent skill must be packed");
-      assert(files.has("dist/agent-help.js"), "CLI offline guide accessor must be packed");
-      assert(files.has("dist/ui/index.html"), "CLI static manager document must be packed");
-      assert(
-        [...files].some((file) => /^dist\/ui\/assets\/.+\.js$/.test(file)),
-        "CLI compiled browser bundle must be packed"
-      );
-      assert(
-        [...files].some((file) => /^dist\/ui\/assets\/.+\.woff2$/.test(file)),
-        "CLI manager fonts must be bundled offline"
-      );
-      assert(
-        readFileSync(resolve(pkg.directory, manifest.bin.runnel), "utf8").startsWith(
-          "#!/usr/bin/env node\n"
-        ),
-        "CLI executable needs its shebang"
-      );
-    }
   }
+  assert(files.has("LICENSE") && files.has("README.md"), "License and README must be packed");
+  assert(
+    !dry.files.some((file) => file.path.startsWith("src/") || file.path.endsWith(".tsbuildinfo")),
+    "Source and build cache must not enter the package"
+  );
+  assert(files.has("skills/runnel/SKILL.md"), "CLI agent skill must be packed");
+  assert(files.has("dist/agent-help.js"), "CLI offline guide accessor must be packed");
+  assert(files.has("dist/providers/mongodb/pool.js"), "Internal provider modules must be packed");
+  assert(files.has("dist/ui/index.html"), "CLI static manager document must be packed");
+  assert(
+    [...files].some((file) => /^dist\/ui\/assets\/.+\.js$/.test(file)),
+    "CLI compiled browser bundle must be packed"
+  );
+  assert(
+    [...files].some((file) => /^dist\/ui\/assets\/.+\.woff2$/.test(file)),
+    "CLI manager fonts must be bundled offline"
+  );
+  assert(
+    readFileSync(resolve(packageDirectory, manifest.bin.runnel), "utf8").startsWith(
+      "#!/usr/bin/env node\n"
+    ),
+    "CLI executable needs its shebang"
+  );
   // Exercise the same persistent installer users run, including shell punctuation in its path.
   const consumer = join(
     temporary,
@@ -92,7 +91,7 @@ try {
     [
       "--input-type=module",
       "-e",
-      "await import('@abijith-suresh/runnel-core'); await import('@abijith-suresh/runnel-mongodb'); await import('@abijith-suresh/runnel'); await import('effect'); await import('mongodb'); await import('@napi-rs/keyring'); await import('proper-lockfile');",
+      "await import('@abijith-suresh/runnel'); await import('effect'); await import('mongodb'); await import('@napi-rs/keyring'); await import('proper-lockfile');",
     ],
     { cwd: consumer, encoding: "utf8" }
   );
@@ -205,10 +204,7 @@ try {
     assert.equal(status.status, 0, status.stderr);
     const running = JSON.parse(status.stdout);
     assert.equal(running.data.running, true);
-    assert.equal(
-      running.data.version,
-      manifests.find((pkg) => pkg.name === "@abijith-suresh/runnel").version
-    );
+    assert.equal(running.data.version, manifest.version);
     assert(running.data.worker.pid);
     const reset = daemonCli(["daemon", "reset"]);
     assert.equal(reset.status, 0, reset.stderr);
@@ -218,7 +214,7 @@ try {
     assert.equal(stop.status, 0, stop.stderr);
   }
   process.stdout.write(
-    "All three npm pack dry runs, isolated tarball installs, imports, and installed CLI/daemon checks passed\n"
+    "npm pack dry run, isolated tarball install, imports, and installed CLI/daemon checks passed\n"
   );
   if (integration)
     execFileSync(
