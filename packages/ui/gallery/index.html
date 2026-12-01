@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0a0a0b" />
+    <title>Runnel UI kit</title>
+    <script>
+      // Pick the theme before first paint: ?theme=light or the last choice.
+      (() => {
+        const asked = new URLSearchParams(location.search).get("theme");
+        let saved = null;
+        try {
+          saved = localStorage.getItem("rn-gallery-theme");
+        } catch {}
+        const theme = asked ?? saved;
+        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>
