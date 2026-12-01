@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseNpmPackOutput, runNpm } from "./npm-command.mjs";
@@ -26,7 +34,7 @@ export function installationPath(destination, platform = process.platform) {
 }
 
 /** Install the packed CLI into a newly owned directory. */
-export function installLocal(root, destination) {
+export function installLocal(root, destination, packedTarball) {
   let directory = installationPath(destination);
   const manifest = readManifest(root);
   try {
@@ -53,29 +61,35 @@ export function installLocal(root, destination) {
   try {
     const artifacts = join(directory, "artifacts");
     mkdirSync(artifacts);
-    const packed = parseNpmPackOutput(
-      invoke(
-        [
-          "pack",
-          "--workspace",
-          packageName,
-          "--json",
-          "--ignore-scripts",
-          "--pack-destination",
-          artifacts,
-        ],
-        root
-      )
-    );
-    assert.deepEqual(
-      packed.map(({ name }) => name),
-      [packageName]
-    );
-    const { filename } = packed[0];
-    assert(
-      typeof filename === "string" && basename(filename) === filename && filename.endsWith(".tgz")
-    );
-    const tarball = join(artifacts, filename);
+    let tarball;
+    if (packedTarball) {
+      tarball = join(artifacts, basename(packedTarball));
+      copyFileSync(packedTarball, tarball);
+    } else {
+      const packed = parseNpmPackOutput(
+        invoke(
+          [
+            "pack",
+            "--workspace",
+            packageName,
+            "--json",
+            "--ignore-scripts",
+            "--pack-destination",
+            artifacts,
+          ],
+          root
+        )
+      );
+      assert.deepEqual(
+        packed.map(({ name }) => name),
+        [packageName]
+      );
+      const { filename } = packed[0];
+      assert(
+        typeof filename === "string" && basename(filename) === filename && filename.endsWith(".tgz")
+      );
+      tarball = join(artifacts, filename);
+    }
     writeFileSync(
       join(directory, "package.json"),
       `${JSON.stringify({ private: true, type: "module" })}\n`,

@@ -5,7 +5,7 @@
   "engines": {
     "node": ">=24.19.0"
   },
-  "packageManager": "npm@11.16.0",
+  "packageManager": "npm@12.2.3",
   "workspaces": [
     "apps/*"
   ],
@@ -36,7 +36,7 @@
     "@biomejs/biome": "2.6.9",
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@types/node": "24.19.4",
     "husky": "9.1.7",
     "lint-staged": "17.6.3",

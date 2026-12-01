@@ -142,13 +142,60 @@ jobs:
             ui-installed*.png
           if-no-files-found: ignore
 
+  cli-minimum-runtime:
+    name: cli-minimum-runtime
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read versions from mise.toml
+        run: |
+          set -euo pipefail
+          for tool in node npm; do
+            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
+            test -n "$version"
+            echo "${tool}_version=$version" >> "$GITHUB_ENV"
+          done
+      - name: Set up development Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.node_version }}
+          cache: npm
+      - name: Build and pack with the development toolchain
+        run: |
+          set -euo pipefail
+          npm install --global "npm@${npm_version}"
+          npm ci --ignore-scripts
+          npm run build
+          tarball="$(npm pack --ignore-scripts --workspace @abijith-suresh/runnel --pack-destination "$RUNNER_TEMP")"
+          echo "RUNNEL_TARBALL=$RUNNER_TEMP/$tarball" >> "$GITHUB_ENV"
+      - name: Set up minimum Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.19.0"
+          package-manager-cache: false
+      - name: Install and check the tarball with npm 11
+        env:
+          npm_config_engine_strict: "true"
+        run: |
+          npm install --global npm@11
+          npm --version
+          npm run pack:check -- --tarball "$RUNNEL_TARBALL"
+
   # The shared gate counts skipped jobs as failures. CLI jobs are skipped on
   # purpose when a PR does not touch the CLI, so this job turns "skipped because
   # nothing changed" into success and anything else into the jobs' own result.
   cli:
     name: cli
     if: ${{ !cancelled() }}
-    needs: [changes, cli-quality, cli-windows, cli-browser]
+    needs: [changes, cli-quality, cli-windows, cli-browser, cli-minimum-runtime]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -157,7 +204,7 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CLI_CHANGED: ${{ needs.changes.outputs.cli }}
-          RESULTS: ${{ needs.cli-quality.result }} ${{ needs.cli-windows.result }} ${{ needs.cli-browser.result }}
+          RESULTS: ${{ needs.cli-quality.result }} ${{ needs.cli-windows.result }} ${{ needs.cli-browser.result }} ${{ needs.cli-minimum-runtime.result }}
         run: |
           set -euo pipefail
           echo "changes=$CHANGES cli=$CLI_CHANGED results=$RESULTS"
