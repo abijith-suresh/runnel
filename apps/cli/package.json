@@ -35,8 +35,8 @@
     "url": "https://github.com/abijith-suresh/runnel/issues"
   },
   "scripts": {
-    "build": "tsc --build && vite build --config ui/vite.config.ts",
-    "typecheck": "tsc --project tsconfig.typecheck.json && tsc --project tsconfig.test.json && tsc --project ui/tsconfig.json",
+    "build": "node ../../scripts/tsc.mjs --build && vite build --config ui/vite.config.ts",
+    "typecheck": "node ../../scripts/tsc.mjs --project tsconfig.typecheck.json && node ../../scripts/tsc.mjs --project tsconfig.test.json && node ../../scripts/tsc.mjs --project ui/tsconfig.json",
     "test": "node --test --test-concurrency=1 test/*.test.mts",
     "prepack": "npm run build"
   },
