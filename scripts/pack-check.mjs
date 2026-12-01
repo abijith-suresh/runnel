@@ -97,12 +97,12 @@ try {
   );
   assert.equal(imports.status, 0, imports.stderr);
   const executable = join(consumer, "node_modules/@abijith-suresh/runnel/dist/cli.js");
-  const setupFixture = join(consumer, "installed-setup-fixture.mjs");
+  const registrationFixture = join(consumer, "installed-registration-fixture.mjs");
   writeFileSync(
-    setupFixture,
-    readFileSync(new URL("./installed-setup-fixture.mjs", import.meta.url))
+    registrationFixture,
+    readFileSync(new URL("./installed-registration-fixture.mjs", import.meta.url))
   );
-  execFileSync(process.execPath, [setupFixture], {
+  execFileSync(process.execPath, [registrationFixture], {
     cwd: consumer,
     stdio: "inherit",
     timeout: 30000,
@@ -154,7 +154,7 @@ try {
   assert.equal(cli.status, 0, cli.stderr);
   assert.equal(cli.stderr, "");
   assert.match(cli.stdout, /^Runnel\r?\n/);
-  const discovery = spawnSync(process.execPath, [executable, "envs"], {
+  const discovery = spawnSync(process.execPath, [executable, "ls"], {
     cwd: consumer,
     env: { ...process.env, RUNNEL_HOME: join(temporary, "empty-catalog") },
     encoding: "utf8",
@@ -162,13 +162,13 @@ try {
   assert.equal(discovery.status, 0, discovery.stderr);
   assert.equal(discovery.stderr, "");
   assert.deepEqual(JSON.parse(discovery.stdout), { ok: true, data: { environments: [] } });
-  const noninteractiveSetup = spawnSync(process.execPath, [executable, "setup"], {
+  const noninteractiveAdd = spawnSync(process.execPath, [executable, "add", "local"], {
     cwd: consumer,
     encoding: "utf8",
   });
-  assert.equal(noninteractiveSetup.status, 1);
-  assert.equal(noninteractiveSetup.stderr, "");
-  assert.equal(JSON.parse(noninteractiveSetup.stdout).error.code, "SetupTerminalRequired");
+  assert.equal(noninteractiveAdd.status, 1);
+  assert.equal(noninteractiveAdd.stderr, "");
+  assert.equal(JSON.parse(noninteractiveAdd.stdout).error.code, "PromptTerminalRequired");
   const daemonHome = join(temporary, "pack-daemon");
   const daemonCli = (args) =>
     spawnSync(process.execPath, [executable, ...args], {
@@ -181,14 +181,38 @@ try {
     const absent = daemonCli(["daemon", "status"]);
     assert.equal(absent.status, 0, absent.stderr);
     assert.deepEqual(JSON.parse(absent.stdout), { ok: true, data: { running: false } });
-    const target = daemonCli(["list", "-e", "unknown"]);
+    const target = daemonCli(["list", "-e", "unknown", "-c", "primary", "-d", "accounts"]);
     assert.equal(target.status, 1, target.stderr);
     assert.equal(JSON.parse(target.stdout).error.code, "EnvironmentNotFound");
     writeFileSync(join(consumer, "packed-script.mjs"), "export default async () => true;\n");
     for (const args of [
-      ["find", "users", "-e", "unknown", "--filter", "{}"],
-      ["export", "users", "-e", "unknown", "--output", "packed-users.ejson"],
-      ["run", "packed-script.mjs", "-e", "unknown", "--args", "{}", "--timeout", "0"],
+      ["find", "users", "-e", "unknown", "-c", "primary", "-d", "accounts", "--filter", "{}"],
+      [
+        "export",
+        "users",
+        "-e",
+        "unknown",
+        "-c",
+        "primary",
+        "-d",
+        "accounts",
+        "--output",
+        "packed-users.ejson",
+      ],
+      [
+        "run",
+        "packed-script.mjs",
+        "-e",
+        "unknown",
+        "-c",
+        "primary",
+        "-d",
+        "accounts",
+        "--args",
+        "{}",
+        "--timeout",
+        "0",
+      ],
     ]) {
       const query = daemonCli(args);
       assert.equal(query.status, 1, query.stderr);

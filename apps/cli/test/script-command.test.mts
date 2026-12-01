@@ -29,8 +29,15 @@ async function fixture(scriptTimeoutMs = 300000) {
       settings: { idleTimeoutMs: 300000, scriptTimeoutMs },
       environments: {
         local: {
-          connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/synthetic" } },
-          databases: { accounts: { connection: "primary", database: "physical_accounts" } },
+          connections: {
+            primary: {
+              refreshedAt: null,
+              knownDatabases: [],
+
+              provider: "mongodb",
+              secretRef: "keyring:runnel/synthetic",
+            },
+          },
         },
       },
     })
@@ -163,7 +170,11 @@ test("script CLI prepares absolute entries, plain JSON/file args and bounded dur
     ])
       await assert.rejects(buildScriptRequest("example.mjs", values), QueryError);
     await assert.rejects(
-      buildScriptRequest("example.mjs", { env: "local" }, scriptMaximumTimeoutMs + 1),
+      buildScriptRequest(
+        "example.mjs",
+        { env: "local", db: "physical_accounts" },
+        scriptMaximumTimeoutMs + 1
+      ),
       QueryError
     );
     const cancelled = new AbortController();
@@ -201,7 +212,17 @@ test("script CLI executes relative ES modules with inline/file/stdin args, defau
     ] as const) {
       const result = await launch(
         f.directory,
-        ["run", encodedEntryName, "-e", "local", "--format", "json", ...options],
+        [
+          "run",
+          encodedEntryName,
+          "-e",
+          "local",
+          "-d",
+          "physical_accounts",
+          "--format",
+          "json",
+          ...options,
+        ],
         input
       ).completed;
       assert.equal(result.status, 0, result.stderr + result.stdout);
@@ -216,16 +237,23 @@ test("script CLI executes relative ES modules with inline/file/stdin args, defau
       join(f.directory, "slow.mjs"),
       "export default async({signal})=>{await new Promise((r,j)=>{const timer=setTimeout(r,400);signal.addEventListener('abort',()=>{clearTimeout(timer);j(new Error('deadline'));},{once:true});});return 'done';};"
     );
-    const timeout = await launch(f.directory, ["run", "slow.mjs", "-e", "local"], "").completed;
+    const timeout = await launch(
+      f.directory,
+      ["run", "slow.mjs", "-e", "local", "-d", "physical_accounts"],
+      ""
+    ).completed;
     assert.equal(timeout.status, 1);
     assert.equal(code(JSON.parse(timeout.stdout) as DaemonResponse), "ScriptTimedOut");
-    const zero = await launch(f.directory, ["run", "slow.mjs", "-e", "local", "--timeout", "0"], "")
-      .completed;
+    const zero = await launch(
+      f.directory,
+      ["run", "slow.mjs", "-e", "local", "-d", "physical_accounts", "--timeout", "0"],
+      ""
+    ).completed;
     assert.equal(zero.status, 0, zero.stderr);
     assert.equal(value(JSON.parse(zero.stdout) as DaemonResponse), "done");
     const extended = await launch(
       f.directory,
-      ["run", "slow.mjs", "-e", "local", "--timeout", "1s"],
+      ["run", "slow.mjs", "-e", "local", "-d", "physical_accounts", "--timeout", "1s"],
       ""
     ).completed;
     assert.equal(extended.status, 0);
@@ -235,7 +263,7 @@ test("script CLI executes relative ES modules with inline/file/stdin args, defau
   }
 });
 
-test("script CLI input failures and missing environment do not start a daemon; script options stay scoped", async () => {
+test("script CLI input failures and unknown database choices do not start a daemon; script options stay scoped", async () => {
   const f = await fixture();
   try {
     const missing = await launch(
@@ -243,7 +271,7 @@ test("script CLI input failures and missing environment do not start a daemon; s
       ["run", "entry.mjs", "--args-file", "missing.json"],
       ""
     ).completed;
-    assert.equal(code(JSON.parse(missing.stdout) as DaemonResponse), "EnvironmentRequired");
+    assert.equal(code(JSON.parse(missing.stdout) as DaemonResponse), "DatabaseRequired");
     for (const options of [
       ["--args", "{"],
       ["--args", "{}", "--args-file", "-"],
@@ -251,8 +279,11 @@ test("script CLI input failures and missing environment do not start a daemon; s
       ["--timeout=-1s"],
       ["--args-file", "missing.json"],
     ]) {
-      const result = await launch(f.directory, ["run", "entry.mjs", "-e", "local", ...options], "")
-        .completed;
+      const result = await launch(
+        f.directory,
+        ["run", "entry.mjs", "-e", "local", "-d", "physical_accounts", ...options],
+        ""
+      ).completed;
       assert.equal(result.status, 1);
       assert.equal(JSON.parse(result.stdout).ok, false);
     }
@@ -335,6 +366,7 @@ test("daemon disconnect cancels active scripts, discards their queue, recovers w
       {
         operation: "run",
         env: "local",
+        db: "physical_accounts",
         path: entry,
         timeoutMs: 0,
         args: '{"private":"not-history"}',
@@ -351,6 +383,7 @@ test("daemon disconnect cancels active scripts, discards their queue, recovers w
     const queued = executeWithDaemon(f.directory, {
       operation: "run",
       env: "local",
+      db: "physical_accounts",
       path: entry,
       timeoutMs: 0,
     });
@@ -365,6 +398,7 @@ test("daemon disconnect cancels active scripts, discards their queue, recovers w
         await executeWithDaemon(f.directory, {
           operation: "run",
           env: "local",
+          db: "physical_accounts",
           path: join(f.directory, "fresh.mjs"),
           timeoutMs: 0,
         })
@@ -395,7 +429,7 @@ test("daemon queued cancellation preserves the active script and its warm module
       path,
       "let calls=0;export default async()=>{await new Promise(r=>setTimeout(r,150));return ++calls;};"
     );
-    const request = { operation: "run", env: "local", path, timeoutMs: 0 };
+    const request = { operation: "run", env: "local", db: "physical_accounts", path, timeoutMs: 0 };
     const active = executeWithDaemon(f.directory, request);
     await waitFor(async () => (await state(f.directory)).active);
     const pid = (await state(f.directory)).pid;
@@ -429,7 +463,11 @@ test("SIGINT/SIGTERM cancel attached CLI scripts; forced CLI death also stops ac
         path,
         `import {writeFile} from 'node:fs/promises';export default async()=>{await writeFile(${JSON.stringify(marker)},'started');await new Promise(r=>setTimeout(r,20000));};`
       );
-      const command = launch(f.directory, ["run", path, "-e", "local", "--timeout", "0"], "");
+      const command = launch(
+        f.directory,
+        ["run", path, "-e", "local", "-d", "physical_accounts", "--timeout", "0"],
+        ""
+      );
       try {
         await waitFor(async () => {
           try {
@@ -449,8 +487,11 @@ test("SIGINT/SIGTERM cancel attached CLI scripts; forced CLI death also stops ac
         }
         await waitFor(async () => !(await state(f.directory)).active);
         await writeFile(join(f.directory, "signal-fresh.mjs"), "export default async()=>true;");
-        const recovered = await launch(f.directory, ["run", "signal-fresh.mjs", "-e", "local"], "")
-          .completed;
+        const recovered = await launch(
+          f.directory,
+          ["run", "signal-fresh.mjs", "-e", "local", "-d", "physical_accounts"],
+          ""
+        ).completed;
         assert.equal(recovered.status, 0);
         assert.notEqual((await state(f.directory)).pid, oldPid);
       } finally {
@@ -475,7 +516,16 @@ test("blocked stdin reads can be interrupted without dispatching a script", asyn
     return;
   }
   const f = await fixture();
-  const command = launch(f.directory, ["run", "unused.mjs", "-e", "local", "--args-file", "-"]);
+  const command = launch(f.directory, [
+    "run",
+    "unused.mjs",
+    "-e",
+    "local",
+    "-d",
+    "physical_accounts",
+    "--args-file",
+    "-",
+  ]);
   try {
     await delay(250);
     command.child.kill("SIGINT");
@@ -502,15 +552,27 @@ test("supported script defaults apply to new submissions and explicit timeout ov
       // sleep also races the supervisor's separate hard operation deadline.
       "import { setTimeout } from 'node:timers/promises'; export default async ({ signal }) => { await setTimeout(100, undefined, { signal }); return true; };\n"
     );
-    assert((await runScriptCommand(f.directory, path, { env: "local" })).ok);
+    assert(
+      (await runScriptCommand(f.directory, path, { env: "local", db: "physical_accounts" })).ok
+    );
     await Effect.runPromise(setSettings(f.directory, { scriptTimeoutMs: 10 }));
     assert.equal(
-      code(await runScriptCommand(f.directory, path, { env: "local" })),
+      code(await runScriptCommand(f.directory, path, { env: "local", db: "physical_accounts" })),
       "ScriptTimedOut"
     );
-    assert((await runScriptCommand(f.directory, path, { env: "local", timeout: "2s" })).ok);
+    assert(
+      (
+        await runScriptCommand(f.directory, path, {
+          env: "local",
+          db: "physical_accounts",
+          timeout: "2s",
+        })
+      ).ok
+    );
     await Effect.runPromise(setSettings(f.directory, { scriptTimeoutMs: 0 }));
-    assert((await runScriptCommand(f.directory, path, { env: "local" })).ok);
+    assert(
+      (await runScriptCommand(f.directory, path, { env: "local", db: "physical_accounts" })).ok
+    );
   } finally {
     await daemon.stop();
     await f.cleanup();

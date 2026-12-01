@@ -37,8 +37,6 @@ export async function runExportCommand(
   let file: Awaited<ReturnType<typeof open>> | undefined;
   let warning: "HistoryUnavailable" | undefined;
   try {
-    if (values.env === undefined)
-      throw new QueryError("EnvironmentRequired", "Specify an environment with -e or --env.");
     if (
       !values.output ||
       values.output === "-" ||

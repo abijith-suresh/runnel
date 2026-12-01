@@ -3,9 +3,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createMongoPool, type MongoPool } from "../dist/providers/mongodb/pool.js";
 import { emptyCatalog } from "../dist/catalog.js";
 import { rotateConnection } from "../dist/management.js";
+import { createMongoPool, type MongoPool } from "../dist/providers/mongodb/pool.js";
 import { credentialStore } from "../dist/secrets.js";
 import { workerOperations } from "../dist/worker-operations.js";
 
@@ -26,8 +26,15 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       ...emptyCatalog(),
       environments: {
         local: {
-          connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/old" } },
-          databases: { shop: { connection: "primary", database: "physical_shop" } },
+          connections: {
+            primary: {
+              refreshedAt: null,
+              knownDatabases: [],
+
+              provider: "mongodb",
+              secretRef: "keyring:runnel/old",
+            },
+          },
         },
       },
     })
@@ -49,7 +56,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       { env: "local", connection: "primary" },
       {
         color: false,
-        ask: async () => "mongodb://new-uri.invalid",
+        ask: async () => "mongodb://new-uri.invalid/physical_shop",
         write() {},
         progress: (_label, action) => action(new AbortController().signal),
       },
@@ -88,14 +95,14 @@ test("a catalog reference retired during credential read resolves the current re
     },
     secrets
   );
-  const pending = operations.execute({ operation: "list", env: "local" });
+  const pending = operations.execute({ operation: "list", env: "local", db: "physical_shop" });
   try {
     await reading.wait;
     assert.equal((await f.rotate(secrets)).ok, true);
     assert.equal(f.values.has("old"), false);
     resume.release();
     assert.equal((await pending).ok, true);
-    assert.deepEqual(acquired, ["mongodb://new-uri.invalid"]);
+    assert.deepEqual(acquired, ["mongodb://new-uri.invalid/physical_shop"]);
   } finally {
     resume.release();
     await pending;
@@ -141,13 +148,14 @@ test("an active script pins its credentials while future operations refresh the 
     path,
     `export default async ({db,connect}) => {
     const before = await db.collection('items').countDocuments();
-    const again = await connect({env:'local'});
+    const again = await connect({env:'local',db:'physical_shop'});
     return {before, other:await again.collection('items').countDocuments(), after:await db.collection('items').countDocuments()};
   };`
   );
   const pending = operations.execute({
     operation: "run",
     env: "local",
+    db: "physical_shop",
     path,
     timeoutMs: 5000,
     format: "json",
@@ -164,13 +172,14 @@ test("an active script pins its credentials while future operations refresh the 
     const next = await operations.execute({
       operation: "count",
       env: "local",
+      db: "physical_shop",
       collection: "items",
     });
     assert(next.ok && "count" in next.data);
     assert.equal(next.data.count, 2);
     assert.equal(clients.length, 2);
     assert.equal(clients[0]?.closed, true);
-    assert.equal(clients[1]?.uri, "mongodb://new-uri.invalid");
+    assert.equal(clients[1]?.uri, "mongodb://new-uri.invalid/physical_shop");
   } finally {
     resume.release();
     await pending;

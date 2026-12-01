@@ -68,7 +68,7 @@ async function cli(directory: string, args: string[], input?: string) {
   );
 }
 
-test("export preflight validates targets, output and query options before dispatch", async (t) => {
+test("export preflight validates output and query options before dispatch", async (t) => {
   const directory = await fixture(t);
   let executions = 0;
   const execute = async () => {
@@ -76,7 +76,6 @@ test("export preflight validates targets, output and query options before dispat
     return response();
   };
   for (const [values, expected] of [
-    [{ output: join(directory, "users.ejson") }, "EnvironmentRequired"],
     [{ env: "local" }, "InputInvalid"],
     [{ env: "local", output: "-" }, "InputInvalid"],
     [{ env: "local", output: `${join(directory, "missing")}/` }, "InputInvalid"],
@@ -211,9 +210,13 @@ test("CLI exports resolve relative destinations, read stdin filters and record o
       environments: {
         local: {
           connections: {
-            primary: { provider: "mongodb", secretRef: "keyring:runnel/export-test" },
+            primary: {
+              provider: "mongodb",
+              secretRef: "keyring:runnel/export-test",
+              refreshedAt: null,
+              knownDatabases: [],
+            },
           },
-          databases: { accounts: { connection: "primary", database: "physical" } },
         },
       },
     })
@@ -235,6 +238,8 @@ test("CLI exports resolve relative destinations, read stdin filters and record o
         "users",
         "-e",
         "local",
+        "-d",
+        "physical",
         "--output",
         "users.ejson",
         "--filter-file",
@@ -260,11 +265,22 @@ test("CLI exports resolve relative destinations, read stdin filters and record o
     const history = await readHistory(home);
     assert.equal(history.length, 1);
     assert.equal(history[0]?.operation, "export");
-    assert.deepEqual(history[0]?.targets, { env: "local", db: "accounts", connection: "primary" });
+    assert.deepEqual(history[0]?.targets, { env: "local", connection: "primary" });
     assert(!JSON.stringify(history).includes("users.ejson"));
     assert(!JSON.stringify(history).includes("secretDocument"));
     assert.equal(
-      (await cli(directory, ["export", "users", "-e", "local", "--output", "users.ejson"])).status,
+      (
+        await cli(directory, [
+          "export",
+          "users",
+          "-e",
+          "local",
+          "-d",
+          "physical",
+          "--output",
+          "users.ejson",
+        ])
+      ).status,
       1
     );
     assert.equal((await readHistory(home)).length, 1);

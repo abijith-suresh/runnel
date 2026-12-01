@@ -32,6 +32,9 @@ const errorCodes = [
   "ConnectionNotFound",
   "TargetChanged",
   "CatalogInvalid",
+  "CatalogSetupRequired",
+  "ProviderUnsupported",
+  "ProviderOperationUnsupported",
   "CatalogUnavailable",
   "SecretNotFound",
   "SecretUnavailable",
@@ -68,8 +71,21 @@ const errorCodes = [
   "ScriptStopped",
   "ScriptScopeEnded",
   "OperationFailed",
+  "InspectionFailed",
+  "ConnectionChanged",
+  "ManagementUnavailable",
+  "CatalogBusy",
+  "CatalogTooLarge",
+  "CatalogChanged",
+  "DaemonUnavailable",
+  "DaemonStopping",
+  "DaemonAuthenticationFailed",
+  "DaemonStateInvalid",
 ] as const;
 const errorCodeSet = new Set<string>(errorCodes);
+export function registeredErrorCode(code: string): (typeof errorCodes)[number] {
+  return errorCodeSet.has(code) ? (code as (typeof errorCodes)[number]) : "OperationFailed";
+}
 const name = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/));
 const entrySchema = Schema.Struct({
   timestamp: Schema.String,
@@ -218,18 +234,14 @@ function targets(
   catalog: Catalog,
   request: Exclude<WorkerOperation, { operation: "inspect" | "inspectConnection" }>
 ): HistoryEntry["targets"] {
-  if (request.env === undefined || !Object.hasOwn(catalog.environments, request.env)) return {};
   const selected = resolveCatalogTarget(catalog, request);
-  if (Result.isFailure(selected)) return { env: request.env };
-  const { env, db, connection, database } = selected.success;
-  const alias = catalog.environments[env]?.databases[db];
-  // Preserve alias-only history metadata. Physical input and URI databases are
-  // not recorded, even when they happen to fit the catalog-name alphabet.
-  const configuredAlias =
-    request.connection === undefined &&
-    alias?.connection === connection &&
-    alias.database === database;
-  return { env, ...(configuredAlias ? { db } : {}), connection };
+  if (Result.isFailure(selected))
+    return request.env !== undefined && Object.hasOwn(catalog.environments, request.env)
+      ? { env: request.env }
+      : {};
+  // Physical database names can come from input or a credential. Record catalog names only.
+  const { env, connection } = selected.success;
+  return { env, connection };
 }
 /** One entry per accepted application operation, even if the worker is reset or crashes. */
 export function createOperationHistory(
@@ -268,9 +280,7 @@ export function createOperationHistory(
         ? { status: "success" }
         : {
             status: "error",
-            code: (errorCodeSet.has(result.error.code)
-              ? result.error.code
-              : "OperationFailed") as (typeof errorCodes)[number],
+            code: registeredErrorCode(result.error.code),
           },
     };
     // History must not stall application results or graceful stop behind an external lock.

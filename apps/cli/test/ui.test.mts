@@ -250,7 +250,7 @@ test("loopback authority, origin, target, methods, content type and exact operat
   assert.deepEqual(f.calls, { reads: 0, writes: 0, removes: 0 });
 });
 
-test("offline two-input save, shared aliases/settings and stale-browser protection never expose stored credentials", async (t) => {
+test("offline two-input save, settings and stale-browser protection never expose stored credentials", async (t) => {
   const f = await fixture(t),
     token = await f.session(),
     initial = await f.configuration(token);
@@ -271,32 +271,17 @@ test("offline two-input save, shared aliases/settings and stale-browser protecti
     revision: initial.revision,
   });
   assert.equal(stale.status, 409);
-  const alias = await f.operation(token, {
-    action: "addDatabase",
-    env: "local",
-    connection: "primary",
-    alias: "shop",
-    database: "physical_shop",
-    revision: config.revision,
-  });
-  assert.equal(alias.status, 200);
-  const latest = await f.configuration(token);
   await Effect.runPromise(setSettings(f.home, { idleTimeoutMs: 1234 }));
   assert.equal(
     (
       await f.operation(token, {
-        action: "removeDatabase",
+        action: "removeConnection",
         env: "local",
-        alias: "shop",
-        revision: latest.revision,
+        connection: "primary",
+        revision: config.revision,
       })
     ).status,
     409
-  );
-  assert.equal(
-    (await Effect.runPromise(readCatalog(f.home))).environments["local"]!.databases["shop"]!
-      .database,
-    "physical_shop"
   );
   const raw = await readFile(join(f.home, "catalog.json"), "utf8");
   assert.doesNotMatch(raw, /fixture-password|mongodb:\/\//);
@@ -379,7 +364,7 @@ test("lost registration response commits exactly once; shutdown drains atomic st
   finish.release();
   await stopping;
   const catalog = await Effect.runPromise(readCatalog(f.home));
-  assert.equal(catalog.environments["local"]!.defaultConnection, "primary");
+  assert(Object.hasOwn(catalog.environments["local"]!.connections, "primary"));
   assert.equal(writes, 1);
   assert.equal(values.size, 1);
   assert.doesNotMatch(JSON.stringify(catalog), /fixture-password/);

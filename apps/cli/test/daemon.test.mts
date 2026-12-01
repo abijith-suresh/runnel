@@ -140,7 +140,9 @@ test("concurrent CLI startup converges on one detached daemon and worker", async
   const { directory, cleanup } = await fixture();
   try {
     const results = await Promise.all(
-      Array.from({ length: 2 }, () => run(directory, ["list", "-e", "unknown"]))
+      Array.from({ length: 2 }, () =>
+        run(directory, ["list", "-e", "unknown", "-c", "primary", "-d", "accounts"])
+      )
     );
     for (const result of results) {
       assert.equal(result.status, 1, result.stderr);
@@ -150,7 +152,15 @@ test("concurrent CLI startup converges on one detached daemon and worker", async
     const current = status(await daemonCommand(directory, "status"));
     assert(current.pid !== process.pid);
     assert(current.worker.pid);
-    const later = await run(directory, ["list", "-e", "unknown"]);
+    const later = await run(directory, [
+      "list",
+      "-e",
+      "unknown",
+      "-c",
+      "primary",
+      "-d",
+      "accounts",
+    ]);
     assert.equal(later.status, 1);
     const repeated = status(await daemonCommand(directory, "status"));
     assert.equal(repeated.pid, current.pid);

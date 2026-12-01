@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { type Catalog, readCatalog } from "./catalog.js";
 import { updateCatalog } from "./catalog-write.js";
-import { describeConnections, describeDatabases } from "./discovery.js";
+import { describeEnvironments } from "./discovery.js";
 import { scriptMaximumTimeoutMs } from "./worker-protocol.js";
 
 export const settingsLimits = {
@@ -71,19 +71,7 @@ export function configurationView(catalog: Catalog) {
   return {
     schemaVersion: catalog.schemaVersion,
     ...settingsView(catalog),
-    environments: Object.keys(catalog.environments)
-      .sort()
-      .map((name) => {
-        const env = catalog.environments[name]!;
-        return {
-          name,
-          ...(env.defaultConnection === undefined
-            ? {}
-            : { defaultConnection: env.defaultConnection }),
-          connections: describeConnections(env),
-          databases: describeDatabases(env),
-        };
-      }),
+    environments: describeEnvironments(catalog),
   };
 }
 

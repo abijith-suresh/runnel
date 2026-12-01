@@ -3,9 +3,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { MongoPool } from "../dist/providers/mongodb/pool.js";
 import * as Effect from "effect/Effect";
 import { emptyCatalog } from "../dist/catalog.js";
+import type { MongoPool } from "../dist/providers/mongodb/pool.js";
 import { credentialStore } from "../dist/secrets.js";
 import { workerOperations } from "../dist/worker-operations.js";
 
@@ -16,8 +16,15 @@ async function fixture() {
     ...emptyCatalog(),
     environments: {
       local: {
-        connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/synthetic" } },
-        databases: { accounts: { connection: "primary", database: "physical_accounts" } },
+        connections: {
+          primary: {
+            refreshedAt: null,
+            knownDatabases: [],
+
+            provider: "mongodb",
+            secretRef: "keyring:runnel/synthetic",
+          },
+        },
       },
     },
   };
@@ -59,10 +66,14 @@ test("worker resolves names, reads the secret, uses the physical mapping and bou
   }));
   const operations = workerOperations(directory, pool, secrets);
   try {
-    const result = await operations.execute({ operation: "list", env: "local" });
+    const result = await operations.execute({
+      operation: "list",
+      env: "local",
+      db: "physical_accounts",
+    });
     assert(result.ok && "collections" in result.data);
     assert.equal(result.data.env, "local");
-    assert.equal(result.data.db, "accounts");
+    assert.equal(result.data.db, "physical_accounts");
     assert.equal(result.data.collections.length, 1000);
     assert.equal(result.data.truncated, true);
     assert.equal(visited, 1001);
@@ -73,11 +84,6 @@ test("worker resolves names, reads the secret, uses the physical mapping and bou
     ]);
     assert(!JSON.stringify(result).includes("synthetic-uri"));
     assert(!JSON.stringify(result).includes("keyring:"));
-    const unknown = await operations.execute({ operation: "list", env: "local", db: "other" });
-    assert(!unknown.ok);
-    assert.equal(unknown.error.code, "DatabaseNotFound");
-    assert.equal(reads, 1);
-    assert.equal(acquired.length, 1);
   } finally {
     await operations.close();
     await cleanup();
@@ -102,7 +108,11 @@ test("missing credentials fail before MongoDB pool acquisition", async () => {
     }))
   );
   try {
-    const result = await operations.execute({ operation: "list", env: "local" });
+    const result = await operations.execute({
+      operation: "list",
+      env: "local",
+      db: "physical_accounts",
+    });
     assert(!result.ok);
     assert.equal(result.error.code, "SecretNotFound");
     assert.equal(acquired, false);
@@ -134,7 +144,11 @@ test("cursor errors still close the cursor and never expose returned document co
     { ...credentialStore(), read: () => Effect.succeed("synthetic-uri") }
   );
   try {
-    const result = await operations.execute({ operation: "list", env: "local" });
+    const result = await operations.execute({
+      operation: "list",
+      env: "local",
+      db: "physical_accounts",
+    });
     assert(!result.ok);
     assert.equal(result.error.code, "PermissionDenied");
     assert.equal(closed, true);
@@ -145,27 +159,9 @@ test("cursor errors still close the cursor and never expose returned document co
   }
 });
 
-test("a default connection accepts physical databases and rejects invalid names before vault/pool access", async (t) => {
+test("a sole connection accepts physical databases and rejects invalid names before vault/pool access", async (t) => {
   const { directory, cleanup } = await fixture();
   t.after(cleanup);
-  const { updateCatalog } = await import("../dist/catalog-write.js");
-  await Effect.runPromise(
-    updateCatalog(directory, (catalog) => {
-      const env = catalog.environments["local"]!;
-      return Effect.succeed({
-        ...catalog,
-        environments: {
-          local: {
-            ...env,
-            defaultConnection: "primary",
-            connections: {
-              primary: { ...env.connections["primary"]!, defaultDatabase: "uri_default" },
-            },
-          },
-        },
-      });
-    })
-  );
   const acquired: string[][] = [];
   let reads = 0;
   const operations = workerOperations(
@@ -189,9 +185,8 @@ test("a default connection accepts physical databases and rejects invalid names 
   );
   t.after(() => operations.close());
   for (const [target, db, physical] of [
-    [{}, "uri_default", "uri_default"],
     [{ db: "unregistered" }, "unregistered", "unregistered"],
-    [{ db: "accounts" }, "accounts", "physical_accounts"],
+    [{ db: "accounts" }, "accounts", "accounts"],
     [{ db: "accounts", connection: "primary" }, "accounts", "accounts"],
     [{ db: "東京" }, "東京", "東京"],
   ] as const) {
@@ -209,8 +204,8 @@ test("a default connection accepts physical databases and rejects invalid names 
   assert.equal(reads, before);
 });
 
-test("missing credentials recover by rotating the existing connection, preserving aliases and defaults", async (t) => {
-  const { registerConnection } = await import("../dist/setup.js");
+test("missing credentials recover by rotating the existing connection, without changing the connection name", async (t) => {
+  const { registerConnection } = await import("../dist/registration.js");
   const { rotateConnection } = await import("../dist/management.js");
   const { readCatalog } = await import("../dist/catalog.js");
   const directory = await mkdtemp(join(tmpdir(), "runnel-recovery-"));
@@ -230,8 +225,6 @@ test("missing credentials recover by rotating the existing connection, preservin
         env: "local",
         connection: "primary",
         uri: "mongodb://old.invalid/accounts?authSource=admin",
-        makeDefault: true,
-        aliases: [{ name: "reporting", database: "reports" }],
       },
       secrets
     )
@@ -255,7 +248,7 @@ test("missing credentials recover by rotating the existing connection, preservin
     secrets
   );
   t.after(() => operations.close());
-  const missing = await operations.execute({ operation: "list", env: "local" });
+  const missing = await operations.execute({ operation: "list", env: "local", db: "accounts" });
   assert(!missing.ok && missing.error.code === "SecretNotFound");
   assert.match(missing.error.message, /connection rotate NAME -e ENV/);
   assert.doesNotMatch(missing.error.message, /setup again/);
@@ -276,14 +269,13 @@ test("missing credentials recover by rotating the existing connection, preservin
   );
   assert(result.ok);
   const after = await Effect.runPromise(readCatalog(directory));
-  assert.equal(after.environments["local"]?.defaultConnection, "primary");
-  assert.deepEqual(after.environments["local"]?.databases, before.environments["local"]?.databases);
+  assert(Object.hasOwn(after.environments["local"]!.connections, "primary"));
   assert.deepEqual(after.settings, before.settings);
   assert.notEqual(
     after.environments["local"]?.connections["primary"]?.secretRef,
     before.environments["local"]?.connections["primary"]?.secretRef
   );
-  assert((await operations.execute({ operation: "list", env: "local" })).ok);
+  assert((await operations.execute({ operation: "list", env: "local", db: "accounts" })).ok);
   assert.equal(calls, 1);
 });
 
@@ -340,18 +332,9 @@ test("explicit connection testing uses a bounded isolated ping and never lists d
   assert.equal(closed, 1);
 });
 
-test("registered connection tests and discovery use named worker targets without aliases or replay", async (t) => {
+test("registered connection tests and discovery use named worker targets without replay", async (t) => {
   const { directory, cleanup } = await fixture();
   t.after(cleanup);
-  const { updateCatalog } = await import("../dist/catalog-write.js");
-  await Effect.runPromise(
-    updateCatalog(directory, (catalog) =>
-      Effect.succeed({
-        ...catalog,
-        environments: { local: { ...catalog.environments["local"]!, databases: {} } },
-      })
-    )
-  );
   let pings = 0,
     enumerations = 0,
     reads = 0,
@@ -397,11 +380,9 @@ test("registered connection tests and discovery use named worker targets without
   );
   t.after(() => operations.close());
   const target = { operation: "inspectConnection" as const, env: "local", connection: "primary" };
-  assert.deepEqual(await operations.execute({ ...target, testOnly: true }), {
-    ok: true,
-    data: { databases: [], truncated: false },
-  });
-  assert.equal(enumerations, 0);
+  const tested = await operations.execute({ ...target, testOnly: true });
+  assert(tested.ok && "databases" in tested.data && tested.data.databases.length === 1000);
+  assert.equal(enumerations, 1);
   const listed = await operations.execute(target);
   assert(listed.ok && "databases" in listed.data);
   assert.equal(listed.data.databases.length, 1000);
@@ -411,9 +392,10 @@ test("registered connection tests and discovery use named worker targets without
   const refusal = await operations.execute(target);
   assert(!refusal.ok && refusal.error.code === "PermissionDenied");
   assert.doesNotMatch(JSON.stringify(refusal), /private-uri|driver-message/);
-  assert((await operations.execute({ ...target, testOnly: true })).ok);
+  const testDenied = await operations.execute({ ...target, testOnly: true });
+  assert(!testDenied.ok && testDenied.error.code === "PermissionDenied");
   assert.equal(pings, 2);
-  assert.equal(enumerations, 2);
+  assert.equal(enumerations, 4);
   assert.equal(reads, 4);
   assert(
     acquired.every(

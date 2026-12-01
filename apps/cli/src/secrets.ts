@@ -104,7 +104,7 @@ export function credentialStore(entryFactory: CredentialEntryFactory = nativeEnt
           return yield* Effect.fail({
             code: "SecretNotFound" as const,
             message:
-              "The configured connection credential is missing. Use runnel connections -e ENV, then have a human run runnel connection rotate NAME -e ENV in a terminal.",
+              "The configured connection credential is missing. Use runnel ls, then have a human run runnel connection rotate NAME -e ENV in a terminal.",
           });
         return value;
       }),

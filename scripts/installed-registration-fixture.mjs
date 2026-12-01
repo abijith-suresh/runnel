@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 
 const base = new URL("./node_modules/@abijith-suresh/runnel/dist/", import.meta.url);
-const { setup } = await import(new URL("setup.js", base));
+const { addConnection } = await import(new URL("registration.js", base));
 const { credentialStore } = await import(new URL("secrets.js", base));
 const { workerOperations } = await import(new URL("worker-operations.js", base));
 const { readCatalog } = await import(new URL("catalog.js", base));
@@ -29,8 +29,10 @@ for (const [connection, database] of [
   ["reporting", "reports"],
 ]) {
   let asked = 0;
-  const result = await setup(
+  const result = await addConnection(
     directory,
+    "local",
+    connection,
     {
       color: false,
       ask: async (_label, options) => {
@@ -43,8 +45,7 @@ for (const [connection, database] of [
         throw new Error("Registration must not inspect MongoDB");
       },
     },
-    { secrets },
-    { env: "local", ...(connection === undefined ? {} : { connection }) }
+    secrets
   );
   assert(result.ok);
   assert.equal(asked, 1);
@@ -61,8 +62,8 @@ const cli = (args) => {
   assert.equal(result.status, 0, result.stderr || result.stdout);
   return JSON.parse(result.stdout).data;
 };
-assert.equal(cli(["databases", "-e", "local"]).defaultDatabase, "accounts");
-assert.deepEqual(cli(["databases", "-e", "local"]).databases, []);
+assert.equal(cli(["ls"]).environments[0].connections[0].name, "primary");
+assert.deepEqual(cli(["ls"]).environments[0].connections[0].knownDatabases, []);
 const settingsResult = cli([
   "settings",
   "set",
@@ -88,8 +89,8 @@ if (process.platform === "win32") {
   // consumer and source tree. Static commands only; credentials remain fake.
   const launcher = fileURLToPath(new URL("./node_modules/.bin/runnel.cmd", import.meta.url));
   for (const command of [
-    "help setup",
-    "connections -e local",
+    "help add",
+    "ls",
     "config",
     "settings set --idle-timeout-ms 1000 --script-timeout-ms 45000 --history-enabled false",
   ]) {
@@ -112,9 +113,9 @@ if (process.platform === "win32") {
     );
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.equal(result.stderr, "");
-    if (command === "help setup") assert.match(result.stdout, /one|hidden URI|hidden prompt/);
-    else if (command === "connections -e local")
-      assert.equal(JSON.parse(result.stdout).data.connections[0].defaultDatabase, "accounts");
+    if (command === "help add") assert.match(result.stdout, /hidden interactive prompt/);
+    else if (command === "ls")
+      assert.equal(JSON.parse(result.stdout).data.environments[0].connections[0].name, "primary");
     else assert.equal(JSON.parse(result.stdout).data.settings.scriptTimeoutMs, 45000);
     assert.doesNotMatch(result.stdout, /private-fixture|keyring:|secretRef/);
   }
@@ -140,10 +141,19 @@ const operations = workerOperations(
   secrets
 );
 try {
-  const initial = await operations.execute({ operation: "list", env: "local" });
+  const initial = await operations.execute({
+    operation: "list",
+    env: "local",
+    connection: "primary",
+    db: "accounts",
+  });
   assert(initial.ok && initial.data.db === "accounts");
-  cli(["connection", "default", "reporting", "-e", "local"]);
-  const next = await operations.execute({ operation: "list", env: "local", db: "unregistered" });
+  const next = await operations.execute({
+    operation: "list",
+    env: "local",
+    connection: "reporting",
+    db: "unregistered",
+  });
   assert(next.ok && next.data.db === "unregistered");
   assert.equal(acquired.at(-1)[0], JSON.stringify(["local", "reporting"]));
   const entry = fileURLToPath(new URL("./fake-connect.mjs", import.meta.url));
@@ -158,6 +168,8 @@ try {
     operation: "run",
     path: entry,
     env: "local",
+    connection: "reporting",
+    db: "reports",
     timeoutMs: 5000,
   });
   assert(script.ok);
@@ -200,28 +212,21 @@ try {
     { secrets, inspect: async () => ({ ok: true }) }
   );
   assert.deepEqual(rotated, { ok: true, data: { env: "local", connection: "primary" } });
-  assert.equal(cli(["config"]).environments[0].connections[0].defaultDatabase, "new_accounts");
+  assert.equal(cli(["config"]).environments[0].connections[0].refreshedAt, null);
   assert.equal(stored.size, 2);
-  // A v1 catalog migrates through the actual installed CLI without vault access.
-  const catalog = await Effect.runPromise(readCatalog(directory));
-  const legacy = {
-    ...catalog,
-    schemaVersion: 1,
-    environments: {
-      local: {
-        connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/legacy" } },
-        databases: { old: { connection: "primary", database: "legacy_database" } },
-      },
-    },
-  };
-  writeFileSync(join(directory, "catalog.json"), JSON.stringify(legacy));
-  assert.deepEqual(cli(["databases", "-e", "local"]).databases, [
-    { name: "old", connection: "primary", database: "legacy_database" },
-  ]);
-  assert.equal(JSON.parse(readFileSync(join(directory, "catalog.json"), "utf8")).schemaVersion, 1);
-  cli(["connection", "default", "primary", "-e", "local"]);
-  assert.equal(JSON.parse(readFileSync(join(directory, "catalog.json"), "utf8")).schemaVersion, 2);
-  assert.equal(cli(["databases", "-e", "local"]).defaultConnection, "primary");
+  const current = await Effect.runPromise(readCatalog(directory));
+  for (const schemaVersion of [1, 2]) {
+    const legacy = JSON.stringify({ ...current, schemaVersion });
+    writeFileSync(join(directory, "catalog.json"), legacy);
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("cli.js", base)), "ls"], {
+      env: { ...process.env, RUNNEL_HOME: directory },
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    assert.equal(result.status, 1);
+    assert.match(JSON.parse(result.stdout).error.message, /set up again/);
+    assert.equal(readFileSync(join(directory, "catalog.json"), "utf8"), legacy);
+  }
 } finally {
   await operations.close();
   const stop = spawnSync(

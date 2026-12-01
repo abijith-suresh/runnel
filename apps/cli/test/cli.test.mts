@@ -20,9 +20,14 @@ test("no arguments print available options on stdout", () => {
   assert.match(result.stdout, /runnel \[--help \| --version\]/);
   assert.match(result.stdout, /-h, --help/);
   assert.match(result.stdout, /-v, --version/);
-  assert.match(result.stdout, /runnel list -e/);
+  assert.match(result.stdout, /runnel list \[-e/);
   assert.match(result.stdout, /runnel daemon status/);
-  assert.match(result.stdout, /runnel setup/);
+  assert.match(result.stdout, /runnel add/);
+  assert.match(result.stdout, /runnel ls/);
+  assert.doesNotMatch(
+    result.stdout,
+    /runnel (?:setup|envs|connections|databases|database)\b|alias/
+  );
   assert.match(result.stdout, /runnel find <collection>/);
   assert.match(result.stdout, /Exports save bounded JSON\/EJSON arrays/);
 });
@@ -54,66 +59,6 @@ test("command help works without operands or catalog access and lists only suppo
   assert.match(run(["daemon", "status", "-h"]).stdout, /status \| reset \| stop/);
 });
 
-test("catalog management CLI updates aliases without starting a worker", (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "runnel-cli-management-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const path = join(directory, "catalog.json");
-  const original = {
-    schemaVersion: 2,
-    settings: { idleTimeoutMs: 300000, scriptTimeoutMs: 300000 },
-    environments: {
-      local: {
-        connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/cli-test" } },
-        databases: { shop: { connection: "primary", database: "physical_shop" } },
-      },
-    },
-  };
-  writeFileSync(path, JSON.stringify(original));
-  const invoke = (args: string[], status = 0) => {
-    const result = spawnSync(process.execPath, [executable, ...args], {
-      env: { ...process.env, RUNNEL_HOME: directory },
-      encoding: "utf8",
-      timeout: 5000,
-    });
-    assert.equal(result.status, status, result.stderr);
-    assert.equal(result.stderr, "");
-    return JSON.parse(result.stdout);
-  };
-  assert.equal(
-    invoke(["connection", "remove", "primary", "-e", "local"], 1).error.code,
-    "ConnectionInUse"
-  );
-  assert.equal(
-    invoke(["connection", "rotate", "primary", "-e", "local"], 1).error.code,
-    "SetupTerminalRequired"
-  );
-  invoke([
-    "database",
-    "add",
-    "reporting",
-    "-e",
-    "local",
-    "--connection",
-    "primary",
-    "--database",
-    "physical_reports",
-  ]);
-  invoke(["database", "rename", "reporting", "-e", "local", "--to", "reports"]);
-  const listed = invoke(["databases", "-e", "local"]).data.databases;
-  assert.deepEqual(listed, [
-    { name: "reports", connection: "primary", database: "physical_reports" },
-    { name: "shop", connection: "primary", database: "physical_shop" },
-  ]);
-  invoke(["database", "remove", "reports", "-e", "local"]);
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), original);
-  assert.deepEqual(invoke(["daemon", "status"]), { ok: true, data: { running: false } });
-  assert.equal(invoke(["database", "remove", "shop"], 1).error.code, "EnvironmentRequired");
-  assert.equal(
-    invoke(["database", "add", "missing", "-e", "local"], 1).error.code,
-    "ManagementInvalid"
-  );
-});
-
 test("syntax recovery distinguishes failures, redacts arguments, and never waits for stdin or creates state", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "runnel-cli-recovery-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -127,14 +72,14 @@ test("syntax recovery distinguishes failures, redacts arguments, and never waits
     [["find", "users", "--limit", "--help"], /Missing value for --limit/, "find"],
     [["find", "--help=synthetic-secret"], /Option --help does not take a value/, "find"],
     [["daemon"], /Missing daemon action/, "daemon"],
-    [["database", "constructor", "-e", "local"], /Invalid database action/, "database"],
+    [["environment", "constructor"], /Invalid environment action/, "environment"],
     [["connection", "remove"], /Missing connection name operand/, "connection"],
-    [["setup", "--uri", "synthetic-secret"], /Unknown option/, "setup"],
+    [["add", "work", "--uri", "synthetic-secret"], /Unknown option/, "add"],
     [["count", "--limit", "10", "--help"], /Unsupported option --limit/, "count"],
     [
-      ["database", "remove", "shop", "--connection", "primary"],
+      ["connection", "remove", "primary", "--connection", "primary"],
       /Unsupported option --connection/,
-      "database",
+      "connection",
     ],
     [["list", "synthetic-secret", "-e", "local"], /Unexpected operand/, "list"],
   ];
@@ -175,11 +120,11 @@ test("syntax recovery distinguishes failures, redacts arguments, and never waits
 });
 
 test("help verb prints management action usage without catalog access", () => {
-  const result = run(["help", "database", "rename"]);
+  const result = run(["help", "connection", "remove"]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
-  assert.match(result.stdout, /runnel database rename <alias> -e <environment> --to <new-alias>/);
-  assert(!result.stdout.includes("--connection"));
+  assert.match(result.stdout, /runnel connection remove <name> -e <environment>/);
+  assert.doesNotMatch(result.stdout, /default-db|Set the connection/);
 });
 
 test("double dash and JSON option values retain their argument meaning", (t) => {

@@ -8,9 +8,9 @@ import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { emptyCatalog, readCatalog } from "../dist/catalog.js";
+import { updateCatalog } from "../dist/catalog-write.js";
 import { daemonCommand } from "../dist/daemon-client.js";
 import { startDaemon } from "../dist/daemon-server.js";
-import { addDatabase } from "../dist/management.js";
 import { getConfiguration, getSettings, setSettings, settingsLimits } from "../dist/settings.js";
 
 const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -23,15 +23,15 @@ const catalog = () => ({
   ...emptyCatalog(),
   environments: {
     local: {
-      defaultConnection: "primary",
       connections: {
         primary: {
           provider: "mongodb",
           secretRef: "keyring:runnel/synthetic-private-reference",
-          defaultDatabase: "accounts",
+
+          refreshedAt: null,
+          knownDatabases: [],
         },
       },
-      databases: { shop: { connection: "primary", database: "physical_shop" } },
     },
   },
 });
@@ -71,11 +71,16 @@ test("configuration whitelists settings and named metadata without reading crede
   assert.deepEqual(result.environments, [
     {
       name: "local",
-      defaultConnection: "primary",
+
       connections: [
-        { name: "primary", provider: "mongodb", default: true, defaultDatabase: "accounts" },
+        {
+          name: "primary",
+          provider: "mongodb",
+
+          refreshedAt: null,
+          knownDatabases: [],
+        },
       ],
-      databases: [{ name: "shop", connection: "primary", database: "physical_shop" }],
     },
   ]);
   assert.equal(result.settings.historyEnabled, true);
@@ -118,18 +123,20 @@ test("supported settings validate all fields before creating state or mutating e
   assert.equal(readFileSync(join(parent, "catalog.json"), "utf8"), before);
 });
 
-test("settings merge under the catalog lock and retain concurrent aliases, references and unrelated fields", async (t) => {
+test("settings merge under the catalog lock and retain a concurrent environment change, references and unrelated fields", async (t) => {
   const home = fixture(t);
   writeFileSync(join(home, "catalog.json"), JSON.stringify(catalog()));
   await Promise.all([
     Effect.runPromise(setSettings(home, { idleTimeoutMs: 1000 })),
     Effect.runPromise(setSettings(home, { historyEnabled: false })),
-    addDatabase(home, {
-      env: "local",
-      alias: "reporting",
-      connection: "primary",
-      database: "reports",
-    }).then((result) => assert(result.ok)),
+    Effect.runPromise(
+      updateCatalog(home, (current) =>
+        Effect.succeed({
+          ...current,
+          environments: { ...current.environments, other: { connections: {} } },
+        })
+      )
+    ),
   ]);
   const result = await Effect.runPromise(readCatalog(home));
   assert.deepEqual(result.settings, {
@@ -137,12 +144,10 @@ test("settings merge under the catalog lock and retain concurrent aliases, refer
     scriptTimeoutMs: 300000,
     historyEnabled: false,
   });
-  assert.deepEqual(
-    result.environments["local"]?.connections,
-    catalog().environments.local.connections
-  );
-  assert.equal(result.environments["local"]?.databases["reporting"]?.database, "reports");
-  assert.equal(result.environments["local"]?.defaultConnection, "primary");
+  assert.deepEqual(result.environments["local"]?.connections["primary"], {
+    ...catalog().environments.local.connections.primary,
+  });
+  assert.deepEqual(result.environments["other"], { connections: {} });
   assert(!existsSync(join(home, "daemon")));
   for (const field of ["idleTimeoutMs", "scriptTimeoutMs"] as const) {
     for (const value of [0, settingsLimits[field].maximum])
@@ -153,17 +158,10 @@ test("settings merge under the catalog lock and retain concurrent aliases, refer
   }
 });
 
-test("v1 settings reads preserve bytes; supported writes migrate to v2 and future schemas are never overwritten", async (t) => {
+test("settings never overwrite a future catalog", async (t) => {
   const home = fixture(t),
     path = join(home, "catalog.json");
-  const legacy = { ...emptyCatalog(), schemaVersion: 1 };
-  const before = JSON.stringify(legacy);
-  writeFileSync(path, before);
-  assert.equal((await Effect.runPromise(getConfiguration(home))).schemaVersion, 2);
-  assert.equal(readFileSync(path, "utf8"), before);
-  await Effect.runPromise(setSettings(home, { historyEnabled: false }));
-  assert.equal(JSON.parse(readFileSync(path, "utf8")).schemaVersion, 2);
-  const future = JSON.stringify({ ...legacy, schemaVersion: 3 });
+  const future = JSON.stringify({ ...emptyCatalog(), schemaVersion: 4 });
   writeFileSync(path, future);
   assert(
     Result.isFailure(

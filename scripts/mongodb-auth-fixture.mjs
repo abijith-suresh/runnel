@@ -16,7 +16,7 @@ export async function createAuthenticatedFixture(consumer) {
   const internal = (name) => import(pathToFileURL(join(cliRoot, "dist", `${name}.js`)).href);
   const { MongoClient, BSON } = await load("mongodb");
   const Effect = await load("effect/Effect");
-  const { registerConnection } = await internal("setup");
+  const { registerConnection } = await internal("registration");
   const { readCatalog } = await internal("catalog");
   const { credentialStore } = await internal("secrets");
   const directory = await mkdtemp(join(tmpdir(), "runnel-auth-"));
@@ -200,14 +200,14 @@ export async function createAuthenticatedFixture(consumer) {
     const uris = { reader: uri("reader", readerPassword), writer: uri("writer", writerPassword) };
     stage = "catalog registration";
     for (const env of ["readonly", "sandbox"]) {
-      const catalog = await Effect.runPromise(
+      await Effect.runPromise(
         registerConnection(home, {
           env,
           connection: "primary",
           uri: env === "readonly" ? uris.reader : uris.writer,
-          aliases: [{ name: "shop", database }],
         })
       );
+      const catalog = await Effect.runPromise(readCatalog(home));
       references.add(catalog.environments[env].connections.primary.secretRef);
     }
     return {

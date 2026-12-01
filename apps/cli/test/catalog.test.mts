@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,21 +14,28 @@ const fixture = () => ({
   ...emptyCatalog(),
   environments: {
     work: {
-      connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/fixture-01" } },
-      databases: { accounts: { connection: "primary", database: "fixture_accounts" } },
+      connections: {
+        primary: {
+          provider: "mongodb",
+          secretRef: "keyring:runnel/fixture-01",
+
+          refreshedAt: null,
+          knownDatabases: ["fixture_accounts"],
+        },
+      },
     },
-    empty: { connections: {}, databases: {} },
+    empty: { connections: {} },
   },
 });
 const decode = (value: unknown) => Effect.runPromise(decodeCatalog(value).pipe(Effect.result));
 
-test("catalog validation rejects unknown fields, secrets, names, providers, and dangling aliases", async () => {
+test("catalog validation rejects unknown fields, secrets, names, and credential references", async () => {
   const env = fixture().environments.work;
   const invalid = [
     null,
     {},
     [],
-    { ...fixture(), schemaVersion: 3 },
+    { ...fixture(), schemaVersion: 9 },
     { ...fixture(), uri: "mongodb://sensitive.invalid" },
     { ...fixture(), settings: { idleTimeoutMs: -1, scriptTimeoutMs: 300000 } },
     { ...fixture(), settings: { idleTimeoutMs: 1.5, scriptTimeoutMs: 300000 } },
@@ -41,7 +48,7 @@ test("catalog validation rejects unknown fields, secrets, names, providers, and 
         work: {
           ...env,
           connections: {
-            primary: { provider: "postgres", secretRef: "keyring:runnel/fixture-01" },
+            primary: { provider: "bad name", secretRef: "keyring:runnel/fixture-01" },
           },
         },
       },
@@ -86,7 +93,7 @@ test("catalog validation rejects unknown fields, secrets, names, providers, and 
       },
     },
     JSON.parse(
-      '{"schemaVersion":1,"settings":{"idleTimeoutMs":1,"scriptTimeoutMs":1},"environments":{"__proto__":{"connections":{},"databases":{}}}}'
+      '{"schemaVersion":3,"settings":{"idleTimeoutMs":1,"scriptTimeoutMs":1},"environments":{"__proto__":{"connections":{}}}}'
     ),
   ];
   for (const input of invalid) {
@@ -108,14 +115,14 @@ test("physical database names obey cross-platform restrictions and UTF-8 byte li
     "é".repeat(32),
   ]) {
     const input = fixture();
-    input.environments.work.databases.accounts.database = database;
+    input.environments.work.connections.primary.knownDatabases = [database];
     const result = await decode(input);
     assert(Result.isFailure(result), database);
     assert.equal(result.failure.code, "CatalogInvalid");
   }
   for (const database of ["x".repeat(63), "é".repeat(31)]) {
     const input = fixture();
-    input.environments.work.databases.accounts.database = database;
+    input.environments.work.connections.primary.knownDatabases = [database];
     assert(Result.isSuccess(await decode(input)), database);
   }
 });
@@ -172,7 +179,7 @@ test("catalog reads preserve valid multibyte names and literal replacement chara
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   for (const database of ["fixture_東京é😀", "fixture_\ufffd"]) {
     const input = fixture();
-    input.environments.work.databases.accounts.database = database;
+    input.environments.work.connections.primary.knownDatabases = [database];
     writeFileSync(join(directory, "catalog.json"), JSON.stringify(input));
     assert.deepEqual(await Effect.runPromise(readCatalog(directory)), input);
   }
@@ -206,7 +213,7 @@ test("a FIFO catalog fails without waiting for a writer", {
   const directory = mkdtempSync(join(tmpdir(), "runnel-fifo-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   execFileSync("mkfifo", [join(directory, "catalog.json")]);
-  const result = spawnSync(process.execPath, [executable, "envs"], {
+  const result = spawnSync(process.execPath, [executable, "ls"], {
     env: { ...process.env, RUNNEL_HOME: directory },
     encoding: "utf8",
     timeout: 5000,
@@ -228,48 +235,39 @@ test("offline CLI discovery lists sorted names and mappings without secret refer
       encoding: "utf8",
       timeout: 5000,
     });
-  const cases = [
-    { args: ["envs"], data: { environments: [{ name: "empty" }, { name: "work" }] } },
-    {
-      args: ["connections", "-e", "work"],
-      data: { connections: [{ name: "primary", provider: "mongodb" }] },
+  const result = run(["ls"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  assert.deepEqual(JSON.parse(result.stdout), {
+    ok: true,
+    data: {
+      environments: [
+        { name: "empty", connections: [] },
+        {
+          name: "work",
+
+          connections: [
+            {
+              name: "primary",
+              provider: "mongodb",
+
+              refreshedAt: null,
+              knownDatabases: ["fixture_accounts"],
+            },
+          ],
+        },
+      ],
     },
-    {
-      args: ["databases", "--env", "work"],
-      data: {
-        databases: [{ name: "accounts", connection: "primary", database: "fixture_accounts" }],
-      },
-    },
-    { args: ["connections", "-e", "empty"], data: { connections: [] } },
-    { args: ["databases", "-e", "empty"], data: { databases: [] } },
-  ];
-  for (const { args, data } of cases) {
-    const result = run(args);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stderr, "");
-    assert.deepEqual(JSON.parse(result.stdout), { ok: true, data });
-    assert.doesNotMatch(result.stdout, /keyring|secretRef|fixture-01/);
-  }
-  for (const { args, code } of [
-    { args: ["connections"], code: "EnvironmentRequired" },
-    { args: ["databases"], code: "EnvironmentRequired" },
-    { args: ["databases", "-e", "missing"], code: "EnvironmentNotFound" },
-    { args: ["connections", "-e", "constructor"], code: "EnvironmentNotFound" },
-  ]) {
-    const result = run(args);
-    assert.equal(result.status, 1, result.stderr);
-    const envelope = JSON.parse(result.stdout);
-    assert.equal(envelope.ok, false);
-    assert.equal(envelope.error.code, code);
-    assert.equal(result.stderr, "");
-  }
+  });
+  assert.doesNotMatch(result.stdout, /keyring|secretRef|fixture-01/);
+  assert(!existsSync(join(directory, "daemon")));
 });
 
 test("offline CLI reports catalog failures without reflecting their contents", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "runnel-error-envelope-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(join(directory, "catalog.json"), '{"uri":"mongodb://private-secret.invalid"}');
-  const result = spawnSync(process.execPath, [executable, "envs"], {
+  const result = spawnSync(process.execPath, [executable, "ls"], {
     env: { ...process.env, RUNNEL_HOME: directory },
     encoding: "utf8",
     timeout: 5000,
@@ -279,119 +277,47 @@ test("offline CLI reports catalog failures without reflecting their contents", (
   assert.doesNotMatch(result.stdout + result.stderr, /private-secret|mongodb:\/\//);
 });
 
-test("v1 reads preserve alias-only selection without writing and the next commit upgrades to v2", async (t) => {
-  const { readFileSync } = await import("node:fs");
-  const { updateCatalog } = await import("../dist/catalog-write.js");
-  const { resolveCatalogTarget } = await import("../dist/targets.js");
-  const directory = mkdtempSync(join(tmpdir(), "runnel-migrate-"));
+test("CLI refuses to read or write v1 and v2 catalogs and leaves their bytes intact", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "runnel-legacy-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "catalog.json");
-  const legacy = { ...fixture(), schemaVersion: 1 };
-  const before = JSON.stringify(legacy);
-  writeFileSync(path, before);
-  const loaded = await Effect.runPromise(readCatalog(directory));
-  assert.equal(loaded.schemaVersion, 2);
-  assert.deepEqual(loaded.environments, legacy.environments);
-  assert.equal(readFileSync(path, "utf8"), before);
-  assert.deepEqual(
-    resolveCatalogTarget(loaded, { env: "work" }),
-    Result.succeed({
-      env: "work",
-      db: "accounts",
-      connection: "primary",
-      database: "fixture_accounts",
-    })
-  );
-  const unmapped = resolveCatalogTarget(loaded, { env: "work", db: "unregistered" });
-  assert(Result.isFailure(unmapped) && unmapped.failure._tag === "DatabaseNotFound");
-  await Effect.runPromise(
-    updateCatalog(directory, (current) =>
-      Effect.succeed({
-        ...current,
-        settings: { ...current.settings, historyEnabled: false },
-      })
-    )
-  );
-  const committed = JSON.parse(readFileSync(path, "utf8"));
-  assert.equal(committed.schemaVersion, 2);
-  assert.deepEqual(committed.environments, legacy.environments);
-  // v1's exact version discriminator cannot accept the committed file.
-  assert.notEqual(committed.schemaVersion, legacy.schemaVersion);
-  writeFileSync(path, JSON.stringify({ ...committed, schemaVersion: 3 }));
-  const future = readFileSync(path, "utf8");
-  let updated = false;
-  const refused = await Effect.runPromise(
-    updateCatalog(directory, (current) => {
-      updated = true;
-      return Effect.succeed(current);
-    }).pipe(Effect.result)
-  );
-  assert(Result.isFailure(refused) && refused.failure.code === "CatalogInvalid");
-  assert.equal(updated, false);
-  assert.equal(readFileSync(path, "utf8"), future);
-});
-
-test("catalog validates default references and database metadata, including strict v1 decoding", async () => {
-  for (const environment of [
-    { ...fixture().environments.work, defaultConnection: "missing" },
-    { ...fixture().environments.work, defaultConnection: "constructor" },
-    {
-      ...fixture().environments.work,
-      connections: {
-        primary: {
-          provider: "mongodb",
-          secretRef: "keyring:runnel/fixture-01",
-          defaultDatabase: "bad.name",
-        },
-      },
-    },
-  ]) {
-    const result = await decode({ ...fixture(), environments: { work: environment } });
-    assert(Result.isFailure(result) && result.failure.code === "CatalogInvalid");
+  for (const schemaVersion of [1, 2]) {
+    const before = JSON.stringify({
+      schemaVersion,
+      environments: { private: { connections: {}, databases: {} } },
+    });
+    writeFileSync(path, before);
+    for (const args of [
+      ["ls"],
+      ["ls", "--refresh"],
+      ["add", "work"],
+      ["settings", "set", "--history-enabled", "false"],
+      ["list", "-e", "work"],
+    ]) {
+      const result = spawnSync(process.execPath, [executable, ...args], {
+        env: { ...process.env, RUNNEL_HOME: directory },
+        encoding: "utf8",
+        timeout: 5000,
+      });
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.stderr, "");
+      const envelope = JSON.parse(result.stdout);
+      assert.equal(envelope.error.code, "CatalogSetupRequired");
+      assert.match(envelope.error.message, /set up again/);
+      assert.equal(readFileSync(path, "utf8"), before);
+      assert(!existsSync(join(directory, "daemon")));
+    }
   }
-  const invalidLegacy = await decode({
-    ...fixture(),
-    schemaVersion: 1,
-    environments: {
-      work: { ...fixture().environments.work, defaultConnection: "primary" },
-    },
-  });
-  assert(Result.isFailure(invalidLegacy));
 });
 
-test("offline discovery reports default connection and URI database without enumerating databases", async (t) => {
-  const { discover } = await import("../dist/discovery.js");
-  const directory = mkdtempSync(join(tmpdir(), "runnel-default-discovery-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  writeFileSync(
-    join(directory, "catalog.json"),
-    JSON.stringify({
-      ...fixture(),
-      environments: {
-        local: {
-          defaultConnection: "primary",
-          connections: {
-            primary: {
-              provider: "mongodb",
-              secretRef: "keyring:runnel/synthetic",
-              defaultDatabase: "accounts",
-            },
-          },
-          databases: {},
-        },
-      },
-    })
-  );
-  assert.deepEqual(await Effect.runPromise(discover(directory, "connections", "local")), {
-    connections: [
-      { name: "primary", provider: "mongodb", default: true, defaultDatabase: "accounts" },
-    ],
+test("catalog validates timestamps for database discovery", async () => {
+  const input = fixture();
+  const connection = input.environments.work.connections.primary;
+  const result = await decode({
+    ...input,
+    environments: {
+      work: { connections: { primary: { ...connection, refreshedAt: "not-a-date" } } },
+    },
   });
-  assert.deepEqual(await Effect.runPromise(discover(directory, "databases", "local")), {
-    defaultConnection: "primary",
-    physicalDatabaseSelection: true,
-    defaultDatabase: "accounts",
-    databases: [],
-  });
-  assert(!existsSync(join(directory, "daemon")));
+  assert(Result.isFailure(result) && result.failure.code === "CatalogInvalid");
 });

@@ -12,32 +12,25 @@ Native MongoDB clients and pools stay in that worker. Work by name; a human
 registers connections and enters credentials through the hidden terminal prompt.
 Never ask for, print, pipe, or put a connection URI in arguments or script files.
 
-Discover the available names before choosing a target:
+Discover the available names before choosing a target.
 
 ```sh
-runnel envs
-runnel connections -e local
-runnel databases -e local
-runnel list -e local -d accounts
+runnel ls
+runnel list -e local -c primary -d accounts
 ```
 
-Use actual environment and connection names from discovery. Every database
-operation requires explicit `-e` or `--env`. With a default connection, `-d` or
-`--db` selects a physical MongoDB database without prior alias registration. A
-matching alias retains its original mapping. `--connection NAME` selects a
-physical database through that connection, bypassing aliases. Without `-d`, use
-the default connection's URI database, or the sole configured alias if there is
-no URI database. Explicit `--connection` uses only its own URI database when `-d`
-is omitted. `authSource` never selects the database. Ambiguity requires an
-explicit target. Legacy environments keep their original alias-only selection
-unless a default is explicitly configured.
+`runnel ls` reads the catalog offline. It shows each environment, its connections,
+providers and cached known databases. Use `runnel ls --refresh`
+to query every registered connection and update the cache. A failed refresh keeps the previous cache for that connection and adds
+`refreshError.code` to its entry. The command still returns the full tree and
+exits nonzero. A null `refreshedAt` means the cache has never been filled for
+the current credential.
 
-`databases` lists optional aliases and default metadata, not live MongoDB databases.
-An empty alias list does not mean there are no accessible physical databases.
-Use a physical database identified by the task; do not invent a target.
-Environment names group registrations; they do not guarantee different physical
-databases or isolation. Two aliases can point to the same database through
-different credentials. Collection metadata such as `info.readOnly` does not
+Omit `-e`, `-c` or `-d` only when there is exactly one choice at that level, counting only cached non-system databases for `-d`.
+Database inference excludes `admin`, `local` and `config`. Run `runnel ls --refresh`
+to learn unknown databases, or pass a database name explicitly. Environments
+group registrations and carry no isolation
+guarantee. Collection metadata such as `info.readOnly` does not
 describe the current database user's permissions. Do not infer permission to
 write from metadata or from a name such as `sandbox`.
 
@@ -53,7 +46,7 @@ result limits do not limit their side effects.
 
 Use `runnel help` for available commands and `runnel help <command>` or
 `runnel <command> --help` for exact options. For a management action, use
-`runnel help database rename` or `runnel database rename --help`. These help
+`runnel help connection remove` or `runnel connection remove --help`. These help
 commands need no operands, catalog, credentials, or database access.
 Offline details are available with `runnel guide query`, `runnel guide scripts`, `runnel guide errors`, and
 `runnel guide management`. `runnel guide all` prints the whole guide.
@@ -143,11 +136,10 @@ export default async function ({ db, args, connect, signal, bson }) {
 runnel run lookup.mjs -e local -d accounts --args-file args.json --timeout 30s
 ```
 
-`db` is the selected native MongoDB database. `connect` takes an explicit
-environment, optional database and optional connection, using the same target
-selection rules as the CLI.
+`db` is the selected native MongoDB database. `connect` takes an object with `env`, `connection` and `db`, using the same
+target selection rules as the CLI.
 
-An operation uses one catalog snapshot, including default selection and aliases first visited by later
+An operation uses one catalog snapshot, including connections first visited by later
 `connect()` calls. Catalog edits become visible on the next operation. Acquired
 handles keep their credentials until the operation finishes. A mapping change
 during credential recovery can return `TargetChanged`. Inspect possible writes
@@ -199,12 +191,10 @@ starting with a dash. Tokens after `--` are operands, including `--help`.
 Use `-e local` or `-elocal` for short options, or `--env=local` with an equals
 sign. `-e=local` selects the literal name `=local`.
 
-- `EnvironmentRequired` or `EnvironmentNotFound`: use `runnel envs`, then supply
-  an explicit configured `-e`. If no suitable target exists, have a human run
-  `runnel setup` in an interactive terminal.
-- Missing or ambiguous target: use `runnel connections -e <environment>` and
-  `runnel databases -e <environment>`. Select the physical `-d` through the default
-  connection, a configured alias, or explicit `--connection NAME -d DATABASE`.
+- Missing or unknown target. Run `runnel ls` and supply the configured `-e`,
+  `-c` and `-d` as needed. A human can register a connection with `runnel add`.
+- `CatalogSetupRequired`. Move the older catalog aside and set up again with
+  `runnel add ENV`.
 - `InputInvalid` or `InputTooLarge`: check command help, input shape, duration
   syntax, mutually exclusive flags, and file size. Files must be UTF-8 regular
   files or `-` for stdin.
@@ -215,9 +205,9 @@ sign. `-e=local` selects the literal name `=local`.
   `runnel daemon reset` before another attempt.
 - Credential or authentication failures: have the human check the registered
   connection, database-user permissions, and unlocked OS credential storage.
-  For `SecretNotFound` or rejected credentials, use `runnel connections -e ENV`
+  For `SecretNotFound` or rejected credentials, use `runnel ls`
   and have the human run `runnel connection rotate NAME -e ENV` in a terminal.
-  Retrying setup with the same name conflicts. Never request a URI or secret in
+  Never request a URI or secret in
   agent chat.
 
 An operation timeout, cancellation, worker failure, or lost connection does not
@@ -236,15 +226,10 @@ registration needs only an environment name and hidden URI. Explicit tests,
 discovery and credential replacement may contact MongoDB. No browser query or
 script editor is provided. Stop manager and Stop database daemon are separate.
 
-`runnel setup --env NAME` is for a human in an interactive terminal. One hidden
-URI prompt saves the environment's default connection. No alias, database list,
-connection label or repeated confirmation is required. Saving alone makes no
-MongoDB connection; `--test` explicitly requests a bounded ping before saving.
-URI syntax validation does not establish access. Bare `setup` asks the environment
-first. Setup cannot accept a URI through flags or piped stdin. It never replaces
-an existing connection. Additional connections use `setup --env NAME --connection
-LABEL`, optionally with `--default`. A human can replace an existing connection's
-credentials with `connection rotate LABEL -e NAME`.
+`runnel add ENV` asks a human for a connection string at one hidden terminal
+prompt. It saves the connection as `primary` without contacting MongoDB.
+The URI scheme determines the provider. Credentials go to OS storage.
+Use `runnel add ENV -c NAME` to choose the connection name.
 
 `runnel config` shows redacted configuration without URIs, secret references or
 credential-availability checks. `runnel settings` reads effective values, bounds
@@ -257,47 +242,33 @@ Idle settings apply at the next daemon start, script defaults to the next reques
 without `--timeout`, and history settings to new submissions. Settings writes do
 not restart services or interrupt active work; existing history remains.
 
-`runnel connection test NAME -e ENV` explicitly pings a registered connection in
-the worker without listing databases. `runnel connection databases NAME -e ENV`
-explicitly lists authorized databases, capped at 1000 with truncation. Listing
-permission may be denied even when known database operations work. These checks
-are bounded and never expose stored credentials. Config/settings/status reads do
-not start database work, check the vault or keep an idle worker alive.
-
-Manage catalog mappings with these commands when the task requires it:
+`runnel connection test NAME -e ENV` pings a connection and refreshes its known
+databases. `runnel connection databases NAME -e ENV` refreshes just that
+connection's database list. The provider may deny listing permission even when
+operations on a named database work.
 
 ```sh
-runnel database add reporting -e local --connection primary --database reports
-runnel database rename reporting -e local --to analytics
-runnel database remove analytics -e local
-runnel connection default primary -e local
 runnel connection remove primary -e local
+runnel environment remove local
 ```
 
-Alias changes never create, rename, or delete physical databases. Adding an alias
-does not verify database access. A connection with aliases cannot be removed;
-remove its aliases first. Removing the default clears it without promoting another
-connection. `connection default NAME -e ENV` explicitly selects one. Credential rotation is human-only: run
-`runnel connection rotate primary -e local` in an interactive terminal and enter
-the replacement URI at the hidden prompt. It preserves aliases and default connection selection, updates the URI database,
-and uses a bounded ping without listing databases. Subsequent
-operations use the new credentials; already active work can use the old handle.
-A `SecretCleanupFailed` warning means the catalog commit succeeded but an old
-credential could not be removed from OS storage; do not repeat the mutation.
+Removing a connection or environment removes its registrations and any credentials
+the catalog no longer references. To rotate a credential, run
+`runnel connection rotate NAME -e ENV` and enter the replacement at the hidden
+prompt. Rotation pings the replacement. A `SecretCleanupFailed` warning means the
+catalog commit succeeded and OS credential cleanup failed.
 
 ```sh
-runnel envs
-runnel connections -e local
-runnel databases -e local
+runnel ls
+runnel ls --refresh
 runnel history
 runnel daemon status
 runnel daemon reset
 runnel daemon stop
 ```
 
-Discovery and history use the local catalog without querying MongoDB or reading
-credentials. Connection discovery omits secret references. History contains
-sanitized operation outcomes, not query values, scripts, or returned documents.
+Discovery omits credential references. History records sanitized operation
+outcomes and configured environment and connection names.
 Treat a `HistoryUnavailable` warning separately from the database result.
 
 Database operations start a local daemon on demand. `daemon status`, `reset`,

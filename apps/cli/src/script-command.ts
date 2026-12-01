@@ -6,6 +6,7 @@ import { executeWithDaemon } from "./daemon-client.js";
 import type { DaemonResponse } from "./daemon-protocol.js";
 import { QueryError, readQueryInput } from "./query-input.js";
 import { prepareScript, type ScriptOperation } from "./script-runner.js";
+import { checkTarget } from "./targets.js";
 import { decodeOperation, failure, scriptMaximumTimeoutMs } from "./worker-protocol.js";
 
 export type ScriptValues = Partial<
@@ -31,8 +32,6 @@ export async function buildScriptRequest(
   defaultTimeoutMs = 300000,
   signal?: AbortSignal
 ): Promise<ScriptOperation> {
-  if (values.env === undefined)
-    throw new QueryError("EnvironmentRequired", "Specify an environment with -e or --env.");
   if (values.args !== undefined && values["args-file"] !== undefined)
     throw new QueryError("InputInvalid", "Choose --args or --args-file. Use file - for stdin.");
   signal?.throwIfAborted();
@@ -40,7 +39,7 @@ export async function buildScriptRequest(
     const request = decodeOperation({
       operation: "run",
       path: resolve(entry),
-      env: values.env,
+      ...(values.env === undefined ? {} : { env: values.env }),
       ...(values.db === undefined ? {} : { db: values.db }),
       ...(values.connection === undefined ? {} : { connection: values.connection }),
       ...(values.format === undefined ? {} : { format: values.format }),
@@ -75,8 +74,6 @@ export async function runScriptCommand(
   signal?: AbortSignal
 ): Promise<DaemonResponse> {
   try {
-    if (values.env === undefined)
-      return failure("EnvironmentRequired", "Specify an environment with -e or --env.");
     signal?.throwIfAborted();
     let timeout = 300000;
     if (values.timeout === undefined) {
@@ -84,6 +81,8 @@ export async function runScriptCommand(
       if (Result.isFailure(catalog)) return { ok: false, error: catalog.failure };
       timeout = catalog.success.settings.scriptTimeoutMs;
     }
+    const targetFailure = await checkTarget(directory, values);
+    if (targetFailure) return targetFailure;
     const request = await buildScriptRequest(entry, values, timeout, signal);
     return await executeWithDaemon(directory, request, signal);
   } catch (error) {

@@ -1,13 +1,12 @@
 # Runnel
 
 Runnel gives agents named access to MongoDB. A human registers an environment and a hidden
-connection URI once. Agents choose physical databases at operation time; optional
-aliases still work. Credentials stay in OS storage; agents use the
-names without handling connection strings.
+connection string once. Credentials stay in OS storage. Agents discover
+connections and select databases by name.
 
 ```sh
-runnel setup --env local           # one hidden URI prompt in a terminal
-runnel databases -e local
+runnel add local                  # one hidden connection string prompt
+runnel ls
 runnel find users -e local -d accounts --limit 10
 runnel guide                       # offline agent instructions
 ```
@@ -56,32 +55,22 @@ The repository is an npm workspace. `apps/cli` is the only published package,
 `src/providers/mongodb` holds the MongoDB connection parsing and pools. Biome
 rejects provider imports in core.
 
-MongoDB pools use one client per registered connection. Aliases share a client;
-independent registrations do not. Native driver handles stay inside the worker.
+MongoDB pools use one client per registered connection, shared by its databases. Native driver handles stay inside the worker.
 Only JSON application values cross IPC.
 
 The CLI uses a user-wide `catalog.json` (`$XDG_CONFIG_HOME/runnel` or
 `~/.config/runnel` on Linux; `%APPDATA%/runnel` on Windows; an absolute
-`RUNNEL_HOME` overrides it). Schema version 2 requires `settings.idleTimeoutMs`,
-`settings.scriptTimeoutMs`, and `environments`. Each environment holds
-`connections`, optional `defaultConnection`, and optional named `databases`
-represented by an empty mapping when no aliases are needed. Connections contain
-provider, a `keyring:runnel/<id>` secret reference, and an optional
-`defaultDatabase` from the URI path. `authSource` never selects the target database.
-No credential is stored in the file. Environment, connection and alias names use
-1-64 ASCII letters, digits, underscores, or hyphens, excluding `__proto__`,
-`constructor`, and `prototype`. Physical database names may contain Unicode and
-are validated against MongoDB's cross-platform restrictions and 63-byte limit.
+`RUNNEL_HOME` overrides it). Schema version 3 stores settings and named
+environments. Each environment contains named connections. Each connection records
+its provider, a credential reference, cached known databases, and the last
+successful refresh time. Environment and
+connection names use 1–64 ASCII letters, digits, underscores, or hyphens,
+excluding `__proto__`, `constructor`, and `prototype`.
 
-Version 1 catalogs remain readable with their original alias selection behavior.
-Reads never rewrite them or infer defaults. The next catalog mutation atomically
-writes version 2 under the catalog lock, preserving aliases, settings and secret
-references. Older Runnel binaries reject version 2 rather than discard its fields;
-unknown future versions also fail closed. After this upgrade, use a version 2
-compatible CLI. Stop the old daemon before switching installations. Downgrading
-the catalog in place is unsupported.
+If you have a version 1 or 2 catalog, move it aside and set up again with
+`runnel add`. Stop the old daemon before switching installations.
 
-`runnel config` returns redacted connection/alias metadata and effective settings,
+`runnel config` returns redacted environment and connection metadata and effective settings,
 without credentials or secret references. `runnel settings` reads settings;
 `runnel settings set` updates validated timeouts/history under the catalog lock.
 These reads/writes are offline and never start database work. See the

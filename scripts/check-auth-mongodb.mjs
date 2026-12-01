@@ -31,16 +31,30 @@ try {
     return envelope.data;
   };
   stage = "authenticated reads and BSON precision";
-  assert.equal(cli(["count", "orders", "-e", "readonly"]).count, 6);
-  const found = cli(["find", "orders", "-e", "readonly", "--filter", '{"customer":"Ada"}']);
+  assert.equal(cli(["count", "orders", "-e", "readonly", "-d", database]).count, 6);
+  const found = cli([
+    "find",
+    "orders",
+    "-e",
+    "readonly",
+    "-d",
+    database,
+    "--filter",
+    '{"customer":"Ada"}',
+  ]);
   assert.equal(found.documents.length, 3);
   assert.equal(found.documents[0].serial.$numberLong, "9007199254740993");
-  cli(["find", "orders", "-e", "readonly", "--format", "json"], "ResultPrecisionLoss");
+  cli(
+    ["find", "orders", "-e", "readonly", "-d", database, "--format", "json"],
+    "ResultPrecisionLoss"
+  );
   const total = cli([
     "aggregate",
     "orders",
     "-e",
     "readonly",
+    "-d",
+    database,
     "--pipeline",
     '[{"$match":{"status":"paid"}},{"$group":{"_id":null,"total":{"$sum":"$total"}}}]',
     "--format",
@@ -52,12 +66,21 @@ try {
     join(directory, "write.mjs"),
     'export default async ({db}) => await db.collection("attempts").insertOne({synthetic:true});\n'
   );
-  cli(["run", "write.mjs", "-e", "readonly"], "PermissionDenied");
+  cli(["run", "write.mjs", "-e", "readonly", "-d", database], "PermissionDenied");
   assert.equal(await client.db(database).collection("attempts").countDocuments(), 0);
-  cli(["run", "write.mjs", "-e", "sandbox"]);
+  cli(["run", "write.mjs", "-e", "sandbox", "-d", database]);
   assert.equal(await client.db(database).collection("attempts").countDocuments(), 1);
   cli(
-    ["aggregate", "orders", "-e", "readonly", "--pipeline", '[{"$out":"denied_output"}]'],
+    [
+      "aggregate",
+      "orders",
+      "-e",
+      "readonly",
+      "-d",
+      database,
+      "--pipeline",
+      '[{"$out":"denied_output"}]',
+    ],
     "PermissionDenied"
   );
   assert.equal(await client.db(database).collection("denied_output").countDocuments(), 0);
@@ -81,38 +104,25 @@ try {
     assert.equal(result.warning, undefined);
     const catalog = await fixture.Effect.runPromise(readCatalog(home));
     fixture.references.add(catalog.environments.sandbox.connections.primary.secretRef);
-    assert.equal(catalog.environments.sandbox.databases.shop.database, database);
   };
   const workerPid = cli(["daemon", "status"]).worker.pid;
   await rotate(fixture.uris.reader);
-  cli(["run", "write.mjs", "-e", "sandbox"], "PermissionDenied");
-  assert.equal(cli(["count", "orders", "-e", "sandbox"]).count, 6);
+  cli(["run", "write.mjs", "-e", "sandbox", "-d", database], "PermissionDenied");
+  assert.equal(cli(["count", "orders", "-e", "sandbox", "-d", database]).count, 6);
   await rotate(fixture.uris.writer);
-  cli(["run", "write.mjs", "-e", "sandbox"]);
+  cli(["run", "write.mjs", "-e", "sandbox", "-d", database]);
   assert.equal(await client.db(database).collection("attempts").countDocuments(), 2);
   assert.equal(cli(["daemon", "status"]).worker.pid, workerPid);
   stage = "catalog lifecycle without physical database changes";
-  cli([
-    "database",
-    "add",
-    "extra",
-    "-e",
-    "sandbox",
-    "--connection",
-    "primary",
-    "--database",
-    database,
-  ]);
-  cli(["database", "rename", "extra", "-e", "sandbox", "--to", "renamed"]);
-  assert.equal(cli(["count", "orders", "-e", "sandbox", "-d", "renamed"]).count, 6);
-  cli(["connection", "remove", "primary", "-e", "sandbox"], "ConnectionInUse");
-  cli(["database", "remove", "renamed", "-e", "sandbox"]);
+  assert.equal(cli(["count", "orders", "-e", "sandbox", "-d", database, "-c", "primary"]).count, 6);
   stage = "truncation and export";
   const exported = cli([
     "export",
     "many",
     "-e",
     "readonly",
+    "-d",
+    database,
     "--limit",
     "1000",
     "--output",
@@ -124,14 +134,14 @@ try {
   stage = "expired credential and recovery";
   await client.db(database).command({ updateUser: "reader", pwd: "expired-synthetic-password" });
   cli(["daemon", "reset"]);
-  cli(["count", "orders", "-e", "readonly"], "AuthenticationFailed");
-  assert.equal(cli(["count", "orders", "-e", "sandbox"]).count, 6);
+  cli(["count", "orders", "-e", "readonly", "-d", database], "AuthenticationFailed");
+  assert.equal(cli(["count", "orders", "-e", "sandbox", "-d", database]).count, 6);
   stage = "history redaction";
   const history = JSON.stringify(cli(["history"]).entries);
   for (const privateValue of [database, ...Object.values(fixture.uris), "Ada", "write.mjs"])
     assert(!history.includes(privateValue));
   process.stdout.write(
-    "Installed CLI authenticated reads, denied writes, rotation, pool refresh, alias lifecycle, BSON, truncation, expired credentials, recovery and history passed.\n"
+    "Installed CLI authenticated reads, denied writes, rotation, pool refresh, explicit database selection, BSON, truncation, expired credentials, recovery and history passed.\n"
   );
 } catch (error) {
   const fixtureStage = typeof error?.fixtureStage === "string" ? ` (${error.fixtureStage})` : "";

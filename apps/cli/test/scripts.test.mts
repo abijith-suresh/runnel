@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { createMongoPool } from "../dist/providers/mongodb/pool.js";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { BSON, MongoClient } from "mongodb";
 import { emptyCatalog } from "../dist/catalog.js";
 import { createOperationHistory, readHistory } from "../dist/history.js";
+import { createMongoPool } from "../dist/providers/mongodb/pool.js";
 import { createScriptRunner, prepareScript, type ScriptOperation } from "../dist/script-runner.js";
 import { credentialStore } from "../dist/secrets.js";
 import { workerOperations } from "../dist/worker-operations.js";
@@ -29,12 +29,26 @@ async function fixture(
     ...emptyCatalog(),
     environments: {
       local: {
-        connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/synthetic" } },
-        databases: { accounts: { connection: "primary", database: "physical_accounts" } },
+        connections: {
+          primary: {
+            refreshedAt: null,
+            knownDatabases: [],
+
+            provider: "mongodb",
+            secretRef: "keyring:runnel/synthetic",
+          },
+        },
       },
       other: {
-        connections: { primary: { provider: "mongodb", secretRef: "keyring:runnel/synthetic2" } },
-        databases: { analytics: { connection: "primary", database: "physical_analytics" } },
+        connections: {
+          primary: {
+            refreshedAt: null,
+            knownDatabases: [],
+
+            provider: "mongodb",
+            secretRef: "keyring:runnel/synthetic2",
+          },
+        },
       },
     },
   };
@@ -72,7 +86,13 @@ async function fixture(
       }
     }
   });
-  const request: ScriptOperation = { operation: "run", env: "local", path, timeoutMs: 300000 };
+  const request: ScriptOperation = {
+    operation: "run",
+    env: "local",
+    db: "physical_accounts",
+    path,
+    timeoutMs: 300000,
+  };
   return {
     directory,
     path,
@@ -97,7 +117,7 @@ test("scripts receive real native handles and BSON without driver imports, reuse
     t,
     `let calls=0; const handles=[];
 export default async ({db,args,connect,signal,bson}) => {
- const [a,b]=await Promise.all([connect({env:'other'}),connect({env:'local',db:'accounts'})]);
+ const [a,b]=await Promise.all([connect({env:'other',db:'physical_analytics'}),connect({env:'local',db:'accounts'})]);
  calls++; handles.push(db);
  return {calls, args, same:db.client===b.client, warm:handles.every(x=>x.client===db.client), other:a.databaseName, oid:new bson.ObjectId('000000000000000000000001'), long:bson.Long.fromString('9007199254740993'), live:!signal.aborted};
 }`
@@ -284,7 +304,7 @@ test("supervisor script deadlines start on dispatch, allow zero, and discard unc
 test("history records one script operation and excludes paths, args, script bodies, secondary targets and returned data", async (t) => {
   const f = await fixture(
     t,
-    "export default async({connect,args})=>{await connect({env:'other'});return {private:args};};"
+    "export default async({connect,args})=>{await connect({env:'other',db:'physical_analytics'});return {private:args};};"
   );
   const recorder = createOperationHistory(f.directory, f.operations);
   try {
@@ -297,7 +317,7 @@ test("history records one script operation and excludes paths, args, script bodi
     const entries = await readHistory(f.directory);
     assert.equal(entries.length, 1);
     assert.equal(entries[0]?.operation, "run");
-    assert.deepEqual(entries[0]?.targets, { env: "local", db: "accounts", connection: "primary" });
+    assert.deepEqual(entries[0]?.targets, { env: "local", connection: "primary" });
     const text = await readFile(join(f.directory, "history", "entries.json"), "utf8");
     for (const privateValue of [
       f.path,
