@@ -19,7 +19,7 @@ const targetMessages = {
   EnvironmentRequired: "Specify an environment with -e or --env.",
   EnvironmentNotFound: "The named environment is not configured. Run runnel ls.",
   DatabaseRequired:
-    "Specify a database with -d or set a default with runnel connection set-default.",
+    "Specify a database with -d or set a default with runnel connection default-db.",
   ConnectionRequired:
     "Specify a connection with -c or set a default with runnel connection default.",
   ConnectionNotFound: "The named connection is not configured. Run runnel ls.",

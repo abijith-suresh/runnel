@@ -92,7 +92,7 @@ try {
   assert.equal(await client.db(database).collection("attempts").countDocuments(), 2);
   assert.equal(cli(["daemon", "status"]).worker.pid, workerPid);
   stage = "catalog lifecycle without physical database changes";
-  cli(["connection", "set-default", "primary", "-e", "sandbox", "-d", database]);
+  cli(["connection", "default-db", database, "-e", "sandbox", "-c", "primary"]);
   assert.equal(cli(["count", "orders", "-e", "sandbox", "-c", "primary"]).count, 6);
   stage = "truncation and export";
   const exported = cli([

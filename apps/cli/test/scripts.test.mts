@@ -32,6 +32,7 @@ async function fixture(
         defaultConnection: "primary",
         connections: {
           primary: {
+            refreshedAt: null,
             knownDatabases: [],
             defaultDatabase: "physical_accounts",
             provider: "mongodb",
@@ -43,6 +44,7 @@ async function fixture(
         defaultConnection: "primary",
         connections: {
           primary: {
+            refreshedAt: null,
             knownDatabases: [],
             defaultDatabase: "physical_analytics",
             provider: "mongodb",

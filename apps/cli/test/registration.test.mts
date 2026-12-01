@@ -71,7 +71,7 @@ test("terminal stream errors reject safely and restore raw mode without revealin
     io[source].emit("error", new Error("synthetic-secret-bearing-error"));
     await assert.rejects(
       answer,
-      (error: unknown) => error instanceof PromptError && error.code === "SetupCancelled"
+      (error: unknown) => error instanceof PromptError && error.code === "PromptCancelled"
     );
     assert.equal(io.input.isRaw, false);
     assert.equal(io.written(), "URI: \n");
@@ -90,7 +90,7 @@ test("prompt progress aborts its action on Ctrl+C", async () => {
   process.emit("SIGINT");
   await assert.rejects(
     running,
-    (error: unknown) => error instanceof PromptError && error.code === "SetupCancelled"
+    (error: unknown) => error instanceof PromptError && error.code === "PromptCancelled"
   );
   assert.equal(aborted, true);
 });
@@ -107,7 +107,7 @@ test("add refuses piped input without creating any configuration", (t) => {
   });
   assert.equal(result.status, 1);
   assert.equal(result.stderr, "");
-  assert.equal(JSON.parse(result.stdout).error.code, "SetupTerminalRequired");
+  assert.equal(JSON.parse(result.stdout).error.code, "PromptTerminalRequired");
   assert(!result.stdout.includes(uri));
   assert(!existsSync(home));
 });

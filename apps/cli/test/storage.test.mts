@@ -86,6 +86,7 @@ test("writer refuses oversized catalogs without replacing the previous file", as
       {
         provider: "mongodb" as const,
         secretRef: `keyring:runnel/connection_${index}`,
+        refreshedAt: null,
         knownDatabases: [],
       },
     ])
@@ -233,7 +234,12 @@ test("cancellation waits for a credential and catalog commit to finish together"
                   environments: {
                     local: {
                       connections: {
-                        primary: { provider: "mongodb", secretRef, knownDatabases: [] },
+                        primary: {
+                          provider: "mongodb",
+                          secretRef,
+                          refreshedAt: null,
+                          knownDatabases: [],
+                        },
                       },
                     },
                   },

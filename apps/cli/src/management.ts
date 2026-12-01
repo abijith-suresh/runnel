@@ -136,7 +136,12 @@ export async function removeConnection(
             delete connections[input.connection];
             obsolete = connection.secretRef;
             const next = { ...current, connections };
-            if (next.defaultConnection === input.connection) delete next.defaultConnection;
+            if (next.defaultConnection === input.connection) {
+              const remaining = Object.keys(connections);
+              const promoted = remaining.length === 1 ? remaining[0] : undefined;
+              if (promoted === undefined) delete next.defaultConnection;
+              else next.defaultConnection = promoted;
+            }
             return next;
           }),
         expectedRevision
@@ -181,25 +186,38 @@ export async function removeEnvironment(
 
 export async function setDefaultDatabase(
   directory: string,
-  input: ConnectionTarget & { readonly database: string }
-): Promise<ManagementResult<typeof input>> {
+  input: { readonly env: string; readonly connection?: string; readonly database: string }
+): Promise<ManagementResult<ConnectionTarget & { readonly database: string }>> {
   return run(
     Effect.gen(function* () {
-      if (![input.env, input.connection].every(isCatalogName) || !isDatabaseName(input.database))
+      if (
+        !isCatalogName(input.env) ||
+        (input.connection !== undefined && !isCatalogName(input.connection)) ||
+        !isDatabaseName(input.database)
+      )
         return yield* Effect.fail(error("ManagementInvalid"));
+      let selected: string | undefined;
       yield* updateEnvironment(directory, input.env, (current) =>
         Effect.gen(function* () {
-          const connection = yield* connectionIn(current, input.connection);
+          const name = input.connection ?? current.defaultConnection;
+          if (name === undefined)
+            return yield* Effect.fail({
+              code: "ConnectionRequired",
+              message:
+                "Specify a connection with -c or set a default with runnel connection default.",
+            });
+          const connection = yield* connectionIn(current, name);
+          selected = name;
           return {
             ...current,
             connections: {
               ...current.connections,
-              [input.connection]: { ...connection, defaultDatabase: input.database },
+              [name]: { ...connection, defaultDatabase: input.database },
             },
           };
         })
       );
-      return input;
+      return { env: input.env, connection: selected!, database: input.database };
     })
   );
 }
@@ -305,6 +323,7 @@ async function replaceCredential(
               connection.defaultDatabase !== expected.defaultDatabase
             )
               return yield* Effect.fail(error("ConnectionChanged"));
+            const defaultDatabase = parsed.data.defaultDatabase ?? connection.defaultDatabase;
             return {
               ...current,
               connections: {
@@ -313,9 +332,8 @@ async function replaceCredential(
                   provider: connection.provider,
                   secretRef: reference,
                   knownDatabases: [],
-                  ...(parsed.data.defaultDatabase === undefined
-                    ? {}
-                    : { defaultDatabase: parsed.data.defaultDatabase }),
+                  refreshedAt: null,
+                  ...(defaultDatabase === undefined ? {} : { defaultDatabase }),
                 },
               },
             };
@@ -366,7 +384,7 @@ export async function rotateConnection(
   try {
     const prompt = suppliedPrompt ?? terminalPrompt();
     prompt.write(`Rotate connection ${input.connection} in environment ${input.env}.\n`);
-    const uri = await prompt.ask("Replacement MongoDB connection URI (hidden)", { hidden: true });
+    const uri = await prompt.ask("Replacement connection string", { hidden: true });
     return await replaceCredential(directory, input, uri, loaded.data, {
       ...dependencies,
       inspect: (value) =>
@@ -387,9 +405,9 @@ export async function rotateConnection(
         error: {
           code: cause.code,
           message:
-            cause.code === "SetupTerminalRequired"
+            cause.code === "PromptTerminalRequired"
               ? "Connection rotation requires interactive stdin and stderr terminals. Credentials cannot be supplied through arguments or piped input."
-              : cause.code === "SetupInputTooLong"
+              : cause.code === "PromptInputTooLong"
                 ? "Rotation input exceeds the 16 KiB limit. The connection was not changed."
                 : "Connection rotation cancelled. The connection was not changed.",
         },
@@ -439,7 +457,11 @@ export async function inspectConnection(
             ...current,
             connections: {
               ...current.connections,
-              [input.connection]: { ...connection, knownDatabases: [...new Set(databases)].sort() },
+              [input.connection]: {
+                ...connection,
+                knownDatabases: [...new Set(databases)].sort(),
+                refreshedAt: new Date().toISOString(),
+              },
             },
           };
         })

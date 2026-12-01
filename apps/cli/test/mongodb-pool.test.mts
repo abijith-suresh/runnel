@@ -129,13 +129,14 @@ test("offline URI parsing distinguishes its default database from authSource", a
   for (const [uri, database] of [
     ["mongodb://user:synthetic@host.invalid/accounts?authSource=admin", "accounts"],
     ["mongodb://host.invalid/?authSource=admin", undefined],
+    ["mongodb://host.invalid/admin?AUTHSOURCE=admin", "admin"],
     ["mongodb+srv://cluster.invalid/reports?authSource=auth", "reports"],
     ["mongodb://host.invalid/%E6%9D%B1%E4%BA%AC", "東京"],
     ["mongodb://[::1]:27017/accounts", "accounts"],
     ["mongodb://host.invalid:65535,other.invalid:27017/accounts", "accounts"],
     ["mongodb://%2Ftmp%2Frunnel-fixture.sock/accounts", "accounts"],
   ] as const)
-    assert.equal(mongoConnectionDatabase(uri), database);
+    assert.equal(mongoConnectionDatabase(uri).defaultDatabase, database);
   for (const uri of [
     "https://host.invalid",
     "mongodb://",

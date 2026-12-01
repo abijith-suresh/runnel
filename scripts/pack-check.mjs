@@ -168,7 +168,7 @@ try {
   });
   assert.equal(noninteractiveAdd.status, 1);
   assert.equal(noninteractiveAdd.stderr, "");
-  assert.equal(JSON.parse(noninteractiveAdd.stdout).error.code, "SetupTerminalRequired");
+  assert.equal(JSON.parse(noninteractiveAdd.stdout).error.code, "PromptTerminalRequired");
   const daemonHome = join(temporary, "pack-daemon");
   const daemonCli = (args) =>
     spawnSync(process.execPath, [executable, ...args], {

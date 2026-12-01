@@ -8,8 +8,8 @@ export interface SetupPrompt {
   readonly color: boolean;
 }
 export class PromptError extends Error {
-  readonly code: "SetupTerminalRequired" | "SetupCancelled" | "SetupInputTooLong";
-  constructor(code: "SetupTerminalRequired" | "SetupCancelled" | "SetupInputTooLong") {
+  readonly code: "PromptTerminalRequired" | "PromptCancelled" | "PromptInputTooLong";
+  constructor(code: "PromptTerminalRequired" | "PromptCancelled" | "PromptInputTooLong") {
     super(code);
     this.code = code;
   }
@@ -27,7 +27,7 @@ export function terminalPrompt(
   output: TerminalOutput = process.stderr
 ): SetupPrompt {
   if (!input.isTTY || !output.isTTY || !input.setRawMode)
-    throw new PromptError("SetupTerminalRequired");
+    throw new PromptError("PromptTerminalRequired");
   const color = process.env["NO_COLOR"] === undefined && process.env["TERM"] !== "dumb";
   const paint = (value: string, code: string) =>
     color ? `\u001b[${code}m${value}\u001b[0m` : value;
@@ -59,7 +59,7 @@ export function terminalPrompt(
           const interruptedWork = new Promise<never>((_resolve, reject) => {
             onInterrupt = () => {
               controller.abort();
-              reject(new PromptError("SetupCancelled"));
+              reject(new PromptError("PromptCancelled"));
             };
             process.once("SIGINT", onInterrupt);
           });
@@ -101,9 +101,9 @@ export function terminalPrompt(
         };
         const bound = (chunk: string | Buffer) => {
           bytes += Buffer.byteLength(chunk);
-          if (bytes > 16384) finish(new PromptError("SetupInputTooLong"));
+          if (bytes > 16384) finish(new PromptError("PromptInputTooLong"));
         };
-        const failed = () => finish(new PromptError("SetupCancelled"));
+        const failed = () => finish(new PromptError("PromptCancelled"));
         input.on("data", bound);
         input.once("error", failed);
         output.once("error", failed);

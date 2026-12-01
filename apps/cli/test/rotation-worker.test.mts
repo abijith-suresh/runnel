@@ -29,6 +29,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
           defaultConnection: "primary",
           connections: {
             primary: {
+              refreshedAt: null,
               knownDatabases: [],
               defaultDatabase: "physical_shop",
               provider: "mongodb",

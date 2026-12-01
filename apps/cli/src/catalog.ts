@@ -16,6 +16,9 @@ const name = Schema.String.check(Schema.isPattern(namePattern));
 const connection = Schema.Struct({
   provider: name,
   defaultDatabase: Schema.optionalKey(Schema.String.check(Schema.isPattern(databasePattern))),
+  refreshedAt: Schema.NullOr(
+    Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/))
+  ),
   knownDatabases: Schema.Array(Schema.String.check(Schema.isPattern(databasePattern))),
   secretRef: Schema.String.check(Schema.isPattern(/^keyring:runnel\/[A-Za-z0-9_-]{1,128}$/)),
 });

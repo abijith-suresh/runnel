@@ -1,7 +1,7 @@
 import { ConnectionString } from "mongodb-connection-string-url";
 
 /** Syntax validation only. No native client, DNS lookup, authentication or enumeration. */
-export function mongoConnectionDatabase(uri: string): string | undefined {
+export function mongoConnectionDatabase(uri: string) {
   try {
     const parsed = new ConnectionString(uri);
     // ConnectionString parses the host list but leaves TCP ports unchecked.
@@ -21,7 +21,9 @@ export function mongoConnectionDatabase(uri: string): string | undefined {
     decodeURIComponent(parsed.username);
     decodeURIComponent(parsed.password);
     const database = decodeURIComponent(parsed.pathname.slice(1));
-    return database || undefined;
+    if (database === "admin" && !parsed.searchParams.has("authSource"))
+      return { note: "admin treated as the authentication database; no default database set" };
+    return database ? { defaultDatabase: database } : {};
   } catch {
     throw new Error("The MongoDB connection string is invalid.");
   }

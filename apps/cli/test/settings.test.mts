@@ -29,6 +29,7 @@ const catalog = () => ({
           provider: "mongodb",
           secretRef: "keyring:runnel/synthetic-private-reference",
           defaultDatabase: "accounts",
+          refreshedAt: null,
           knownDatabases: [],
         },
       },
@@ -73,7 +74,13 @@ test("configuration whitelists settings and named metadata without reading crede
       name: "local",
       defaultConnection: "primary",
       connections: [
-        { name: "primary", provider: "mongodb", defaultDatabase: "accounts", knownDatabases: [] },
+        {
+          name: "primary",
+          provider: "mongodb",
+          defaultDatabase: "accounts",
+          refreshedAt: null,
+          knownDatabases: [],
+        },
       ],
     },
   ]);

@@ -60,7 +60,12 @@ function fixture(t: TestContext) {
               local: {
                 defaultConnection: "primary",
                 connections: {
-                  primary: { provider: "mongodb", secretRef: reference, knownDatabases: [] },
+                  primary: {
+                    provider: "mongodb",
+                    secretRef: reference,
+                    refreshedAt: null,
+                    knownDatabases: [],
+                  },
                 },
               },
             },
@@ -156,7 +161,12 @@ test("shared secret references in other environments survive rotation and remova
             ...catalog.environments,
             other: {
               connections: {
-                shared: { provider: "mongodb", secretRef: reference, knownDatabases: [] },
+                shared: {
+                  provider: "mongodb",
+                  secretRef: reference,
+                  refreshedAt: null,
+                  knownDatabases: [],
+                },
               },
             },
           },
@@ -233,7 +243,7 @@ test("cancelled, invalid and rejected rotation input leaves the original credent
   const f = fixture(t);
   await f.seed();
   const before = f.text();
-  for (const code of ["SetupCancelled", "SetupInputTooLong", "SetupTerminalRequired"] as const) {
+  for (const code of ["PromptCancelled", "PromptInputTooLong", "PromptTerminalRequired"] as const) {
     failure(
       await rotateConnection(f.directory, target, input(new PromptError(code)).prompt, {
         secrets: f.secrets,
@@ -419,7 +429,7 @@ test("credential deletion holds the catalog writer lock through its reference ch
   assert.equal(writerEntered, true);
 });
 
-test("default selection validates connections and removal clears it without promoting another", async (t) => {
+test("default selection validates connections and removal promotes a sole remaining connection", async (t) => {
   const { defaultConnection } = await import("../dist/management.js");
   const { registerConnection } = await import("../dist/registration.js");
   const f = fixture(t);
@@ -443,11 +453,11 @@ test("default selection validates connections and removal clears it without prom
   assert.equal((await f.catalog()).environments[envName]?.defaultConnection, "primary");
   assert((await removeConnection(f.directory, target, f.secrets)).ok);
   const env = (await f.catalog()).environments[envName];
-  assert.equal(env?.defaultConnection, undefined);
+  assert.equal(env?.defaultConnection, "other");
   assert.deepEqual(Object.keys(env?.connections ?? {}), ["other"]);
 });
 
-test("rotation updates or clears URI database metadata and preserves default selection", async (t) => {
+test("rotation uses a supplied database and preserves a configured default when the path is empty", async (t) => {
   const { registerConnection } = await import("../dist/registration.js");
   const f = fixture(t);
   await Effect.runPromise(
@@ -463,8 +473,10 @@ test("rotation updates or clears URI database metadata and preserves default sel
   );
   for (const [uri, database] of [
     [`${replacement}/new_database?authSource=auth`, "new_database"],
-    [replacement, undefined],
+    [`${replacement}/?authSource=admin`, "chosen_database"],
   ] as const) {
+    if (database === "chosen_database")
+      assert((await setDefaultDatabase(f.directory, { ...target, database })).ok);
     assert(
       (
         await rotateConnection(f.directory, target, input(uri).prompt, {

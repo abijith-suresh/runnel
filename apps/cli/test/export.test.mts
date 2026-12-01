@@ -215,6 +215,7 @@ test("CLI exports resolve relative destinations, read stdin filters and record o
             primary: {
               provider: "mongodb",
               secretRef: "keyring:runnel/export-test",
+              refreshedAt: null,
               knownDatabases: [],
               defaultDatabase: "physical",
             },

@@ -11,11 +11,11 @@ const unused = async () => {
 const fake = {
   name: "fake",
   schemes: ["fake"],
-  validateConnection: () => undefined,
+  validateConnection: () => ({}),
   test: async (target) => assert.match(await target.credential(), /alternate-private-value/),
   async listDatabases(target) {
     await this.test(target);
-    return { databases: ["fake_db"], truncated: false };
+    return { databases: [], truncated: false };
   },
   listCollections: unused,
   describe: unused,

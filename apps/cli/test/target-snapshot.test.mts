@@ -28,8 +28,18 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       local: {
         defaultConnection: "primary",
         connections: {
-          primary: { provider: "mongodb", secretRef: "keyring:runnel/old", knownDatabases: [] },
-          other: { provider: "mongodb", secretRef: "keyring:runnel/base", knownDatabases: [] },
+          primary: {
+            provider: "mongodb",
+            secretRef: "keyring:runnel/old",
+            refreshedAt: null,
+            knownDatabases: [],
+          },
+          other: {
+            provider: "mongodb",
+            secretRef: "keyring:runnel/base",
+            refreshedAt: null,
+            knownDatabases: [],
+          },
         },
       },
     },

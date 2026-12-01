@@ -23,7 +23,7 @@ Usage:
   runnel ui [--open]
   runnel settings [get | set --idle-timeout-ms <n> --script-timeout-ms <n> --history-enabled true|false]
   runnel connection rotate | remove | default | test | databases <name> -e <environment>
-  runnel connection set-default <name> -e <environment> -d <database>
+  runnel connection default-db <database> -e <environment> [-c <connection>]
   runnel environment remove <name>
   runnel history
   runnel list -e <environment> [-c <connection>] [-d <database>]
@@ -138,10 +138,10 @@ const commands: Record<string, CommandDefinition> = {
   },
   connection: {
     usage:
-      "connection rotate | remove | default | set-default | test | databases <name> -e <environment> [options]",
+      "connection rotate | remove | default | test | databases <name> -e <environment> [options]",
     options: ["env"],
-    actions: ["rotate", "remove", "default", "set-default", "test", "databases"],
-    actionOptions: { "set-default": ["db"] },
+    actions: ["rotate", "remove", "default", "default-db", "test", "databases"],
+    actionOptions: { "default-db": ["connection"] },
     operand: "connection name",
   },
   environment: {
@@ -230,7 +230,7 @@ function commandHelp(command: string, definition: CommandDefinition, action?: st
       "rotate                     Replace a credential through a hidden prompt",
       "remove                     Remove a connection and its stored credential",
       "default                    Select the environment's default connection",
-      "set-default                Set the connection's default database",
+      "default-db                Set the connection's default database",
       "test                       Ping the connection and refresh known databases",
       "databases                  Refresh known databases for this connection"
     );
@@ -252,11 +252,13 @@ function commandHelp(command: string, definition: CommandDefinition, action?: st
       : ["find", "aggregate", "export"].includes(command)
         ? "\nResults are bounded to 1000 documents and 512 KiB. Check data.truncated and\ndata.truncationReason before treating them as complete. Export is not a backup.\n"
         : command === "add"
-          ? "\nEnter the connection string at one hidden interactive prompt. Saving is offline.\nWithout -c, Runnel registers the environment with a default connection named primary.\n"
+          ? "\nEnter the connection string at one hidden interactive prompt. Saving is offline.\nThe first connection becomes the default. Its name is primary unless you supply -c.\n"
           : "";
   const usage =
     command === "connection" && action !== undefined
-      ? `connection ${action} <name> -e <environment>${action === "set-default" ? " -d <database>" : ""}`
+      ? action === "default-db"
+        ? "connection default-db <database> -e <environment> [-c <connection>]"
+        : `connection ${action} <name> -e <environment>`
       : definition.usage;
   return `Runnel ${command}\n\nUsage:\n  runnel ${usage}\n\nOptions:\n  ${options.join("\n  ")}\n${details}\nOffline agent instructions: runnel guide. Bundled skill: runnel skill path.\n`;
 }
@@ -324,8 +326,11 @@ async function main(): Promise<number> {
         Number(choices !== undefined) +
         Number(!helpCommand && definition.operand !== undefined);
   if (positionals.length > maximum) return fail("Unexpected operand.");
-  if (!wantsHelp && definition?.operand !== undefined && positionals.length < maximum)
-    return fail(`Missing ${definition.operand} operand.`);
+  if (!wantsHelp && definition?.operand !== undefined && positionals.length < maximum) {
+    const operand =
+      command === "connection" && positionals[1] === "default-db" ? "database" : definition.operand;
+    return fail(`Missing ${operand} operand.`);
+  }
   if (wantsHelp || (positionals.length === 0 && !values.version)) {
     process.stdout.write(
       command === undefined || definition === undefined
@@ -415,7 +420,9 @@ async function main(): Promise<number> {
     command === "ls"
   ) {
     const { catalogDirectory } = await import("./catalog.js");
-    let result: import("./management.js").ManagementResult<unknown>;
+    let result:
+      | import("./management.js").ManagementResult<unknown>
+      | Awaited<ReturnType<typeof import("./discovery.js").listCatalog>>;
     try {
       const directory = catalogDirectory();
       if (command === "ls") {
@@ -446,20 +453,12 @@ async function main(): Promise<number> {
             case "default":
               result = await management.defaultConnection(directory, input);
               break;
-            case "set-default":
-              result =
-                values.db === undefined
-                  ? {
-                      ok: false,
-                      error: {
-                        code: "DatabaseRequired",
-                        message: "Specify a database with -d or --db.",
-                      },
-                    }
-                  : await management.setDefaultDatabase(directory, {
-                      ...input,
-                      database: values.db,
-                    });
+            case "default-db":
+              result = await management.setDefaultDatabase(directory, {
+                env: values.env,
+                database: name,
+                ...(values.connection === undefined ? {} : { connection: values.connection }),
+              });
               break;
             case "test":
             case "databases":
@@ -481,7 +480,8 @@ async function main(): Promise<number> {
       };
     }
     process.stdout.write(`${JSON.stringify(result)}\n`);
-    if (result.ok && result.warning) process.stderr.write(`${result.warning.message}\n`);
+    if (result.ok && "warning" in result && result.warning)
+      process.stderr.write(`${result.warning.message}\n`);
     return result.ok ? 0 : 1;
   }
   if (command === "run") {

@@ -120,14 +120,14 @@ test("syntax recovery distinguishes failures, redacts arguments, and never waits
 });
 
 test("help verb prints management action usage without catalog access", () => {
-  const result = run(["help", "connection", "set-default"]);
+  const result = run(["help", "connection", "default-db"]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
   assert.match(
     result.stdout,
-    /runnel connection set-default <name> -e <environment> -d <database>/
+    /runnel connection default-db <database> -e <environment> \[-c <connection>\]/
   );
-  assert(!result.stdout.includes("--connection"));
+  assert(result.stdout.includes("--connection"));
 });
 
 test("double dash and JSON option values retain their argument meaning", (t) => {

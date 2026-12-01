@@ -74,6 +74,32 @@ test("CLI registers offline, refreshes MongoDB and a fake provider through IPC, 
       data: { env: "work", connection: "primary", provider: "mongodb", defaultDatabase: "app" },
     });
     assert.equal((await run(["add", "work"], { status: 1 })).error.code, "ConnectionNameConflict");
+    const adminNote = "admin treated as the authentication database; no default database set";
+    assert.deepEqual(
+      (
+        await run(["add", "fresh", "-c", "reporting"], {
+          answer: "mongodb://fixture:admin-private-value@synthetic.invalid/admin",
+        })
+      ).data,
+      { env: "fresh", connection: "reporting", provider: "mongodb", note: adminNote }
+    );
+    assert.equal((await run(["ls"])).data.environments[0].defaultConnection, "reporting");
+    await run(["add", "fresh"], { answer: primary });
+    assert.equal((await run(["ls"])).data.environments[0].defaultConnection, "reporting");
+    await run(["add", "fresh", "-c", "third"], { answer: alternate });
+    await run(["connection", "remove", "reporting", "-e", "fresh"]);
+    assert.equal((await run(["ls"])).data.environments[0].defaultConnection, undefined);
+    assert.equal(
+      (await run(["connection", "default-db", "chosen", "-e", "fresh"], { status: 1 })).error.code,
+      "ConnectionRequired"
+    );
+    await run(["connection", "default-db", "chosen", "-e", "fresh", "-c", "third"]);
+    await run(["connection", "default", "primary", "-e", "fresh"]);
+    await run(["connection", "remove", "primary", "-e", "fresh"]);
+    const remaining = (await run(["ls"])).data.environments[0];
+    assert.equal(remaining.defaultConnection, "third");
+    assert.equal(remaining.connections[0].defaultDatabase, "chosen");
+    await run(["environment", "remove", "fresh"]);
     await run(["add", "work", "-c", "warehouse"], { answer: alternate });
     await run(["add", "blocked"], { answer: denied });
     assert(!existsSync(join(home, "daemon")));
@@ -99,42 +125,69 @@ test("CLI registers offline, refreshes MongoDB and a fake provider through IPC, 
     // The test fixture supplies a second provider without adding it to production wiring.
     catalog.environments.work.connections.warehouse.provider = "fake";
     await writeFile(path, JSON.stringify(catalog));
-    const cached = (known: [string[], string[]]) => ({
+    const cached = (known: [string[], string[]], refreshed: boolean) => ({
       name: "work",
       defaultConnection: "primary",
       connections: [
-        { name: "primary", provider: "mongodb", defaultDatabase: "app", knownDatabases: known[0] },
+        {
+          name: "primary",
+          provider: "mongodb",
+          defaultDatabase: "app",
+          knownDatabases: known[0],
+          refreshedAt: refreshed ? MatchDate : null,
+        },
         {
           name: "warehouse",
           provider: "fake",
           defaultDatabase: "warehouse",
           knownDatabases: known[1],
+          refreshedAt: refreshed ? MatchDate : null,
         },
       ],
     });
+    const MatchDate = /^\d{4}-\d{2}-\d{2}T.*Z$/;
+    const checkRefreshed = (env: { connections: { refreshedAt: string }[] }) => {
+      const actual = {
+        ...env,
+        connections: env.connections.map((connection) => {
+          assert.match(connection.refreshedAt, MatchDate);
+          return { ...connection, refreshedAt: MatchDate };
+        }),
+      };
+      assert.deepEqual(actual, cached([["app", "reporting"], []], true));
+    };
     const offline = await run(["ls"]);
-    assert.deepEqual(offline.data.environments[1], cached([[], []]));
+    assert.deepEqual(offline.data.environments[1], cached([[], []], false));
     assert(!existsSync(join(home, "daemon")));
 
     daemon = await startDaemon(home, { workerEntrypoint: worker });
-    const failure = await run(["ls", "--refresh"], { status: 1 });
-    assert.equal(failure.error.code, "PermissionDenied");
-    assert.deepEqual(
-      (await run(["ls"])).data.environments[1],
-      cached([["app", "reporting"], ["fake_db"]])
-    );
+    const partial = await run(["ls", "--refresh"], { status: 1 });
+    assert.equal(partial.ok, false);
+    assert.equal(partial.error, undefined);
+    assert.equal(partial.data.environments.length, 2);
+    const [blocked, work] = partial.data.environments;
+    assert.deepEqual(blocked, {
+      ...offline.data.environments[0],
+      connections: [
+        {
+          ...offline.data.environments[0].connections[0],
+          refreshError: { code: "PermissionDenied" },
+        },
+      ],
+    });
+    checkRefreshed(work);
+    assert.deepEqual((await run(["ls"])).data.environments, [offline.data.environments[0], work]);
     await run(["environment", "remove", "blocked"]);
-    assert.deepEqual((await run(["ls", "--refresh"])).data.environments, [
-      cached([["app", "reporting"], ["fake_db"]]),
-    ]);
+    const refreshed = await run(["ls", "--refresh"]);
+    assert.equal(refreshed.ok, true);
+    checkRefreshed(refreshed.data.environments[0]);
     const beforeTest = JSON.parse(await readFile(path, "utf8"));
     beforeTest.environments.work.connections.primary.knownDatabases = [];
+    beforeTest.environments.work.connections.primary.refreshedAt = null;
     await writeFile(path, JSON.stringify(beforeTest));
     await run(["connection", "test", "primary", "-e", "work"]);
-    assert.deepEqual((await run(["ls"])).data.environments, [
-      cached([["app", "reporting"], ["fake_db"]]),
-    ]);
-    await run(["connection", "set-default", "primary", "-e", "work", "-d", "chosen"]);
+    checkRefreshed((await run(["ls"])).data.environments[0]);
+    await run(["connection", "default-db", "chosen", "-e", "work"]);
     assert.equal((await run(["list", "-e", "work"])).data.collections[0].name, "chosen");
     assert.equal(
       (await run(["list", "-e", "work", "-c", "primary", "-d", "uncached"])).data.db,

@@ -23,7 +23,7 @@ runnel guide
 
 `runnel help`, `--help`, `-h`, and no arguments show the available commands.
 Use `runnel help find` or `runnel find --help` for command options, and
-`runnel help connection set-default` for a management action. Help needs no operands,
+`runnel help connection default-db` for a management action. Help needs no operands,
 catalog, or database access, but still checks supplied syntax. `--version` or
 `-v` prints the installed version.
 
@@ -41,9 +41,11 @@ starting with a dash. Short options accept `-e local` or `-elocal`; use
 
 `runnel ls` shows all environments, connections, providers, default databases,
 and cached known databases in one offline result. `runnel ls --refresh` contacts
-each registered connection and updates its cache. If one refresh fails, its
-previous cache remains and the command reports the error. Successful refreshes
-still update their caches.
+each registered connection and updates its cache. Each connection's `refreshedAt`
+is the last successful refresh time, or `null`
+for a new credential. If any refresh fails, the command exits nonzero and still
+returns the full tree. Failed connections keep their cache and get
+`refreshError.code`. Successful refreshes update their caches.
 
 Every database operation requires `-e` or `--env`. Omit `-c` to select the default
 connection and omit `-d` to use that connection's default database. You can select
@@ -132,7 +134,9 @@ asking for input. No HTTP server or browser query/script editor is included.
 Run `runnel add local` in an interactive terminal and enter the connection string
 at the hidden prompt. Runnel saves a default connection named `primary` in
 `local`. It detects MongoDB from the URI scheme and reads the optional default
-database from the path. The `authSource` option is for authentication only.
+database from the path. The `authSource` option is for authentication only. A path
+of `/admin` without
+`authSource` is treated as the authentication database, leaving the default unset.
 Saving stores the credential in the OS vault and commits the catalog offline.
 
 Use `runnel add local -c reporting` for an additional connection. To replace
@@ -147,7 +151,7 @@ Linux requires an unlocked Secret Service store and a session D-Bus connection.
 Change an existing connection's credentials with `runnel connection rotate primary
 -e local`. A human enters the replacement URI in a hidden interactive terminal
 prompt. Runnel checks the connection with a bounded ping, preserves the default connection selection,
-updates the default database from the URI, commits a new credential
+uses the new URI's database when present, commits a new credential
 reference, then removes the old credential when no registration references it.
 A concurrent connection change rejects the rotation instead of overwriting it.
 If old-credential cleanup fails after the commit, the result stays successful
@@ -173,15 +177,15 @@ names and reports truncation. Listing can fail with `PermissionDenied` when the
 credential can still access a named database.
 
 ```sh
-runnel connection set-default primary -e local -d accounts
+runnel connection default-db accounts -e local
 runnel connection remove primary -e local
 runnel environment remove local
 ```
 
 Setting the default database changes the catalog offline. Removal deletes
-registrations and credentials that the catalog no longer references. Removing
-the default connection clears that selection. Set a replacement with
-`runnel connection default NAME -e ENV`.
+registrations and credentials that the catalog no longer references. Removing the default promotes a sole remaining connection. With several
+remaining connections, set a replacement with `runnel connection default NAME -e ENV`.
+Use `-c NAME` with `connection default-db` to select a specific connection.
 
 ## Querying a named database
 

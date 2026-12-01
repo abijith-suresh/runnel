@@ -63,7 +63,8 @@ The CLI uses a user-wide `catalog.json` (`$XDG_CONFIG_HOME/runnel` or
 `RUNNEL_HOME` overrides it). Schema version 3 stores settings and named
 environments. Each environment contains named connections and an optional
 default connection. Each connection records its provider, a credential reference,
-an optional default database, and cached known databases. Environment and
+an optional default database, cached known databases, and the last successful
+refresh time. Environment and
 connection names use 1–64 ASCII letters, digits, underscores, or hyphens,
 excluding `__proto__`, `constructor`, and `prototype`.
 

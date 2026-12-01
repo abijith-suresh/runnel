@@ -12,7 +12,6 @@ type Registration = {
   readonly connection: string;
   readonly uri: string;
   readonly makeDefault?: boolean;
-  readonly requireEmptyEnvironment?: boolean;
 };
 type RegistrationError = { readonly code: string; readonly message: string };
 const invalidNames = () => ({
@@ -29,7 +28,7 @@ const shippedProviders: readonly RegistrationProvider[] = [mongoRegistration];
 export function validateConnection(
   uri: string,
   providers = shippedProviders
-): Effect.Effect<{ provider: string; defaultDatabase?: string }, RegistrationError> {
+): Effect.Effect<{ provider: string; defaultDatabase?: string; note?: string }, RegistrationError> {
   return Effect.gen(function* () {
     if (!uri || Buffer.byteLength(uri, "utf8") > 16384)
       return yield* Effect.fail({
@@ -47,11 +46,12 @@ export function validateConnection(
       });
     return yield* Effect.try({
       try: () => {
-        const database = provider.validateConnection(uri);
+        const { defaultDatabase: database, note } = provider.validateConnection(uri);
         if (database !== undefined && !isDatabaseName(database))
           throw new Error("Invalid database");
         return {
           provider: provider.name,
+          ...(note === undefined ? {} : { note }),
           ...(database === undefined ? {} : { defaultDatabase: database }),
         };
       },
@@ -70,8 +70,7 @@ function registrationEnvironment(
   const current = Object.hasOwn(catalog.environments, input.env)
     ? catalog.environments[input.env]!
     : { connections: {} };
-  return (input.requireEmptyEnvironment && Object.keys(current.connections).length > 0) ||
-    Object.hasOwn(current.connections, input.connection)
+  return Object.hasOwn(current.connections, input.connection)
     ? Effect.fail(conflict())
     : Effect.succeed(current);
 }
@@ -87,7 +86,7 @@ export function registerConnection(
     if (![input.env, input.connection].every(isCatalogName))
       return yield* Effect.fail(invalidNames());
     yield* registrationEnvironment(yield* readCatalog(directory), input);
-    const registration = yield* validateConnection(input.uri);
+    const { note, ...registration } = yield* validateConnection(input.uri);
     return yield* secrets.withStored(input.uri, (reference) =>
       updateCatalog(
         directory,
@@ -99,13 +98,16 @@ export function registerConnection(
                 ...catalog.environments,
                 [input.env]: {
                   ...current,
-                  ...(input.makeDefault ? { defaultConnection: input.connection } : {}),
+                  ...(input.makeDefault || Object.keys(current.connections).length === 0
+                    ? { defaultConnection: input.connection }
+                    : {}),
                   connections: {
                     ...current.connections,
                     [input.connection]: {
                       ...registration,
                       secretRef: reference,
                       knownDatabases: [],
+                      refreshedAt: null,
                     },
                   },
                 },
@@ -113,7 +115,14 @@ export function registerConnection(
             }))
           ),
         expectedRevision
-      ).pipe(Effect.map(() => ({ env: input.env, connection: input.connection, ...registration })))
+      ).pipe(
+        Effect.map(() => ({
+          env: input.env,
+          connection: input.connection,
+          ...registration,
+          ...(note === undefined ? {} : { note }),
+        }))
+      )
     );
   });
 }
@@ -126,7 +135,7 @@ export function registerEnvironment(
 ) {
   return registerConnection(
     directory,
-    { ...input, connection: "primary", makeDefault: true, requireEmptyEnvironment: true },
+    { ...input, connection: "primary", makeDefault: true },
     secrets,
     expectedRevision
   );
@@ -142,8 +151,6 @@ export async function addConnection(
   const input = {
     env,
     connection: name ?? "primary",
-    makeDefault: name === undefined,
-    requireEmptyEnvironment: name === undefined,
   };
   try {
     if (![env, input.connection].every(isCatalogName))
@@ -166,9 +173,9 @@ export async function addConnection(
   } catch (error) {
     if (error instanceof PromptError) {
       const message =
-        error.code === "SetupTerminalRequired"
+        error.code === "PromptTerminalRequired"
           ? "runnel add requires an interactive terminal for the hidden connection string prompt."
-          : error.code === "SetupInputTooLong"
+          : error.code === "PromptInputTooLong"
             ? "The connection string exceeds the 16 KiB limit."
             : "Connection registration cancelled.";
       return { ok: false as const, error: { code: error.code, message } };

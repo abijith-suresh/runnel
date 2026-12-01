@@ -19,6 +19,7 @@ async function fixture() {
         defaultConnection: "primary",
         connections: {
           primary: {
+            refreshedAt: null,
             knownDatabases: [],
             defaultDatabase: "physical_accounts",
             provider: "mongodb",

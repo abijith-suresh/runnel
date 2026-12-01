@@ -32,6 +32,7 @@ async function fixture(scriptTimeoutMs = 300000) {
           defaultConnection: "primary",
           connections: {
             primary: {
+              refreshedAt: null,
               knownDatabases: [],
               defaultDatabase: "physical_accounts",
               provider: "mongodb",

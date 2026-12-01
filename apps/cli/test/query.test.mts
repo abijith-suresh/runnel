@@ -709,6 +709,7 @@ test("worker sanitizes permission errors after closing the query cursor", async 
           defaultConnection: "primary",
           connections: {
             primary: {
+              refreshedAt: null,
               knownDatabases: [],
               defaultDatabase: "physical_accounts",
               provider: "mongodb",

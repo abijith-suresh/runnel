@@ -171,8 +171,8 @@ Windows credential storage. Set an absolute private `RUNNEL_HOME` for an
 isolated catalog, and stop the test daemon before changing it.
 
 ```sh
-runnel setup --env local
-runnel databases -e local
+runnel add local
+runnel ls
 runnel find users -e local -d sandbox --limit 10
 runnel daemon stop
 ```

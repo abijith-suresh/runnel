@@ -21,8 +21,10 @@ runnel list -e local -c primary -d accounts
 
 `runnel ls` reads the catalog offline. It shows each environment, its connections,
 providers, default databases and cached known databases. Use `runnel ls --refresh`
-to query every registered connection and update the cache. A failed refresh
-returns an error and keeps the previous cache for that connection.
+to query every registered connection and update the cache. A failed refresh keeps the previous cache for that connection and adds
+`refreshError.code` to its entry. The command still returns the full tree and
+exits nonzero. A null `refreshedAt` means the cache has never been filled for
+the current credential.
 
 Every database operation requires `-e` or `--env`. Omit `-c` to use the
 environment's default connection and omit `-d` to use that connection's default
@@ -44,7 +46,7 @@ result limits do not limit their side effects.
 
 Use `runnel help` for available commands and `runnel help <command>` or
 `runnel <command> --help` for exact options. For a management action, use
-`runnel help connection set-default` or `runnel connection set-default --help`. These help
+`runnel help connection default-db` or `runnel connection default-db --help`. These help
 commands need no operands, catalog, credentials, or database access.
 Offline details are available with `runnel guide query`, `runnel guide scripts`, `runnel guide errors`, and
 `runnel guide management`. `runnel guide all` prints the whole guide.
@@ -228,8 +230,9 @@ script editor is provided. Stop manager and Stop database daemon are separate.
 `runnel add ENV` asks a human for a connection string at one hidden terminal
 prompt. It saves the default connection as `primary` without contacting the
 database. The URI scheme determines the provider and its path sets the optional
-default database. Credentials go to OS storage. Use `runnel add ENV -c NAME` for
-an additional connection.
+default database. A bare `/admin` path without `authSource` leaves the default
+unset. Credentials go to OS storage. Use `runnel add ENV -c NAME` to choose the
+connection name. The first connection is the environment's default.
 
 `runnel config` shows redacted configuration without URIs, secret references or
 credential-availability checks. `runnel settings` reads effective values, bounds
@@ -249,17 +252,18 @@ operations on a named database work.
 
 ```sh
 runnel connection default primary -e local
-runnel connection set-default primary -e local -d accounts
+runnel connection default-db accounts -e local
 runnel connection remove primary -e local
 runnel environment remove local
 ```
 
 Removing a connection or environment removes the registration and any credentials
-the catalog no longer references. Removing the default connection clears that
-selection. Set a new one with `runnel connection default NAME -e ENV`. To rotate
+the catalog no longer references. Removing the default promotes a sole remaining connection. With several
+remaining connections, select one with `runnel connection default NAME -e ENV`.
+Use `-c NAME` with `connection default-db` to select a specific connection. To rotate
 a credential, a human can run `runnel connection rotate NAME -e ENV` and enter the
 replacement at the hidden prompt. Rotation pings the replacement and updates the
-default database from its URI. A `SecretCleanupFailed` warning means the catalog
+default database when the replacement URI supplies one. A `SecretCleanupFailed` warning means the catalog
 commit succeeded but OS credential cleanup failed.
 
 ```sh

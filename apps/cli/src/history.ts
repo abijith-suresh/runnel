@@ -71,8 +71,21 @@ const errorCodes = [
   "ScriptStopped",
   "ScriptScopeEnded",
   "OperationFailed",
+  "InspectionFailed",
+  "ConnectionChanged",
+  "ManagementUnavailable",
+  "CatalogBusy",
+  "CatalogTooLarge",
+  "CatalogChanged",
+  "DaemonUnavailable",
+  "DaemonStopping",
+  "DaemonAuthenticationFailed",
+  "DaemonStateInvalid",
 ] as const;
 const errorCodeSet = new Set<string>(errorCodes);
+export function registeredErrorCode(code: string): (typeof errorCodes)[number] {
+  return errorCodeSet.has(code) ? (code as (typeof errorCodes)[number]) : "OperationFailed";
+}
 const name = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/));
 const entrySchema = Schema.Struct({
   timestamp: Schema.String,
@@ -265,9 +278,7 @@ export function createOperationHistory(
         ? { status: "success" }
         : {
             status: "error",
-            code: (errorCodeSet.has(result.error.code)
-              ? result.error.code
-              : "OperationFailed") as (typeof errorCodes)[number],
+            code: registeredErrorCode(result.error.code),
           },
     };
     // History must not stall application results or graceful stop behind an external lock.
