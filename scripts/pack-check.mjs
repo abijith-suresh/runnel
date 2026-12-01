@@ -181,14 +181,38 @@ try {
     const absent = daemonCli(["daemon", "status"]);
     assert.equal(absent.status, 0, absent.stderr);
     assert.deepEqual(JSON.parse(absent.stdout), { ok: true, data: { running: false } });
-    const target = daemonCli(["list", "-e", "unknown"]);
+    const target = daemonCli(["list", "-e", "unknown", "-c", "primary", "-d", "accounts"]);
     assert.equal(target.status, 1, target.stderr);
     assert.equal(JSON.parse(target.stdout).error.code, "EnvironmentNotFound");
     writeFileSync(join(consumer, "packed-script.mjs"), "export default async () => true;\n");
     for (const args of [
-      ["find", "users", "-e", "unknown", "--filter", "{}"],
-      ["export", "users", "-e", "unknown", "--output", "packed-users.ejson"],
-      ["run", "packed-script.mjs", "-e", "unknown", "--args", "{}", "--timeout", "0"],
+      ["find", "users", "-e", "unknown", "-c", "primary", "-d", "accounts", "--filter", "{}"],
+      [
+        "export",
+        "users",
+        "-e",
+        "unknown",
+        "-c",
+        "primary",
+        "-d",
+        "accounts",
+        "--output",
+        "packed-users.ejson",
+      ],
+      [
+        "run",
+        "packed-script.mjs",
+        "-e",
+        "unknown",
+        "-c",
+        "primary",
+        "-d",
+        "accounts",
+        "--args",
+        "{}",
+        "--timeout",
+        "0",
+      ],
     ]) {
       const query = daemonCli(args);
       assert.equal(query.status, 1, query.stderr);
