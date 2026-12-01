@@ -266,7 +266,7 @@ test("a lost result reports an unknown outcome and never replays the submitted r
     assert(!JSON.stringify(result).includes(descriptor.token));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (dirname(descriptor.endpoint) !== runtime)
+    if (process.platform !== "win32" && dirname(descriptor.endpoint) !== runtime)
       await rm(dirname(descriptor.endpoint), { recursive: true, force: true });
     await cleanup();
   }
