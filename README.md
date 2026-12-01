@@ -90,12 +90,9 @@ MIT. See [LICENSE](LICENSE).
 Run `runnel ui`, then use the terminal's one-use pairing link within 60 seconds.
 `runnel ui --open` explicitly opens it in the default browser. The installed CLI
 ships the static assets and fonts; no Vite server or frontend build runs at startup.
-The manager shows registrations, settings and server status without reading the
-vault or opening a database. Register an environment with only its name and a
-hidden URI. Test, discovery and credential replacement are explicit live actions.
-
-Stop manager closes the HTTP listener and revokes browser sessions. Close database
-pools interrupts active and queued database work and leaves the manager open.
-The next database command can reopen the pools. `runnel server stop` shuts down
-both interfaces. See [CLI usage](apps/cli/README.md#local-human-manager) for pairing
+Add a connection with an environment, a hidden connection string and a name;
+saving tests it. Each connection shows its host, status and known databases, with
+Test, Replace credential, Rename and Remove. Activity lists recent agent
+operations. Settings covers idle timeouts, history size, theme and Stop server.
+See [CLI usage](apps/cli/README.md#local-human-manager) for pairing
 and recovery details.

@@ -56,6 +56,18 @@ export function validateConnection(
   });
 }
 
+/** Display host for a validated connection string, or undefined when it cannot be read. */
+export function connectionHost(uri: string, providers = shippedProviders): string | undefined {
+  const scheme = uri.match(/^([a-z][a-z\d+.-]*):\/\//i)?.[1]?.toLowerCase();
+  const provider = providers.find((item) => scheme !== undefined && item.schemes.includes(scheme));
+  try {
+    const host = provider?.host?.(uri);
+    return host && !/[@/?\s]/.test(host) && host.length <= 512 ? host : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function registrationEnvironment(
   catalog: Catalog,
   input: Omit<Registration, "uri">

@@ -4,8 +4,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { daemonCommand } from "./daemon-client.js";
+import { credentialStore } from "./secrets.js";
 import {
+  createManagerMemory,
   type ManagerDependencies,
+  managerActivity,
   managerConfiguration,
   managerOperation,
 } from "./ui-operations.js";
@@ -120,6 +123,8 @@ export async function startManager(directory: string, options: ManagerOptions = 
   const pairingMs = duration(options.pairingTimeoutMs, 60 * 1000);
   const sessions = new Map<string, number>();
   const pairing = new Map<string, number>();
+  const memory = createManagerMemory();
+  const secrets = options.secrets ?? credentialStore();
   let origin = "";
   let stopping = false;
   let closing: Promise<void> | undefined;
@@ -223,9 +228,15 @@ export async function startManager(directory: string, options: ManagerOptions = 
     }
     options.onActivity?.();
     if (path === "/api/configuration" && req.method === "GET") {
-      const config = await managerConfiguration(directory);
+      const config = await managerConfiguration(directory, memory, secrets);
       if (config.ok) json(res, 200, config.data);
       else fail(res, config.error.code === "CatalogSetupRequired" ? 409 : 500, config.error.code);
+      return;
+    }
+    if (path === "/api/activity" && req.method === "GET") {
+      const activity = await managerActivity(directory);
+      if (activity.ok) json(res, 200, activity.data);
+      else fail(res, 500, activity.error.code);
       return;
     }
     if (path === "/api/status" && req.method === "GET") {
@@ -250,7 +261,13 @@ export async function startManager(directory: string, options: ManagerOptions = 
       return;
     }
     touch();
-    const result = await managerOperation(directory, operation, controller.signal, options);
+    const result = await managerOperation(
+      directory,
+      operation,
+      controller.signal,
+      { ...options, secrets },
+      memory
+    );
     if (result.ok) {
       json(res, 200, {
         ok: true,
@@ -264,9 +281,14 @@ export async function startManager(directory: string, options: ManagerOptions = 
             }
           : {}),
       });
-      if (operation.action === "stopManager")
+      if (operation.action === "stopServer")
         setImmediate(() => {
-          void stop();
+          void (async () => {
+            await (options.stopServer?.() ?? daemonCommand(directory, "stop")).catch(
+              () => undefined
+            );
+            await stop();
+          })();
         });
     } else fail(res, result.error.code === "CatalogChanged" ? 409 : 400, result.error.code);
   }

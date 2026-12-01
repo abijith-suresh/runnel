@@ -81,6 +81,8 @@ assert.deepEqual(settingsResult.settings, {
   poolIdleTimeoutMs: 2000,
   scriptTimeoutMs: 45000,
   historyEnabled: false,
+  historyLimit: 1000,
+  theme: "system",
 });
 const configuration = cli(["config"]);
 assert.equal(configuration.settings.scriptTimeoutMs, 45000);

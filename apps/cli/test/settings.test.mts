@@ -51,6 +51,8 @@ test("settings and redacted configuration reads are offline and do not create mi
     poolIdleTimeoutMs: 300000,
     scriptTimeoutMs: 300000,
     historyEnabled: true,
+    historyLimit: 1000,
+    theme: "system",
   });
   const config = await Effect.runPromise(getConfiguration(home));
   assert.deepEqual(config.environments, []);
@@ -191,6 +193,8 @@ test("CLI settings parse exact milliseconds/booleans and reject unsupported or p
     poolIdleTimeoutMs: 300000,
     scriptTimeoutMs: 12345,
     historyEnabled: false,
+    historyLimit: 1000,
+    theme: "system",
   });
   const before = readFileSync(join(home, "catalog.json"), "utf8");
   for (const args of [

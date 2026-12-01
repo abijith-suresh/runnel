@@ -4,10 +4,12 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "preserve",
-    "jsxImportSource": "solid-js",
+    "jsxImportSource": "@solidjs/web",
     "noEmit": true,
+    // The kit passes optional props straight through to Kobalte.
+    "exactOptionalPropertyTypes": false,
     "types": ["vite/client"],
     "lib": ["ES2024", "DOM", "DOM.Iterable"]
   },
-  "include": ["*.ts", "*.tsx"]
+  "include": ["*.ts", "*.tsx", "screens"]
 }

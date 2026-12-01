@@ -231,7 +231,7 @@ test("UI pairing and assets come from the CLI server and a session holds it open
   const stopped = await fetch(`${url.origin}/api/operation`, {
     ...options,
     headers: { ...headers, ...options.headers },
-    body: JSON.stringify({ action: "stopManager" }),
+    body: JSON.stringify({ action: "stopServer" }),
   });
   assert.equal(stopped.status, 200);
   await waitFor(async () => (await readDaemonState(directory)) === undefined);

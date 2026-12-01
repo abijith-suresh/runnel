@@ -26,8 +26,14 @@ export function validateMongoConnection(uri: string) {
   }
 }
 
+/** The host list alone, for telling connections apart. Never user, password, path or options. */
+export function mongoHost(uri: string) {
+  return new ConnectionString(uri).hosts.join(",");
+}
+
 export const mongoRegistration = {
   name: "mongodb",
   schemes: ["mongodb", "mongodb+srv"],
   validateConnection: validateMongoConnection,
+  host: mongoHost,
 } as const;

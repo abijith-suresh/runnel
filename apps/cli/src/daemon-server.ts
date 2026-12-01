@@ -230,6 +230,7 @@ export async function startDaemon(
         pid: process.pid,
         version: descriptor.version,
         protocol: descriptor.protocol,
+        rssBytes: process.memoryUsage.rss(),
         worker: { ...activity, ...(pid === undefined ? {} : { pid }) },
       },
     };
@@ -243,10 +244,7 @@ export async function startDaemon(
             lastActivity = Date.now();
             armIdle();
           },
-          closePools: async () => {
-            await worker.reset();
-            return { ok: true, data: { stopped: true } };
-          },
+          stopServer: () => stop?.() ?? Promise.resolve(),
           execute: async (_directory, request, signal) => {
             inFlight++;
             if (poolIdle) clearTimeout(poolIdle);

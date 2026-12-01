@@ -26,7 +26,7 @@ only published package, `@abijith-suresh/runnel`. Its internal modules live unde
 | `src/core/` | Provider-independent target selection. Biome rejects provider imports here. |
 | `src/providers/mongodb/` | MongoDB connection parsing and server-owned client pools. |
 | `src/` | Catalog, background server, script worker, manager and the `runnel` executable. |
-| `ui/` | The Solid manager page, bundled by Vite into `dist/ui`. |
+| `ui/` | The browser UI, built on `@runnel/ui` and bundled by Vite into `dist/ui`. The kit is compiled in; the package never imports it. |
 
 `packages/ui` is `@runnel/ui`, the private UI kit that the local UI and the site
 build from. It is never published on its own:

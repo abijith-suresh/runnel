@@ -20,9 +20,24 @@ const busy = (): CatalogWriteError => ({
   message: "Another process is updating the catalog. Retry shortly.",
 });
 
-/** Opaque snapshot for management clients. Never expose the underlying secret references. */
-export const catalogRevision = (catalog: Catalog): string =>
-  createHash("sha256").update(JSON.stringify(catalog)).digest("hex");
+/**
+ * Opaque snapshot for management clients. Never expose the underlying secret references.
+ * The known-database cache is left out: a connection test or `ls --refresh` elsewhere does not
+ * make a page's rename, remove or settings change stale.
+ */
+export const catalogRevision = (catalog: Catalog): string => {
+  const environments = Object.entries(catalog.environments).map(([name, env]) => [
+    name,
+    Object.entries(env.connections).map(([connection, entry]) => [
+      connection,
+      entry.provider,
+      entry.secretRef,
+    ]),
+  ]);
+  return createHash("sha256")
+    .update(JSON.stringify([catalog.schemaVersion, catalog.settings, environments]))
+    .digest("hex");
+};
 
 /** Catalog commits and obsolete-secret cleanup must hold the same lock. */
 export async function acquireCatalogLock(directory: string) {

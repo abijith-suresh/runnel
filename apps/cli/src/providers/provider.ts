@@ -9,6 +9,8 @@ export interface RegistrationProvider {
   readonly name: string;
   readonly schemes: readonly string[];
   validateConnection(uri: string): void;
+  /** Host names only, for display. Must never include credentials or options. */
+  host?(uri: string): string;
 }
 
 export interface ProviderConnection {

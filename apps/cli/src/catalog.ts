@@ -30,6 +30,10 @@ const settings = Schema.Struct({
   poolIdleTimeoutMs: Schema.optionalKey(timeout),
   scriptTimeoutMs: timeout,
   historyEnabled: Schema.optionalKey(Schema.Boolean),
+  historyLimit: Schema.optionalKey(
+    Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 10, maximum: 1000 }))
+  ),
+  theme: Schema.optionalKey(Schema.Literals(["system", "dark", "light"])),
 });
 const catalogSchema = Schema.Struct({
   schemaVersion: Schema.Literal(3),
