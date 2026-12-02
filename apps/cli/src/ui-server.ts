@@ -255,6 +255,10 @@ export async function startManager(directory: string, options: ManagerOptions = 
         fail(res, 400, "RequestInvalid");
         return;
       }
+      if (controller.signal.aborted) {
+        fail(res, 408, "OperationCancelled");
+        return;
+      }
       touch();
       const result = await managerBrowse(directory, browse, controller.signal, options);
       json(res, result.ok ? 200 : 400, result);

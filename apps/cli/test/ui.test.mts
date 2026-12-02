@@ -7,10 +7,11 @@ import test, { type TestContext } from "node:test";
 import * as Effect from "effect/Effect";
 import { BSON } from "mongodb";
 import { readCatalog } from "../dist/catalog.js";
-import { daemonCommand } from "../dist/daemon-client.js";
+import { daemonCommand, executeWithDaemon, managerLink } from "../dist/daemon-client.js";
 import { startDaemon } from "../dist/daemon-server.js";
-import { appendHistory } from "../dist/history.js";
+import { appendHistory, readHistory } from "../dist/history.js";
 import type { Provider } from "../dist/providers/provider.js";
+import { registerConnection } from "../dist/registration.js";
 import { credentialStore } from "../dist/secrets.js";
 import { setSettings } from "../dist/settings.js";
 import {
@@ -1031,4 +1032,86 @@ test("the browser lists, finds, pages and counts through MongoDB and a fake prov
     executed.every((operation) => (browseOperations as readonly string[]).includes(operation))
   );
   for (const text of texts) assert.doesNotMatch(text, /browse-user|browse-password|mongodb:\/\//);
+});
+
+test("browsing in the UI is not recorded in history; the same query from the CLI is", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "runnel-browse-history-"));
+  const values = new Map<string, string>();
+  const secrets = credentialStore(async (key) => ({
+    async setPassword(value) {
+      values.set(key, value);
+    },
+    async getPassword() {
+      return values.get(key);
+    },
+    async deleteCredential() {
+      return values.delete(key);
+    },
+  }));
+  const list = <T,>(items: T[]) => ({
+    async *[Symbol.asyncIterator]() {
+      yield* items;
+    },
+    next: async () => items[0] ?? null,
+    close: async () => {},
+  });
+  const pool = {
+    database: async () => ({
+      admin: () => ({ listDatabases: async () => ({ databases: [{ name: "app" }] }) }),
+      listCollections: () => list([{ name: "users", type: "collection" }]),
+      collection: () => ({
+        find: () => list([{ name: "ada" }]),
+        aggregate: () => list([{ count: new BSON.Int32(1) }]),
+      }),
+    }),
+    close: async () => {},
+  };
+  await Effect.runPromise(
+    registerConnection(home, { env: "work", connection: "main", uri: syntheticUri }, secrets)
+  );
+  const daemon = await startDaemon(home, {
+    openOperations: async () => workerOperations(home, pool as never, secrets),
+  });
+  t.after(async () => {
+    await daemon.stop();
+    await rm(home, { recursive: true, force: true });
+  });
+  const opened = await managerLink(home);
+  assert(opened.ok && "url" in opened.data);
+  const link = new URL(opened.data.url);
+  const post = (path: string, body: unknown, token?: string) =>
+    fetch(link.origin + path, {
+      method: "POST",
+      headers: {
+        Origin: link.origin,
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  const session = await post("/api/session", { code: link.hash.slice(6) });
+  const { token } = (await session.json()) as { token: string };
+  const target = { env: "work", connection: "main" };
+  const query = { ...target, db: "app", collection: "users", filter: "{}" };
+  for (const body of [
+    { action: "databases", ...target },
+    { action: "collections", ...target, db: "app" },
+    { action: "find", ...query, limit: 20, skip: 0 },
+    { action: "count", ...query },
+  ]) {
+    const response = await post("/api/browse", body, token);
+    assert.equal(response.status, 200, await response.text());
+  }
+  assert.deepEqual(await readHistory(home), []);
+  const cli = await executeWithDaemon(home, {
+    operation: "find",
+    ...query,
+    format: "ejson",
+    limit: 20,
+  });
+  assert.equal(cli.ok, true);
+  assert.deepEqual(
+    (await readHistory(home)).map((entry) => entry.operation),
+    ["find"]
+  );
 });

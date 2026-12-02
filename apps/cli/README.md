@@ -420,9 +420,11 @@ read/write approval gate.
 **Browse** picks a connection and database, lists collections, and runs a find
 (filter, sort, limit) or a count. It sends the same `list`, `find` and `count`
 operations as the CLI, with the same document and 512 KiB bounds, and shows
-documents as canonical EJSON. Next and Previous page with `skip`; a truncated
-page says whether it stopped at the limit or the byte budget. Listing databases
-refreshes the connection's known databases, as Test does. The browser API
+documents as relaxed EJSON, keeping a type wrapper wherever a plain value would
+lose precision. Next and Previous page with `skip`; a truncated page says
+whether it stopped at the limit or the byte budget, and Next steps past a single
+document too large to show. Listing databases refreshes the connection's known
+databases, as Test does. Browsing is not recorded in history. The browser API
 accepts no pipeline, script, export or write operation.
 
 **Activity** lists recent agent operations by name and result. **Settings**

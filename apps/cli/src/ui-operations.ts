@@ -14,6 +14,8 @@ import { type ManagerOperation, managerError } from "./ui-protocol.js";
 export type ManagerDependencies = {
   readonly secrets?: ReturnType<typeof credentialStore>;
   readonly execute?: typeof executeWithDaemon;
+  /** Runs a browser read without recording it in history. Defaults to execute. */
+  readonly read?: typeof executeWithDaemon;
   readonly status?: () => ReturnType<typeof daemonCommand>;
   /** Stops the whole background server. Defaults to the IPC stop command. */
   readonly stopServer?: () => Promise<unknown>;
@@ -131,7 +133,7 @@ export async function managerBrowse(
   signal: AbortSignal,
   dependencies: ManagerDependencies
 ) {
-  const execute = dependencies.execute ?? executeWithDaemon;
+  const execute = dependencies.read ?? dependencies.execute ?? executeWithDaemon;
   if (input.action === "databases") {
     // Queries name only known databases, so listing them refreshes what the catalog knows.
     const result = await management.inspectConnection(directory, input, true, signal, execute);
