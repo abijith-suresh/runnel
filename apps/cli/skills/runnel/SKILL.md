@@ -135,8 +135,9 @@ export default async function ({ db, args, connect, signal, bson }) {
 runnel run lookup.mjs -e local -d accounts --args-file args.json --timeout 30s
 ```
 
-`db` is the selected native MongoDB database. `connect` takes an object with `env`, `connection` and `db`, using the same
-target selection rules as the CLI.
+`db` wraps the native MongoDB handle and hides connection internals. Use
+standard MongoDB methods, filters, pipelines, and BSON values.
+`connect({ env, connection, db })` uses the same target selection as the CLI.
 
 An operation uses one catalog snapshot, including connections first visited by later
 `connect()` calls. Catalog edits become visible on the next operation. Acquired
@@ -149,31 +150,27 @@ no separate driver install is needed for these injected helpers. Script imports
 otherwise follow Node module resolution from the script's location. Scripts
 execute with the worker user's OS and database permissions.
 
-Choose `--args` or `--args-file`; `--args-file -` reads stdin. Arguments default
-to `{}` and accept plain JSON up to 256 KiB. EJSON-looking argument objects stay
-plain data. Construct BSON values inside the script, for example
+Arguments after `--` arrive as an array of strings. For structured arguments,
+choose `--args` or `--args-file`. A file of `-` reads stdin. Arguments default
+to `{}` and have a 256 KiB limit. EJSON-looking argument objects stay plain data. Construct BSON values inside the script, for example
 `bson.Long.fromString(args.sequence)` when passing a large integer as a string.
 
-Await all work and pass `signal` to driver operations that support it. Return
-bounded data, not handles or cursors. Results appear in `data.value` and have a
+Await all work and pass `signal` to driver operations that support it.
+Runnel closes the script's clients and stops its thread when the operation ends. Return bounded data. Results appear in `data.value` and have a
 512 KiB cap. Top-level `undefined` becomes `null`; nested `undefined` is rejected.
 Use `null` or omit missing properties. Console output from the worker is discarded.
 
 The default deadline comes from `settings.scriptTimeoutMs`, initially five
 minutes. `--timeout` accepts one integer with one unit, such as `1500ms`, `30s`,
 `5m`, or `1h`; `0` disables it. Use `150s` instead of `2m30s`. The maximum is
-2147483547 ms. Queue waiting is separate from the active deadline.
+2147483547 ms. The deadline includes time spent waiting in the queue.
 
 Scripts stay attached to the CLI. Interruption or client loss cancels their
 work without replay. Cancellation, timeout, worker reset, or disconnection can
 leave writes committed with their outcome unknown. Do not automatically rerun
 a script that may have written data. Inspect database state first.
 
-Modules are cached in the persistent worker. After editing a previously loaded
-entry, an imported dependency, or a failed import, use `runnel server reset`
-before running it again. Entry changes can report `ScriptChanged`. Reset drops
-modules and pools and interrupts active and queued work without replay, so
-coordinate it with any other work using this catalog.
+Each operation loads the entry and its imports fresh.
 
 ## Errors
 
@@ -200,8 +197,8 @@ sign. `-e=local` selects the literal name `=local`.
 - `ResultPrecisionLoss`: choose canonical `--format ejson`.
 - `ResultTooLarge` or `ResultEncodingFailed`: return less data, use a projection,
   and remove unsupported values such as nested `undefined` from script results.
-- `ScriptChanged` or an import-related `ScriptInvalid`: fix the module and use
-  `runnel server reset` before another attempt.
+- `ScriptChanged` or `ScriptInvalid`. Check the module and its imports before
+  another attempt.
 - Credential or authentication failures: have the human check the registered
   connection, database-user permissions, and unlocked OS credential storage.
   For `SecretNotFound` or rejected credentials, use `runnel ls`

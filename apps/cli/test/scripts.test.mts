@@ -115,11 +115,31 @@ function code(result: WorkerResult) {
 test("scripts receive real native handles and BSON without driver imports, reuse modules and pools, and connect across environments", async (t) => {
   const f = await fixture(
     t,
-    `let calls=0; const handles=[];
+    `import assert from "node:assert/strict";
+import { Db, Collection, FindCursor, MongoClient, ClientSession } from ${JSON.stringify(import.meta.resolve("mongodb"))};
+let calls=0;
+
 export default async ({db,args,connect,signal,bson}) => {
  const [a,b]=await Promise.all([connect({env:'other',db:'physical_analytics'}),connect({env:'local',db:'accounts'})]);
- calls++; handles.push(db);
- return {calls, args, same:db.client===b.client, warm:handles.every(x=>x.client===db.client), other:a.databaseName, oid:new bson.ObjectId('000000000000000000000001'), long:bson.Long.fromString('9007199254740993'), live:!signal.aborted};
+ calls++;
+ assert(db instanceof Db);
+ const collection = db.collection("users");
+ assert(collection instanceof Collection);
+ const cursor = collection.find({}).map(x => x);
+ assert(cursor instanceof FindCursor);
+ assert(db.client instanceof MongoClient);
+ assert.equal(db.client.s, undefined);
+ assert.equal(db.client.options, undefined);
+ const session = db.client.startSession();
+ assert(session instanceof ClientSession);
+ assert.equal(await session.withTransaction(async current => {
+   assert.equal(current, session);
+   assert(current.inTransaction());
+   return "transaction result";
+ }), "transaction result");
+ await session.endSession();
+ assert.equal(db.admin().s, undefined);
+ return {calls, args, secondary:b.databaseName, other:a.databaseName, oid:new bson.ObjectId('000000000000000000000001'), long:bson.Long.fromString('9007199254740993'), live:!signal.aborted};
 }`
   );
   const first = value(await f.operations.execute({ ...f.request, args: '{"$oid":"literal"}' }));
@@ -129,8 +149,7 @@ export default async ({db,args,connect,signal,bson}) => {
   assert.deepEqual(first, {
     calls: { $numberInt: "1" },
     args: { $oid: "literal" },
-    same: true,
-    warm: true,
+    secondary: "accounts",
     other: "physical_analytics",
     oid: { $oid: "000000000000000000000001" },
     long: { $numberLong: "9007199254740993" },
@@ -138,7 +157,6 @@ export default async ({db,args,connect,signal,bson}) => {
   });
   assert.deepEqual(second["calls"], { $numberInt: "2" });
   assert.equal(second["args"], null);
-  assert.equal(second["warm"], true);
   assert.equal(f.clients.length, 2);
   assert.deepEqual(
     new Set(f.acquired.map(([key]) => key)),

@@ -74,7 +74,7 @@ function createFake() {
             },
           };
     },
-    async runScript() {
+    async scriptDatabase() {
       throw new Error("The fake provider does not run scripts.");
     },
     mapError: () => failure("DatabaseOperationFailed"),

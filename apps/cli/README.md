@@ -230,28 +230,29 @@ Exports use the same query execution and encoding rules.
 
 ## JavaScript scripts
 
-`run` executes a local `.mjs` or `.js` ES module in the persistent worker. Entry
-paths resolve from the CLI's working directory. The module default-exports an
-async function receiving `{ db, args, connect, signal, bson }`. Native MongoDB
-handles and connection pools remain in that worker. Scripts need no separate
-driver installation to use `bson.ObjectId` or `connect({ env, connection, db })`.
+`run` executes a local `.mjs` or `.js` module. Entry paths resolve from the CLI's
+working directory. The default export receives `{ db, args, connect, signal, bson }`.
+The handle uses MongoDB database, collection, and cursor methods with native
+filters, documents, and BSON values. The script child owns its native clients.
+Handles wrap driver objects and hide connection internals such as client
+options and topology. Use `connect({ env, connection, db })` to get
+another handle, using the same target selection as the CLI.
 
 ```js
 export default async function ({ db, args, signal }) {
-  return await db.collection("users").findOne(args.filter, { signal });
+  return await db.collection("users").findOne({ name: args[0] }, { signal });
 }
 ```
 
 ```sh
-runnel run lookup.mjs -e dint -d accounts --args '{"filter":{"active":true}}'
-runnel run lookup.mjs -e dint -d accounts --args-file args.json --timeout 5m
-cat args.json | runnel run lookup.mjs -e dint -d accounts --args-file -
+runnel run lookup.mjs -e dint -d accounts -- Ada
 ```
 
-Choose `--args` or `--args-file`; arguments default to `{}` and accept plain JSON
-up to 256 KiB from inline input, UTF-8 regular files, or stdin.
-EJSON-looking argument keys stay data. Use the `bson` helpers inside the script
-when constructing native values. Numeric argument literals must be finite and safe.
+Arguments after `--` arrive as an array of strings. For structured arguments,
+choose `--args <json>` or `--args-file <file>`. A file of `-` reads stdin.
+Without these options, arguments default to `{}`. Arguments have a 256 KiB
+limit. EJSON-looking keys stay plain data. Construct native values with
+`bson`, for example `bson.Long.fromString(args.sequence)`.
 
 Output defaults to canonical EJSON; `--format json` chooses relaxed output and
 rejects unsafe Int64 conversion. Return bounded data, not handles or cursors.
@@ -266,24 +267,24 @@ or `h`, up to 2,147,483,547 ms. Examples are `1500ms`, `30s`, `5m` and `1h`.
 Composite values such as `2m30s` are rejected; use `150s` instead. Bare nonzero
 numbers need a unit, so use `1500ms` rather than `1500`. `0` disables the deadline.
 If the catalog setting exceeds this limit, lower it or supply `--timeout`.
-The active deadline includes target lookup, imports, execution, and result processing; queue wait is
-separate. It is independent of the server's idle timer. Pass `signal` to driver
-operations that support it and await all work.
+The deadline includes queue wait, target lookup, imports, execution, and result
+processing. Pass `signal` to driver calls and async work that accept it.
+When the operation ends, Runnel aborts the signal, kills the MongoDB sessions
+used by the script, closes its clients, and terminates its execution thread.
+Use `db.client.startSession()` for native sessions and transactions.
 
 Scripts stay attached. On Linux, Ctrl+C returns `OperationCancelled` and exit
 130; SIGTERM returns exit 143. Losing the CLI connection also cancels its script.
-Cancelling a queued request removes only that request. Cancelling active work
-stops the worker and discards queued requests, with no replay. Neither a timeout
-nor cancellation proves that database writes were rolled back. Native Windows
-signal behavior remains unvalidated.
+Cancellation can leave database writes committed. Runnel does not replay them.
+Native Windows Ctrl+C behavior remains unvalidated.
 
-Scripts execute with the worker user's OS and database permissions. After editing
-a loaded script or its imports, follow the [server recovery rules](#server-and-recovery).
+Scripts execute with the worker user's OS and database permissions. Each
+operation loads the entry and its imports fresh.
 
 ## Server and recovery
 
 `runnel server status` reports the server PID and database activity. `reset`
-closes pools, interrupts active and queued work, and clears cached script modules.
+closes pools and interrupts active and queued work.
 `stop` shuts down the server and manager. `stop --force` can terminate a hung
 server. These lifecycle commands leave a missing server offline.
 
@@ -291,11 +292,7 @@ The next database command recovers after a crash or version change. The server
 does not replay a request after an IPC disconnect. Interrupted writes can have an
 unknown outcome.
 
-Scripts have a separate process and use native MongoDB handles. After editing a
-loaded entry or its imports, run `runnel server reset` to reload them. Changed
-entries fail with `ScriptChanged` until the script process is reset or expires after
-30 seconds without queued or running scripts.
-Coordinate resets with anyone using the same catalog.
+The supervised script process exits after 30 seconds without script activity.
 
 ## Local operation history
 

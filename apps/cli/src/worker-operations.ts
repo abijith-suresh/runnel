@@ -6,6 +6,7 @@ import { createMongoPool, type MongoPool } from "./providers/mongodb/pool.js";
 import { createMongoProvider, mongoFailure } from "./providers/mongodb/provider.js";
 import type { Provider } from "./providers/provider.js";
 import { QueryError } from "./query-input.js";
+import { createScriptRunner, prepareScript } from "./script-runner.js";
 import { credentialStore } from "./secrets.js";
 import { resolveCatalogConnection, resolveCatalogTarget, targetError } from "./targets.js";
 import {
@@ -53,6 +54,7 @@ export function workerOperations(
   additionalProviders: readonly (() => Provider)[] = []
 ) {
   const mongodb = createMongoProvider(pool);
+  const scripts = createScriptRunner();
   const providers = new Map<string, Provider>([[mongodb.name, mongodb]]);
   const inspectionProviders = new Map<string, () => Provider>([
     [mongodb.name, () => createMongoProvider(inspectionPool())],
@@ -164,7 +166,11 @@ export function workerOperations(
     };
   };
   return {
-    async execute(input: WorkerOperation, signal?: AbortSignal): Promise<WorkerResult> {
+    async execute(
+      input: WorkerOperation,
+      signal?: AbortSignal,
+      deadline?: number
+    ): Promise<WorkerResult> {
       if (closing)
         return failure(
           "WorkerStopped",
@@ -233,11 +239,21 @@ export function workerOperations(
         provider = target.provider;
         if (request.operation === "run") {
           return boundedResult(
-            await provider.runScript(target, request, async (selection) => {
-              const next = await database(selection);
-              if (next.provider !== provider) throw new QueryError("ProviderOperationUnsupported");
-              return next;
-            })
+            await scripts.execute(
+              request,
+              async () => ({
+                env: target.env,
+                db: target.db,
+                handle: await provider.scriptDatabase(target, signal),
+              }),
+              async (selection) => {
+                const next = await database(selection);
+                return next.provider.scriptDatabase(next, signal);
+              },
+              prepareScript(request),
+              deadline,
+              signal
+            )
           );
         }
         if (request.operation === "list")
@@ -256,6 +272,7 @@ export function workerOperations(
     },
     close: () => {
       if (closing) return closing;
+      scripts.close();
       closing = Promise.allSettled(
         [...providers.values(), ...temporaryProviders].map((owned) =>
           Promise.resolve().then(() => owned.close())

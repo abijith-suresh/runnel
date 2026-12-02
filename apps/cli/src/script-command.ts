@@ -11,7 +11,7 @@ import { decodeOperation, failure, scriptMaximumTimeoutMs } from "./worker-proto
 
 export type ScriptValues = Partial<
   Record<"env" | "db" | "connection" | "format" | "args" | "args-file" | "timeout", string>
->;
+> & { positionalArgs?: string[] };
 
 /** Positive whole durations require a unit; zero explicitly disables the active deadline. */
 export function scriptTimeout(value: string): number {
@@ -32,8 +32,14 @@ export async function buildScriptRequest(
   defaultTimeoutMs = 300000,
   signal?: AbortSignal
 ): Promise<ScriptOperation> {
-  if (values.args !== undefined && values["args-file"] !== undefined)
-    throw new QueryError("InputInvalid", "Choose --args or --args-file. Use file - for stdin.");
+  if (
+    [values.args, values["args-file"], values.positionalArgs].filter((value) => value !== undefined)
+      .length > 1
+  )
+    throw new QueryError(
+      "InputInvalid",
+      "Choose -- <args>, --args or --args-file. Use file - for stdin."
+    );
   signal?.throwIfAborted();
   try {
     const request = decodeOperation({
@@ -44,7 +50,11 @@ export async function buildScriptRequest(
       ...(values.connection === undefined ? {} : { connection: values.connection }),
       ...(values.format === undefined ? {} : { format: values.format }),
       timeoutMs: values.timeout === undefined ? defaultTimeoutMs : scriptTimeout(values.timeout),
-      ...(values.args === undefined ? {} : { args: values.args }),
+      ...(values.positionalArgs
+        ? { args: JSON.stringify(values.positionalArgs) }
+        : values.args === undefined
+          ? {}
+          : { args: values.args }),
     }) as ScriptOperation;
     prepareScript(request);
     const supplied =

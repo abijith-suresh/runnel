@@ -12,6 +12,7 @@ interface Pending {
   id: string;
   request: WorkerOperation;
   timeoutMs: number;
+  deadline?: number;
   finish: (result: WorkerResult) => void;
   timer?: NodeJS.Timeout;
   detach?: () => void;
@@ -39,6 +40,8 @@ interface Session {
 interface Options {
   /** Test seam for a synthetic IPC process; production uses worker.js. */
   entrypoint?: URL;
+  env?: NodeJS.ProcessEnv;
+  cooperativeCancel?: boolean;
   startupTimeoutMs?: number;
   /** Grace window for normal IPC shutdown, not an operation-cancellation delay. */
   shutdownTimeoutMs?: number;
@@ -114,15 +117,27 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
     }
     return state.result;
   };
-  const broken = (current: Session, result: WorkerResult, queuedResult = result) => {
+  const broken = (
+    current: Session,
+    result: WorkerResult,
+    queuedResult = result,
+    graceful = false
+  ) => {
     if (session !== current || current.fenced) return;
     current.fenced = true;
-    failPending(result, queuedResult);
-    void shutdown(current, false);
+    const completion = shutdown(current, graceful);
+    if (options.cooperativeCancel && active) {
+      const retired = active;
+      active = undefined;
+      clearTimeout(retired.timer);
+      retired.detach?.();
+      void completion.then(() => settle(retired, result));
+    }
+    if (!graceful || !options.cooperativeCancel) failPending(result, queuedResult);
   };
   const start = (): Session => {
     const child = fork(options.entrypoint ?? new URL("./worker.js", import.meta.url), [], {
-      env: { ...process.env, RUNNEL_HOME: directory },
+      env: { ...(options.env ?? process.env), RUNNEL_HOME: directory },
       execArgv: [],
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       serialization: "json",
@@ -255,22 +270,37 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
         return;
       const next = queue.shift();
       if (!next) return;
+      clearTimeout(next.timer);
+      const remaining =
+        next.deadline === undefined ? undefined : Math.ceil(next.deadline - performance.now());
+      if (remaining !== undefined && remaining <= 0) {
+        settle(next, failure("OperationTimedOut"));
+        return;
+      }
       active = next;
+      const timedOut = () =>
+        broken(
+          current,
+          failure(
+            "OperationTimedOut",
+            "The operation deadline expired. The worker was stopped without replay. Database writes may already have occurred."
+          ),
+          failure(
+            "WorkerRestarted",
+            "The worker stopped after an active deadline. Queued requests were not retried."
+          ),
+          options.cooperativeCancel
+        );
       if (next.timeoutMs > 0)
-        next.timer = setTimeout(() => {
-          broken(
-            current,
-            failure(
-              "OperationTimedOut",
-              "The operation deadline expired. The worker was stopped without replay. Database writes may already have occurred."
-            ),
-            failure(
-              "WorkerRestarted",
-              "The worker stopped after an active deadline. Queued requests were not retried."
-            )
-          );
-        }, next.timeoutMs);
-      current.child.send({ type: "request", id: next.id, request: next.request }, (error) => {
+        next.timer = setTimeout(
+          timedOut,
+          remaining === undefined ? next.timeoutMs : remaining + 100
+        );
+      const request =
+        remaining !== undefined && next.request.operation === "run"
+          ? { ...next.request, timeoutMs: remaining }
+          : next.request;
+      current.child.send({ type: "request", id: next.id, request }, (error) => {
         if (error)
           broken(
             current,
@@ -364,7 +394,8 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
               failure(
                 "WorkerRestarted",
                 "The active operation was cancelled. Queued requests were not retried."
-              )
+              ),
+              options.cooperativeCancel
             );
           } else {
             const index = queue.indexOf(pending);
@@ -375,6 +406,21 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
           }
         };
         queue.push(pending);
+        if (options.cooperativeCancel && request.operation === "run" && request.timeoutMs > 0) {
+          pending.deadline = performance.now() + request.timeoutMs;
+          pending.timer = setTimeout(() => {
+            const index = queue.indexOf(pending);
+            if (index < 0) return;
+            queue.splice(index, 1);
+            settle(
+              pending,
+              failure(
+                "OperationTimedOut",
+                "The script deadline expired while waiting in the queue."
+              )
+            );
+          }, request.timeoutMs);
+        }
         if (signal) {
           signal.addEventListener("abort", cancel, { once: true });
           pending.detach = () => signal.removeEventListener("abort", cancel);

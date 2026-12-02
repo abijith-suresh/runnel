@@ -4,9 +4,10 @@ import { open, realpath } from "node:fs/promises";
 import { extname, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as Schema from "effect/Schema";
-import { BSON, type Db, type Document } from "mongodb";
+import { BSON, type Document } from "mongodb";
 import { encodeDocument, queryResultBytes } from "./mongodb-query.js";
 import { inputLimitBytes, QueryError } from "./query-input.js";
+import { protectScriptHandles } from "./script-membrane.js";
 import type { WorkerOperation, WorkerResult } from "./worker-protocol.js";
 
 export type ScriptOperation = Extract<WorkerOperation, { operation: "run" }>;
@@ -324,21 +325,26 @@ export function createScriptRunner() {
   return {
     async execute(
       request: ScriptOperation,
-      resolve: () => Promise<{ env: string; db: string; handle: Db }>,
-      connect: (target: { env?: string; db?: string; connection?: string }) => Promise<Db>,
-      args: Schema.Json
+      resolve: () => Promise<{ env: string; db: string; handle: object }>,
+      connect: (target: { env?: string; db?: string; connection?: string }) => Promise<object>,
+      args: Schema.Json,
+      deadline = request.timeoutMs === 0 ? undefined : performance.now() + request.timeoutMs,
+      cancellation?: AbortSignal
     ): Promise<WorkerResult> {
       if (closed) throw new QueryError("ScriptStopped", "The script runner is stopped.");
       const controller = new AbortController();
       controllers.add(controller);
+      const cancel = () => controller.abort(new Error("Script cancelled."));
+      cancellation?.addEventListener("abort", cancel, { once: true });
+      if (cancellation?.aborted) cancel();
+      const membrane = protectScriptHandles();
       let ended = false;
-      const deadline = request.timeoutMs === 0 ? undefined : performance.now() + request.timeoutMs;
       const timer =
-        request.timeoutMs === 0
+        deadline === undefined
           ? undefined
           : setTimeout(
               () => controller.abort(new Error("Script deadline expired.")),
-              request.timeoutMs
+              Math.max(0, deadline - performance.now())
             );
       const checkActive = () => {
         // Finite CPU work can finish before a delayed timer callback runs.
@@ -348,11 +354,16 @@ export function createScriptRunner() {
           throw new QueryError("ScriptScopeEnded", "The script operation has already ended.");
         if (controller.signal.aborted)
           throw new QueryError(
-            closed ? "ScriptStopped" : "ScriptTimedOut",
+            cancellation?.aborted
+              ? "OperationCancelled"
+              : closed
+                ? "ScriptStopped"
+                : "ScriptTimedOut",
             "The script was stopped or exceeded its deadline. It was not retried."
           );
       };
       try {
+        checkActive();
         const selected = await resolve();
         checkActive();
         const entry = await source(request.path);
@@ -369,14 +380,11 @@ export function createScriptRunner() {
         } catch {
           throw new QueryError(
             "ScriptInvalid",
-            "Cannot load the JavaScript module and its imports. Reset the worker after fixing it."
+            "Cannot load the JavaScript module and its imports."
           );
         }
         if ((await source(request.path)).hash !== entry.hash)
-          throw new QueryError(
-            "ScriptChanged",
-            "The entry script changed during loading. Reset the worker before running it again."
-          );
+          throw new QueryError("ScriptChanged", "The entry script changed during loading.");
         if (typeof module.default !== "function")
           throw new QueryError(
             "ScriptInvalid",
@@ -384,7 +392,7 @@ export function createScriptRunner() {
           );
         checkActive();
         const value: unknown = await module.default({
-          db: selected.handle,
+          db: membrane.wrap(selected.handle),
           args,
           bson: BSON,
           signal: controller.signal,
@@ -401,7 +409,7 @@ export function createScriptRunner() {
             }
             const handle = await connect(target);
             checkActive();
-            return handle;
+            return membrane.wrap(handle);
           },
         });
         checkActive();
@@ -429,6 +437,7 @@ export function createScriptRunner() {
       } finally {
         ended = true;
         controller.abort(new Error("Script operation ended."));
+        cancellation?.removeEventListener("abort", cancel);
         if (timer) clearTimeout(timer);
         controllers.delete(controller);
       }
