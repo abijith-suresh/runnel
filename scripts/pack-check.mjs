@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -252,10 +253,32 @@ try {
     }
     const history = daemonCli(["history"]);
     assert.equal(history.status, 0, history.stderr);
-    const records = JSON.parse(history.stdout).data.entries;
-    assert.equal(records.length, 4);
-    assert(records.every((entry) => entry.outcome.code === "EnvironmentNotFound"));
-    assert(records.every((entry) => Object.keys(entry.targets).length === 0));
+    assert.deepEqual(JSON.parse(history.stdout).data.entries, []);
+    assert(!existsSync(join(daemonHome, "daemon")));
+    mkdirSync(daemonHome);
+    writeFileSync(
+      join(daemonHome, "catalog.json"),
+      JSON.stringify({
+        schemaVersion: 3,
+        settings: { idleTimeoutMs: 0, scriptTimeoutMs: 300000, historyEnabled: false },
+        environments: {
+          local: {
+            connections: {
+              primary: {
+                // A valid target reaches the server without accessing a real vault or database.
+                provider: "pack_fixture",
+                secretRef: "keyring:runnel/pack-fixture",
+                knownDatabases: ["accounts"],
+                refreshedAt: new Date().toISOString(),
+              },
+            },
+          },
+        },
+      })
+    );
+    const valid = daemonCli(["list", "-e", "local", "-c", "primary", "-d", "accounts"]);
+    assert.equal(valid.status, 1, valid.stdout + valid.stderr);
+    assert.equal(JSON.parse(valid.stdout).error.code, "ProviderUnsupported");
     const status = daemonCli(["server", "status"]);
     assert.equal(status.status, 0, status.stderr);
     const running = JSON.parse(status.stdout);

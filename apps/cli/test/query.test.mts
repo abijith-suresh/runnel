@@ -708,8 +708,8 @@ test("worker sanitizes permission errors after closing the query cursor", async 
         local: {
           connections: {
             primary: {
-              refreshedAt: null,
-              knownDatabases: [],
+              refreshedAt: new Date().toISOString(),
+              knownDatabases: ["physical_accounts"],
 
               provider: "mongodb",
               secretRef: "keyring:runnel/fake",

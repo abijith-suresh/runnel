@@ -38,7 +38,7 @@ export async function listCatalog(directory: string, refresh = false) {
   const refreshErrors = new Map<string, Map<string, string>>();
   if (refresh) {
     const { inspectConnection } = await import("./management.js");
-    const { registeredErrorCode } = await import("./history.js");
+    const { registeredErrorCode } = await import("./error-codes.js");
     for (const env of describeEnvironments(catalog.success)) {
       const errors = new Map<string, string>();
       for (const connection of env.connections) {

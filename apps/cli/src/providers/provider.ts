@@ -2,7 +2,6 @@ import type { ConnectionTargetRequest } from "../core/target.js";
 import type { WorkerOperation, WorkerResult } from "../worker-protocol.js";
 
 type Operation<K> = Extract<WorkerOperation, { operation: K }>;
-export type NativeQuery = Operation<"count" | "find" | "aggregate" | "export">;
 export type DatabaseNames = { readonly databases: readonly string[]; readonly truncated: boolean };
 
 export interface RegistrationProvider {
@@ -34,8 +33,8 @@ export interface Provider extends RegistrationProvider {
     signal?: AbortSignal
   ): Promise<WorkerResult>;
   query(
-    request: NativeQuery,
-    database: () => Promise<ProviderDatabase>,
+    request: Operation<"count" | "export">,
+    database: ProviderDatabase,
     signal?: AbortSignal
   ): Promise<WorkerResult>;
   runScript(

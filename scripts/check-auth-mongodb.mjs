@@ -30,6 +30,7 @@ try {
     assert.equal(envelope.warning, undefined);
     return envelope.data;
   };
+  cli(["ls", "--refresh"]);
   stage = "authenticated reads and BSON precision";
   assert.equal(cli(["count", "orders", "-e", "readonly", "-d", database]).count, 6);
   const found = cli([

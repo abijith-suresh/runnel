@@ -392,7 +392,12 @@ test("disconnect cancels rotation validation before storage; replacement explici
   const f = await fixture(t, {
     execute: async (_directory, input, signal) => {
       calls++;
-      assert.deepEqual(input, { operation: "inspect", uri: syntheticUri, testOnly: true });
+      assert.deepEqual(input, {
+        operation: "inspect",
+        provider: "mongodb",
+        uri: syntheticUri,
+        testOnly: true,
+      });
       entered.release();
       await new Promise<void>((resolve) =>
         signal!.addEventListener(
@@ -620,9 +625,16 @@ test("every UI operation answers with names, hosts and codes only; no response c
     200
   );
   assert.equal(f.calls.removes, removesBefore + 1);
-  assert.deepEqual(executed.at(-1), { operation: "inspect", uri: second, testOnly: true });
-  assert.equal((await connection("work", "main")).host, "second-host.invalid");
-  assert.deepEqual((await connection("work", "main")).status, { state: "untested" });
+  assert.deepEqual(executed.at(-1), {
+    operation: "inspect",
+    provider: "mongodb",
+    uri: second,
+    testOnly: true,
+  });
+  const replaced = await connection("work", "main");
+  assert.equal(replaced.host, "second-host.invalid");
+  assert.deepEqual(replaced.status, { state: "untested" });
+  assert.deepEqual(replaced.knownDatabases, ["admin", "app", "identity"]);
   // Rename keeps the credential; a taken name is refused.
   assert.equal(
     (

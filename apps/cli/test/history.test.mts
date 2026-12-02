@@ -55,8 +55,8 @@ const catalog = () => ({
           provider: "mongodb",
           secretRef: "keyring:runnel/synthetic-secret-reference",
 
-          refreshedAt: null,
-          knownDatabases: [],
+          refreshedAt: new Date().toISOString(),
+          knownDatabases: ["accounts"],
         },
       },
     },
@@ -221,10 +221,13 @@ test("history refuses nonregular files, symlinks, hardlinks, and insecure files"
 test("recording uses configured names and allowlisted outcome codes without argument, collection, document, or secret data", async (t) => {
   const { home, path } = await fixture(t);
   await writeFile(join(home, "catalog.json"), JSON.stringify(catalog()));
-  const results: WorkerResult[] = [
+  const results = [
     success,
     failure("QueryInvalid", "private-filter/result-documents"),
-    failure("PrivateDocument", "private-result"),
+    {
+      ok: false,
+      error: { code: "PrivateDocument", message: "private-result" },
+    } as unknown as WorkerResult,
     failure("TargetChanged", "private-target-details"),
     success,
   ];

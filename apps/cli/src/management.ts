@@ -3,11 +3,11 @@ import * as Result from "effect/Result";
 import { type Catalog, isCatalogName, readCatalog } from "./catalog.js";
 import { acquireCatalogLock, updateCatalog } from "./catalog-write.js";
 import { executeWithDaemon } from "./daemon-client.js";
-import { validateConnection } from "./registration.js";
+import { type ErrorCode, errorRegistry } from "./error-codes.js";
 import { credentialStore } from "./secrets.js";
 import { PromptError, type SetupPrompt, terminalPrompt } from "./setup-prompt.js";
 
-export type ManagementError = { readonly code: string; readonly message: string };
+export type ManagementError = { readonly code: ErrorCode; readonly message: string };
 export type ManagementWarning = {
   readonly code: "SecretCleanupFailed";
   readonly message: string;
@@ -19,26 +19,13 @@ export type ConnectionTarget = { readonly env: string; readonly connection: stri
 type Secrets = ReturnType<typeof credentialStore>;
 type Environment = Catalog["environments"][string];
 
-const messages = {
-  ManagementInvalid: "Use valid environment, connection and database names.",
-  ManagementUnavailable: "Cannot complete the catalog operation.",
-  EnvironmentNotFound: "The named environment is not configured.",
-  ConnectionNotFound: "The named connection is not configured in this environment.",
-  ConnectionChanged: "The connection changed. Retry with its current registration.",
-  ConnectionNameConflict: "That name is already in use.",
-  SecretInvalid: "The connection URI is empty or exceeds the 16 KiB input limit.",
-  AuthenticationFailed:
-    "MongoDB rejected the replacement credentials. The connection was not changed.",
-  ConnectionInvalid: "The replacement MongoDB connection string is invalid.",
-  DatabaseUnavailable: "Cannot reach MongoDB. Check the replacement connection and retry.",
-  DatabaseTimedOut: "MongoDB exceeded its operation deadline. The connection was not changed.",
-  InspectionFailed: "Cannot check the replacement connection. The connection was not changed.",
-} as const;
-const error = (code: keyof typeof messages): ManagementError => ({ code, message: messages[code] });
+const error = (code: ErrorCode): ManagementError => ({
+  code,
+  message: errorRegistry[code].message,
+});
 const cleanupWarning = (): ManagementWarning => ({
   code: "SecretCleanupFailed",
-  message:
-    "The catalog change was saved, but an obsolete credential could not be removed from OS storage.",
+  message: errorRegistry.SecretCleanupFailed.message,
 });
 
 function environment(catalog: Catalog, env: string) {
@@ -240,10 +227,16 @@ export async function renameEnvironment(
   );
 }
 
-type Inspection = { readonly ok: true } | { readonly ok: false; readonly error: ManagementError };
+type Inspection =
+  | { readonly ok: true; readonly databases?: readonly string[] }
+  | { readonly ok: false; readonly error: ManagementError };
 type RotationDependencies = {
   readonly secrets?: Secrets;
-  readonly inspect?: (uri: string, signal?: AbortSignal) => Promise<Inspection>;
+  readonly inspect?: (
+    uri: string,
+    signal: AbortSignal | undefined,
+    provider: string
+  ) => Promise<Inspection>;
   readonly signal?: AbortSignal;
   readonly expectedRevision?: string;
 };
@@ -276,14 +269,11 @@ async function replaceCredential(
   if (dependencies.signal?.aborted) return cancelledRotation();
   if (!uri || Buffer.byteLength(uri, "utf8") > 16384)
     return { ok: false, error: error("SecretInvalid") };
-  const parsed = await run(validateConnection(uri));
-  if (!parsed.ok) return parsed;
-  if (parsed.data !== expected.provider) return { ok: false, error: error("ConnectionInvalid") };
   const inspected = await (dependencies.inspect
-    ? dependencies.inspect(uri, dependencies.signal)
+    ? dependencies.inspect(uri, dependencies.signal, expected.provider)
     : executeWithDaemon(
         directory,
-        { operation: "inspect", uri, testOnly: true },
+        { operation: "inspect", uri, provider: expected.provider, testOnly: true },
         dependencies.signal
       ));
   if (dependencies.signal?.aborted) return cancelledRotation();
@@ -301,6 +291,14 @@ async function replaceCredential(
       ),
     };
   }
+  const discovered = inspected.ok && "databases" in inspected ? inspected.databases : undefined;
+  const cache =
+    discovered === undefined
+      ? { refreshedAt: null }
+      : {
+          knownDatabases: [...new Set(discovered)].sort(),
+          refreshedAt: new Date().toISOString(),
+        };
   const secrets = dependencies.secrets ?? credentialStore();
   const saved = await run(
     secrets.withStored(uri, (reference) =>
@@ -310,17 +308,19 @@ async function replaceCredential(
         (current) =>
           Effect.gen(function* () {
             const connection = yield* connectionIn(current, input.connection);
-            if (connection.secretRef !== expected.secretRef)
+            if (
+              connection.secretRef !== expected.secretRef ||
+              connection.provider !== expected.provider
+            )
               return yield* Effect.fail(error("ConnectionChanged"));
             return {
               ...current,
               connections: {
                 ...current.connections,
                 [input.connection]: {
-                  provider: connection.provider,
+                  ...connection,
+                  ...cache,
                   secretRef: reference,
-                  knownDatabases: [],
-                  refreshedAt: null,
                 },
               },
             };
@@ -374,13 +374,13 @@ export async function rotateConnection(
     const uri = await prompt.ask("Replacement connection string", { hidden: true });
     return await replaceCredential(directory, input, uri, loaded.data, {
       ...dependencies,
-      inspect: (value) =>
+      inspect: (value, _signal, provider) =>
         prompt.progress<Inspection>("Checking connection…", (signal) =>
           dependencies.inspect
-            ? dependencies.inspect(value, signal)
+            ? dependencies.inspect(value, signal, provider)
             : executeWithDaemon(
                 directory,
-                { operation: "inspect", uri: value, testOnly: true },
+                { operation: "inspect", uri: value, provider, testOnly: true },
                 signal
               )
         ),

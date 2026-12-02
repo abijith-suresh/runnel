@@ -158,8 +158,12 @@ export async function managerOperation(
         secrets,
         signal,
         expectedRevision: input.revision,
-        inspect: (uri, inspectionSignal) =>
-          execute(directory, { operation: "inspect", uri, testOnly: true }, inspectionSignal),
+        inspect: (uri, inspectionSignal, provider) =>
+          execute(
+            directory,
+            { operation: "inspect", uri, provider, testOnly: true },
+            inspectionSignal
+          ),
       });
       if (result.ok) await rememberHost(input.env, input.connection, input.uri);
       return result;

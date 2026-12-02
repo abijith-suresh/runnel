@@ -28,8 +28,8 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
         local: {
           connections: {
             primary: {
-              refreshedAt: null,
-              knownDatabases: [],
+              refreshedAt: new Date().toISOString(),
+              knownDatabases: ["physical_shop"],
 
               provider: "mongodb",
               secretRef: "keyring:runnel/old",
@@ -50,8 +50,8 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       },
       deleteCredential: async () => values.delete(identifier),
     }));
-  const rotate = (store: ReturnType<typeof credentialStore>) =>
-    rotateConnection(
+  const rotate = async (store: ReturnType<typeof credentialStore>) => {
+    return rotateConnection(
       directory,
       { env: "local", connection: "primary" },
       {
@@ -62,6 +62,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       },
       { secrets: store, inspect: async () => ({ ok: true }) }
     );
+  };
   return { directory, values, secrets, rotate };
 }
 

@@ -8,7 +8,8 @@ import * as Schema from "effect/Schema";
 import { lock } from "proper-lockfile";
 import { type Catalog, isCatalogName, readCatalog } from "./catalog.js";
 import { privateDirectory } from "./daemon-state.js";
-import { resolveCatalogTarget } from "./targets.js";
+import { errorCodes, registeredErrorCode } from "./error-codes.js";
+import { resolveCatalogConnection } from "./targets.js";
 import { decodeOperation, type WorkerOperation, type WorkerResult } from "./worker-protocol.js";
 
 export const historyMaximumEntries = 1000;
@@ -22,70 +23,6 @@ const operations = Schema.Literals([
   "export",
   "run",
 ]);
-const errorCodes = [
-  "EnvironmentRequired",
-  "EnvironmentNotFound",
-  "NoDatabases",
-  "DatabaseRequired",
-  "DatabaseNotFound",
-  "ConnectionRequired",
-  "ConnectionNotFound",
-  "TargetChanged",
-  "CatalogInvalid",
-  "CatalogSetupRequired",
-  "ProviderUnsupported",
-  "ProviderOperationUnsupported",
-  "CatalogUnavailable",
-  "SecretNotFound",
-  "SecretUnavailable",
-  "SecretReferenceInvalid",
-  "SecretInvalid",
-  "ConnectionInvalid",
-  "PermissionDenied",
-  "AuthenticationFailed",
-  "DatabaseUnavailable",
-  "DatabaseOperationFailed",
-  "DatabaseTimedOut",
-  "CollectionNotFound",
-  "QueryInvalid",
-  "InputInvalid",
-  "InputTooLarge",
-  "ResultPrecisionLoss",
-  "ResultEncodingFailed",
-  "ResultTooLarge",
-  "WorkerUnavailable",
-  "WorkerProtocolError",
-  "WorkerCrashed",
-  "WorkerRestarted",
-  "WorkerStopped",
-  "WorkerRestarting",
-  "OperationTimedOut",
-  "OperationCancelled",
-  "QueueFull",
-  "RequestInvalid",
-  "ScriptUnavailable",
-  "ScriptInvalid",
-  "ScriptChanged",
-  "ScriptFailed",
-  "ScriptTimedOut",
-  "ScriptStopped",
-  "ScriptScopeEnded",
-  "OperationFailed",
-  "InspectionFailed",
-  "ConnectionChanged",
-  "ManagementUnavailable",
-  "CatalogBusy",
-  "CatalogTooLarge",
-  "CatalogChanged",
-  "DaemonUnavailable",
-  "DaemonStopping",
-  "DaemonAuthenticationFailed",
-  "DaemonStateInvalid",
-] as const;
-const errorCodeSet = new Set<string>(errorCodes);
-export function registeredErrorCode(code: string): (typeof errorCodes)[number] {
-  return errorCodeSet.has(code) ? (code as (typeof errorCodes)[number]) : "OperationFailed";
-}
 const name = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/));
 const entrySchema = Schema.Struct({
   timestamp: Schema.String,
@@ -235,7 +172,7 @@ function targets(
   catalog: Catalog,
   request: Exclude<WorkerOperation, { operation: "inspect" | "inspectConnection" }>
 ): HistoryEntry["targets"] {
-  const selected = resolveCatalogTarget(catalog, request);
+  const selected = resolveCatalogConnection(catalog, request);
   if (Result.isFailure(selected))
     return request.env !== undefined && Object.hasOwn(catalog.environments, request.env)
       ? { env: request.env }

@@ -6,6 +6,7 @@ import { type DaemonResponse, decodeDaemonResponse } from "./daemon-protocol.js"
 import { queryResultBytes } from "./mongodb-query.js";
 import { buildQueryRequest, type QueryValues } from "./query-command.js";
 import { QueryError } from "./query-input.js";
+import { checkTarget } from "./targets.js";
 
 export type ExportResponse =
   | Extract<DaemonResponse, { ok: false }>
@@ -45,6 +46,10 @@ export async function runExportCommand(
     )
       throw new QueryError("InputInvalid", "Export requires --output with a new filename.");
     const request = await buildQueryRequest("export", collection, values);
+    if (execute === executeWithDaemon) {
+      const invalid = await checkTarget(directory, request);
+      if (invalid) return invalid;
+    }
     const supplied = resolve(values.output);
     const output = join(await realpath(dirname(supplied)), basename(supplied));
     try {

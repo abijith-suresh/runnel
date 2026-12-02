@@ -18,8 +18,8 @@ async function fixture() {
       local: {
         connections: {
           primary: {
-            refreshedAt: null,
-            knownDatabases: [],
+            refreshedAt: new Date().toISOString(),
+            knownDatabases: ["accounts", "physical_accounts", "東京"],
 
             provider: "mongodb",
             secretRef: "keyring:runnel/synthetic",
@@ -185,7 +185,6 @@ test("a sole connection accepts physical databases and rejects invalid names bef
   );
   t.after(() => operations.close());
   for (const [target, db, physical] of [
-    [{ db: "unregistered" }, "unregistered", "unregistered"],
     [{ db: "accounts" }, "accounts", "accounts"],
     [{ db: "accounts", connection: "primary" }, "accounts", "accounts"],
     [{ db: "東京" }, "東京", "東京"],
@@ -196,6 +195,8 @@ test("a sole connection accepts physical databases and rejects invalid names bef
     assert.equal(acquired.at(-1)?.[0], JSON.stringify(["local", "primary"]));
   }
   const before = reads;
+  const missing = await operations.execute({ operation: "list", env: "local", db: "unregistered" });
+  assert(!missing.ok && missing.error.code === "DatabaseNotFound");
   for (const db of ["bad.name", "bad name", "x".repeat(64), "mongodb://private-value.invalid"]) {
     const result = await operations.execute({ operation: "list", env: "local", db });
     assert(!result.ok && result.error.code === "InputInvalid");
@@ -229,6 +230,28 @@ test("missing credentials recover by rotating the existing connection, without c
       secrets
     )
   );
+  const { updateCatalog } = await import("../dist/catalog-write.js");
+  const refresh = () =>
+    Effect.runPromise(
+      updateCatalog(directory, (catalog) => {
+        const connection = catalog.environments["local"]!.connections["primary"]!;
+        return Effect.succeed({
+          ...catalog,
+          environments: {
+            local: {
+              connections: {
+                primary: {
+                  ...connection,
+                  knownDatabases: ["accounts"],
+                  refreshedAt: new Date().toISOString(),
+                },
+              },
+            },
+          },
+        });
+      })
+    );
+  await refresh();
   const before = await Effect.runPromise(readCatalog(directory));
   values.clear();
   let calls = 0;

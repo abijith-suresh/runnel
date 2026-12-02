@@ -23,14 +23,13 @@ runnel list -e local -c primary -d accounts
 providers and cached known databases. Use `runnel ls --refresh`
 to query every registered connection and update the cache. A failed refresh keeps the previous cache for that connection and adds
 `refreshError.code` to its entry. The command still returns the full tree and
-exits nonzero. A null `refreshedAt` means the cache has never been filled for
-the current credential.
+exits nonzero. A null `refreshedAt` means the current credential has not refreshed
+the database list. Names cached before replacement remain available for targeting.
 
-Omit `-e`, `-c` or `-d` only when there is exactly one choice at that level, counting only cached non-system databases for `-d`.
-Database inference excludes `admin`, `local` and `config`. Run `runnel ls --refresh`
-to learn unknown databases, or pass a database name explicitly. Environments
-group registrations and carry no isolation
-guarantee. Collection metadata such as `info.readOnly` does not
+Omit `-e`, `-c` or `-d` when there is exactly one choice at that level.
+Database choices come from the cache. Only inference excludes `admin`,
+`local` and `config`. Run `runnel ls --refresh` when the cache is empty or out of date.
+Environments group registrations and carry no isolation guarantee. Collection metadata such as `info.readOnly` does not
 describe the current database user's permissions. Do not infer permission to
 write from metadata or from a name such as `sandbox`.
 

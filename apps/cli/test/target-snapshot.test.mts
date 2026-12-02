@@ -29,14 +29,14 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
           primary: {
             provider: "mongodb",
             secretRef: "keyring:runnel/old",
-            refreshedAt: null,
-            knownDatabases: [],
+            refreshedAt: new Date().toISOString(),
+            knownDatabases: ["shop", "reporting"],
           },
           other: {
             provider: "mongodb",
             secretRef: "keyring:runnel/base",
-            refreshedAt: null,
-            knownDatabases: [],
+            refreshedAt: new Date().toISOString(),
+            knownDatabases: ["base"],
           },
         },
       },
@@ -59,8 +59,8 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       },
       deleteCredential: async () => values.delete(id),
     }));
-  const rotate = () =>
-    rotateConnection(
+  const rotate = async () => {
+    return rotateConnection(
       directory,
       { env: "local", connection: "primary" },
       {
@@ -71,6 +71,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       },
       { secrets: store(), inspect: async () => ({ ok: true }) }
     );
+  };
   return { directory, values, reads, store, rotate };
 }
 
@@ -230,7 +231,7 @@ test("credential retries stop after three distinct missing references without da
   }
 });
 
-test("credential recovery stops when an implied database becomes ambiguous", async (t) => {
+test("credential recovery still reports a missing credential when only the database cache changes", async (t) => {
   const f = await fixture(t);
   const { updateCatalog } = await import("../dist/catalog-write.js");
   const setCache = (knownDatabases: string[]) =>
@@ -274,7 +275,7 @@ test("credential recovery stops when an implied database becomes ambiguous", asy
     env: "local",
     connection: "primary",
   });
-  assert(!result.ok && result.error.code === "TargetChanged");
+  assert(!result.ok && result.error.code === "SecretNotFound");
   assert.equal(reads, 1);
 });
 
@@ -331,8 +332,8 @@ test("scripts pin inferred database selection across a concurrent cache change",
     `export default async ({db,connect}) => {
     await db.collection('barrier').findOne();
     return [(await connect({env:'local',connection:'primary'})).databaseName,
-      (await connect({env:'local',connection:'primary',db:'unregistered'})).databaseName,
-      (await connect({env:'local',connection:'other',db:'explicit'})).databaseName];
+      await connect({env:'local',connection:'primary',db:'unregistered'}).catch(error => error.code),
+      (await connect({env:'local',connection:'other',db:'base'})).databaseName];
   };`
   );
   const running = operations.execute({
@@ -350,9 +351,9 @@ test("scripts pin inferred database selection across a concurrent cache change",
   }
   const result = await running;
   assert(result.ok && "value" in result.data);
-  assert.deepEqual(result.data.value, ["primary_database", "unregistered", "explicit"]);
+  assert.deepEqual(result.data.value, ["primary_database", "DatabaseNotFound", "base"]);
   assert.equal(acquired[1]?.[0], JSON.stringify(["local", "primary"]));
-  assert.equal(acquired[2]?.[0], JSON.stringify(["local", "primary"]));
+  assert.equal(acquired[2]?.[0], JSON.stringify(["local", "other"]));
   const next = await operations.execute({ operation: "list", env: "local", connection: "primary" });
   assert(next.ok && "db" in next.data && next.data.db === "new_database");
 });

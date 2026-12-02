@@ -137,7 +137,13 @@ const operations = workerOperations(
           assert.deepEqual(command, { ping: 1 });
           assert.deepEqual(options, { timeoutMS: 10000 });
         },
-        admin: () => ({ listDatabases: async () => ({ databases: [{ name: "accounts" }] }) }),
+        admin: () => ({
+          listDatabases: async () => ({
+            databases: args[0].includes("reporting")
+              ? [{ name: "reports" }]
+              : [{ name: "accounts" }, { name: "physical" }],
+          }),
+        }),
         listCollections: () => ({ async *[Symbol.asyncIterator]() {}, close: async () => {} }),
       };
     },
@@ -146,39 +152,6 @@ const operations = workerOperations(
   secrets
 );
 try {
-  const initial = await operations.execute({
-    operation: "list",
-    env: "local",
-    connection: "primary",
-    db: "accounts",
-  });
-  assert(initial.ok && initial.data.db === "accounts");
-  const next = await operations.execute({
-    operation: "list",
-    env: "local",
-    connection: "reporting",
-    db: "unregistered",
-  });
-  assert(next.ok && next.data.db === "unregistered");
-  assert.equal(acquired.at(-1)[0], JSON.stringify(["local", "reporting"]));
-  const entry = fileURLToPath(new URL("./fake-connect.mjs", import.meta.url));
-  writeFileSync(
-    entry,
-    `export default async ({db,connect}) => ({
-    primary: (await connect({env:'local',connection:'primary',db:'physical'})).databaseName,
-    current: db.databaseName
-  });\n`
-  );
-  const script = await operations.execute({
-    operation: "run",
-    path: entry,
-    env: "local",
-    connection: "reporting",
-    db: "reports",
-    timeoutMs: 5000,
-  });
-  assert(script.ok);
-  assert.deepEqual(script.data.value, { primary: "physical", current: "reports" });
   const execute = (_directory, request) => {
     assert.doesNotMatch(JSON.stringify(request), /private-fixture|secretRef|keyring:|mongodb:/);
     return operations.execute(request);
@@ -204,9 +177,61 @@ try {
     ),
     {
       ok: true,
-      data: { databases: ["accounts"], truncated: false },
+      data: { databases: ["accounts", "physical"], truncated: false },
     }
   );
+  assert(
+    (
+      await inspectConnection(
+        directory,
+        { env: "local", connection: "reporting" },
+        true,
+        undefined,
+        execute
+      )
+    ).ok
+  );
+  const initial = await operations.execute({
+    operation: "list",
+    env: "local",
+    connection: "primary",
+    db: "accounts",
+  });
+  assert(initial.ok && initial.data.db === "accounts");
+  const next = await operations.execute({
+    operation: "list",
+    env: "local",
+    connection: "reporting",
+    db: "unregistered",
+  });
+  assert(!next.ok && next.error.code === "DatabaseNotFound");
+  const reporting = await operations.execute({
+    operation: "list",
+    env: "local",
+    connection: "reporting",
+    db: "reports",
+  });
+  assert(reporting.ok && reporting.data.db === "reports");
+  assert.equal(acquired.at(-1)[0], JSON.stringify(["local", "reporting"]));
+  const entry = fileURLToPath(new URL("./fake-connect.mjs", import.meta.url));
+  writeFileSync(
+    entry,
+    `export default async ({db,connect}) => ({
+    primary: (await connect({env:'local',connection:'primary',db:'physical'})).databaseName,
+    current: db.databaseName
+  });\n`
+  );
+  const script = await operations.execute({
+    operation: "run",
+    path: entry,
+    env: "local",
+    connection: "reporting",
+    db: "reports",
+    timeoutMs: 5000,
+  });
+  assert(script.ok);
+  assert.deepEqual(script.data.value, { primary: "physical", current: "reports" });
+  const beforeRotation = cli(["config"]).environments[0].connections[0];
   const rotated = await replaceConnectionCredential(
     directory,
     {
@@ -217,7 +242,10 @@ try {
     { secrets, inspect: async () => ({ ok: true }) }
   );
   assert.deepEqual(rotated, { ok: true, data: { env: "local", connection: "primary" } });
-  assert.equal(cli(["config"]).environments[0].connections[0].refreshedAt, null);
+  assert.deepEqual(cli(["config"]).environments[0].connections[0], {
+    ...beforeRotation,
+    refreshedAt: null,
+  });
   assert.equal(stored.size, 2);
   const current = await Effect.runPromise(readCatalog(directory));
   for (const schemaVersion of [1, 2]) {

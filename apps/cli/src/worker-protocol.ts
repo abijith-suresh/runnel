@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { type ErrorCode, errorCodes, errorRegistry } from "./error-codes.js";
 
 export const ipcLimitBytes = 1024 * 1024;
 export const nameLimit = 1000;
@@ -15,6 +16,18 @@ const limit = Schema.optionalKey(
   Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 1000 }))
 );
 const input = Schema.optionalKey(Schema.String);
+const documentQuery = {
+  ...target,
+  collection,
+  format,
+  filter: input,
+  projection: input,
+  sort: input,
+  limit,
+  skip: Schema.optionalKey(
+    Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: 2147483647 }))
+  ),
+};
 const requestSchema = Schema.Union([
   Schema.Struct({
     operation: Schema.Literal("run"),
@@ -30,6 +43,7 @@ const requestSchema = Schema.Union([
   Schema.Struct({
     operation: Schema.Literal("inspect"),
     uri: Schema.String,
+    provider: Schema.optionalKey(text),
     testOnly: Schema.optionalKey(Schema.Literal(true)),
   }),
   Schema.Struct({
@@ -50,19 +64,8 @@ const requestSchema = Schema.Union([
     format,
     filter: input,
   }),
-  Schema.Struct({
-    operation: Schema.Literals(["find", "export"]),
-    ...target,
-    collection,
-    format,
-    filter: input,
-    projection: input,
-    sort: input,
-    limit,
-    skip: Schema.optionalKey(
-      Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: 2147483647 }))
-    ),
-  }),
+  Schema.Struct({ operation: Schema.Literal("find"), ...documentQuery }),
+  Schema.Struct({ operation: Schema.Literal("export"), ...documentQuery }),
   Schema.Struct({
     operation: Schema.Literal("aggregate"),
     ...target,
@@ -73,7 +76,7 @@ const requestSchema = Schema.Union([
   }),
 ]);
 export type WorkerOperation = typeof requestSchema.Type;
-const errorSchema = Schema.Struct({ code: text, message: text });
+const errorSchema = Schema.Struct({ code: Schema.Literals(errorCodes), message: text });
 const queryTarget = {
   env: text,
   db: text,
@@ -168,7 +171,10 @@ export function bounded(input: unknown): void {
   if (encoded === undefined || Buffer.byteLength(encoded, "utf8") > ipcLimitBytes)
     throw new Error("IPC size limit exceeded.");
 }
-export const failure = (code: string, message: string): WorkerResult => ({
+export const failure = (
+  code: ErrorCode,
+  message: string = errorRegistry[code].message
+): WorkerResult => ({
   ok: false,
   error: { code, message },
 });

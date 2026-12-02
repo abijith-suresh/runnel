@@ -31,8 +31,8 @@ async function fixture(
       local: {
         connections: {
           primary: {
-            refreshedAt: null,
-            knownDatabases: [],
+            refreshedAt: new Date().toISOString(),
+            knownDatabases: ["physical_accounts", "accounts"],
 
             provider: "mongodb",
             secretRef: "keyring:runnel/synthetic",
@@ -42,8 +42,8 @@ async function fixture(
       other: {
         connections: {
           primary: {
-            refreshedAt: null,
-            knownDatabases: [],
+            refreshedAt: new Date().toISOString(),
+            knownDatabases: ["physical_analytics"],
 
             provider: "mongodb",
             secretRef: "keyring:runnel/synthetic2",

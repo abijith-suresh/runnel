@@ -2,6 +2,7 @@ import { executeWithDaemon } from "./daemon-client.js";
 import type { DaemonResponse } from "./daemon-protocol.js";
 import { prepareQuery, type QueryOperation } from "./mongodb-query.js";
 import { parsePipeline, parseQueryObject, QueryError, readQueryInput } from "./query-input.js";
+import { checkTarget } from "./targets.js";
 import { decodeOperation } from "./worker-protocol.js";
 
 export type QueryCommand = "describe" | "find" | "export" | "count" | "aggregate";
@@ -140,7 +141,8 @@ export async function runQueryCommand(
   values: QueryValues
 ): Promise<DaemonResponse> {
   try {
-    return await executeWithDaemon(directory, await buildQueryRequest(command, collection, values));
+    const request = await buildQueryRequest(command, collection, values);
+    return (await checkTarget(directory, request)) ?? (await executeWithDaemon(directory, request));
   } catch (error) {
     return {
       ok: false,
