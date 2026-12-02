@@ -359,13 +359,18 @@ test("an uncooperative real script is stopped once; startup imports also obey th
   assert.equal(value(await queued), true);
   assert.equal(await readFile(marker, "utf8"), "once\n");
   const path = join(f.directory, "import-hang.mjs");
-  await writeFile(path, "await new Promise(()=>{});export default async()=>true;");
+  await writeFile(
+    path,
+    `import { appendFileSync } from "node:fs";
+    appendFileSync(${JSON.stringify(marker)}, "import\\n");
+    await new Promise(() => {});
+    export default async () => true;`
+  );
   assert.equal(
-    code(await f.worker.execute({ ...f.request, path, timeoutMs: 50 })),
+    code(await f.worker.execute({ ...f.request, path, timeoutMs: 1000 })),
     "OperationTimedOut"
   );
-  await delay(60);
-  assert.equal(await readFile(marker, "utf8"), "once\n");
+  assert.equal(await readFile(marker, "utf8"), "once\nimport\n");
 });
 
 test("finite CPU work cannot succeed after the deadline before timers run", async (t) => {
