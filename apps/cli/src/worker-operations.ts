@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { type Catalog, isDatabaseName, readCatalog } from "./catalog.js";
 import { isErrorCode } from "./error-codes.js";
+import { prepareQuery } from "./mongodb-query.js";
 import { createMongoPool, type MongoPool } from "./providers/mongodb/pool.js";
 import { createMongoProvider, mongoFailure } from "./providers/mongodb/provider.js";
 import type { Provider } from "./providers/provider.js";
@@ -215,7 +216,7 @@ export function workerOperations(
           if (request.testOnly) await provider.test(target, signal);
           return boundedResult({ ok: true, data: await provider.listDatabases(target, signal) });
         }
-        if (request.operation === "find" || request.operation === "aggregate") {
+        if (request.operation === "aggregate") {
           return boundedResult(
             await mongodb.nativeQuery(
               request,
@@ -229,6 +230,8 @@ export function workerOperations(
             )
           );
         }
+        // Validate the query before reading the catalog or a credential.
+        if (request.operation === "find") prepareQuery(request);
         const target = await database(request);
         provider = target.provider;
         if (request.operation === "run") {

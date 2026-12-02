@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { fork, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { request } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -21,16 +22,69 @@ assert(
   "Fixtures require an owned consumer catalog"
 );
 
+/** Synthetic documents for the data browser; equality filters only. */
+function syntheticCollections() {
+  const { BSON } = createRequire(new URL("package.json", base))("mongodb");
+  const plans = ["pro", "free"];
+  const customers = Array.from({ length: 30 }, (_, index) => ({
+    _id: new BSON.ObjectId((0x65a1f0000000000000000000n + BigInt(index)).toString(16)),
+    name: `customer-${String(index + 1).padStart(2, "0")}`,
+    plan: plans[index % 2],
+    seats: new BSON.Int32((index % 7) + 1),
+    createdAt: new Date(Date.UTC(2026, 0, 1 + index)),
+  }));
+  // The first attachment alone exceeds the 512 KiB page budget.
+  const attachments = [
+    { _id: "oversized", body: "x".repeat(600 * 1024) },
+    { _id: "small", body: "fits" },
+  ];
+  const documents = (name) =>
+    name === "customers" ? customers : name === "attachments" ? attachments : [];
+  const cursor = (items) => ({
+    async *[Symbol.asyncIterator]() {
+      yield* items;
+    },
+    next: async () => items[0] ?? null,
+    close: async () => {},
+  });
+  const matches = (filter) => (document) =>
+    Object.entries(filter ?? {}).every(([key, value]) => document[key] === value);
+  return {
+    listCollections: () =>
+      cursor([
+        { name: "customers", type: "collection" },
+        { name: "invoices", type: "collection" },
+        { name: "attachments", type: "collection" },
+      ]),
+    collection: (name) => ({
+      find: (filter, { skip = 0, limit }) =>
+        cursor(
+          documents(name)
+            .filter(matches(filter))
+            .slice(skip, skip + limit)
+        ),
+      aggregate: ([{ $match }]) =>
+        cursor([
+          {
+            count: new BSON.Int32(documents(name).filter(matches($match)).length),
+          },
+        ]),
+    }),
+  };
+}
+
 async function fakeWorker() {
   const { credentialStore } = await module("secrets");
   const { workerOperations } = await module("worker-operations");
   const { decodeRequest } = await module("worker-protocol");
+  const collections = syntheticCollections();
   const pool = () => ({
     database: async () => ({
       command: async () => ({ ok: 1 }),
       admin: () => ({
         listDatabases: async () => ({ databases: [{ name: "accounts" }, { name: "reports" }] }),
       }),
+      ...collections,
     }),
     close: async () => {},
   });

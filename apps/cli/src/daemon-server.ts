@@ -235,6 +235,19 @@ export async function startDaemon(
       },
     };
   };
+  const managed = async <T>(work: () => Promise<T>) => {
+    inFlight++;
+    if (poolIdle) clearTimeout(poolIdle);
+    try {
+      await poolReset;
+      return await work();
+    } finally {
+      inFlight--;
+      lastActivity = Date.now();
+      armIdle();
+      armPoolIdle();
+    }
+  };
   const pairingUrl = async () => {
     openingManager ??= import("./ui-server.js")
       .then(({ startManager }) =>
@@ -245,19 +258,11 @@ export async function startDaemon(
             armIdle();
           },
           stopServer: () => stop?.() ?? Promise.resolve(),
-          execute: async (_directory, request, signal) => {
-            inFlight++;
-            if (poolIdle) clearTimeout(poolIdle);
-            try {
-              await poolReset;
-              return (await history.execute(request, signal)).result;
-            } finally {
-              inFlight--;
-              lastActivity = Date.now();
-              armIdle();
-              armPoolIdle();
-            }
-          },
+          execute: (_directory, request, signal) =>
+            managed(async () => (await history.execute(request, signal)).result),
+          // Browsing is the owner's own reading, not agent activity, so history skips it.
+          read: (_directory, request, signal) =>
+            managed(() => worker.execute(request, undefined, signal)),
         })
       )
       .then(

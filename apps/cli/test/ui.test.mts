@@ -1,17 +1,27 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import * as Effect from "effect/Effect";
+import { BSON } from "mongodb";
 import { readCatalog } from "../dist/catalog.js";
-import { daemonCommand } from "../dist/daemon-client.js";
+import { daemonCommand, executeWithDaemon, managerLink } from "../dist/daemon-client.js";
 import { startDaemon } from "../dist/daemon-server.js";
-import { appendHistory } from "../dist/history.js";
+import { appendHistory, readHistory } from "../dist/history.js";
+import type { Provider } from "../dist/providers/provider.js";
+import { registerConnection } from "../dist/registration.js";
 import { credentialStore } from "../dist/secrets.js";
 import { setSettings } from "../dist/settings.js";
+import {
+  type BrowseRequest,
+  browseOperation,
+  browseOperations,
+  decodeBrowseRequest,
+} from "../dist/ui-browse.js";
 import { type ManagerOptions, startManager } from "../dist/ui-server.js";
+import { workerOperations } from "../dist/worker-operations.js";
 
 const syntheticUri = "mongodb://fixture-user:fixture-password@owned-fixture.invalid/accounts";
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -748,4 +758,360 @@ test("every UI operation answers with names, hosts and codes only; no response c
   await f.manager.closed;
   for (const text of texts) assert.doesNotMatch(text, leaks);
   assert.doesNotMatch(await readFile(join(f.home, "catalog.json"), "utf8"), leaks);
+});
+
+test("the browser API reaches only read-only provider operations", async (t) => {
+  const executed: unknown[] = [];
+  const f = await fixture(t, {
+    execute: async (_directory, input) => {
+      executed.push(input);
+      return { ok: true, data: { databases: [], truncated: false } };
+    },
+  });
+  const token = await f.session();
+  const target = { env: "work", connection: "main", db: "app", collection: "users" };
+  const browse = (body: unknown) =>
+    f.send(
+      "/api/browse",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      token
+    );
+  for (const body of [
+    { action: "aggregate", ...target, pipeline: '[{"$out":"copy"}]' },
+    { action: "export", ...target, output: "/tmp/out.json" },
+    { action: "run", ...target, path: "/tmp/script.mjs" },
+    { action: "insert", ...target, document: "{}" },
+    { action: "update", ...target, filter: "{}", update: '{"$set":{"a":1}}' },
+    { action: "delete", ...target, filter: "{}" },
+    { action: "drop", ...target },
+    { action: "find", ...target, filter: "{}", limit: 1, skip: 0, pipeline: "[]" },
+    { action: "find", ...target, filter: "{}", limit: 1, skip: 0, operation: "aggregate" },
+    { action: "count", ...target, filter: "{}", operation: "run" },
+    { action: "collections", env: "work", connection: "main", db: "app", uri: "mongodb://x" },
+    { action: "find", ...target, filter: "{}", limit: 1001, skip: 0 },
+  ]) {
+    const response = await browse(body);
+    assert.equal(response.status, 400, JSON.stringify(body));
+    assert.equal(
+      ((await response.json()) as { error: { code: string } }).error.code,
+      "RequestInvalid"
+    );
+  }
+  assert.deepEqual(executed, []);
+  const saved = await f.operation(token, {
+    action: "registerConnection",
+    env: "work",
+    connection: "main",
+    uri: syntheticUri,
+    revision: (await f.configuration(token)).revision,
+  });
+  assert.equal(saved.status, 200);
+  // Every accepted request maps to a provider operation that reads.
+  const accepted = [
+    { action: "databases", env: "work", connection: "main" },
+    { action: "collections", env: "work", connection: "main", db: "app" },
+    { action: "find", ...target, filter: "{}", sort: '{"_id":1}', limit: 20, skip: 40 },
+    { action: "count", ...target, filter: "{}" },
+  ] satisfies BrowseRequest[];
+  for (const body of accepted) {
+    assert.deepEqual(decodeBrowseRequest(body), body);
+    assert(browseOperations.includes(browseOperation(body).operation as never));
+    await browse(body);
+  }
+  assert.deepEqual(
+    executed.map((operation) => (operation as { operation: string }).operation),
+    ["inspectConnection", "list", "find", "count"]
+  );
+  for (const operation of executed)
+    for (const key of ["pipeline", "path", "output", "uri"])
+      assert(!Object.hasOwn(operation as object, key));
+  assert.deepEqual(browseOperations, ["inspectConnection", "list", "find", "count"]);
+});
+
+test("the browser lists, finds, pages and counts through MongoDB and a fake provider", async (t) => {
+  const uri = "mongodb://browse-user:browse-password@browse-host.invalid/app";
+  const documents = ["ada", "grace", "linus"].map((name, index) => ({
+    _id: new BSON.ObjectId(`64b7f0000000000000000${index}aa`),
+    name,
+    visits: new BSON.Long(index),
+  }));
+  const filters: unknown[] = [];
+  const list = <T,>(items: T[]) => ({
+    async *[Symbol.asyncIterator]() {
+      yield* items;
+    },
+    next: async () => items[0] ?? null,
+    close: async () => {},
+  });
+  const pool = {
+    database: async () => ({
+      admin: () => ({
+        listDatabases: async () => ({ databases: [{ name: "app" }, { name: "admin" }] }),
+      }),
+      listCollections: () =>
+        list([
+          { name: "users", type: "collection" },
+          { name: "orders", type: "collection" },
+        ]),
+      collection: () => ({
+        find: (filter: unknown, options: { skip: number; limit: number }) => {
+          filters.push(filter);
+          return list(documents.slice(options.skip, options.skip + options.limit));
+        },
+        aggregate: () => list([{ count: new BSON.Int32(3) }]),
+      }),
+    }),
+    close: async () => {},
+  };
+  const fake: Provider = {
+    name: "fake",
+    schemes: ["fake"],
+    validateConnection() {},
+    async test() {},
+    async listDatabases() {
+      return { databases: ["warehouse"], truncated: false };
+    },
+    async listCollections(target) {
+      return {
+        ok: true,
+        data: {
+          env: target.env,
+          db: target.db,
+          collections: [{ name: "fake-users", type: "table" }],
+          truncated: false,
+        },
+      };
+    },
+    async describe() {
+      throw new Error("Not used");
+    },
+    async query(request, target) {
+      const base = {
+        env: target.env,
+        db: target.db,
+        collection: request.collection,
+        format: "ejson" as const,
+      };
+      return request.operation === "count"
+        ? { ok: true, data: { ...base, count: 42 } }
+        : {
+            ok: true,
+            data: {
+              ...base,
+              documents: [{ from: "fake" }],
+              truncated: true,
+              truncationReason: "documents",
+              limits: { documents: 1, bytes: 512 * 1024 },
+            },
+          };
+    },
+    async runScript() {
+      throw new Error("Not used");
+    },
+    mapError: () => ({ ok: false, error: { code: "DatabaseOperationFailed", message: "x" } }),
+    close: async () => {},
+  };
+  const executed: string[] = [];
+  let operations: ReturnType<typeof workerOperations> | undefined;
+  const f = await fixture(t, {
+    execute: async (directory, input, signal) => {
+      executed.push((input as { operation: string }).operation);
+      operations ??= workerOperations(directory, pool as never, f.secrets, undefined, [() => fake]);
+      return operations.execute(input as never, signal);
+    },
+  });
+  t.after(() => operations?.close());
+  const token = await f.session();
+  const texts: string[] = [];
+  const browse = async (body: Record<string, unknown>) => {
+    const response = await f.send(
+      "/api/browse",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      token
+    );
+    const text = await response.text();
+    texts.push(text);
+    return { status: response.status, json: JSON.parse(text) };
+  };
+  for (const connection of ["main", "warehouse"]) {
+    const revision = (await f.configuration(token)).revision;
+    const saved = await f.operation(token, {
+      action: "registerConnection",
+      env: "work",
+      connection,
+      uri,
+      revision,
+    });
+    assert.equal(saved.status, 200);
+  }
+  const path = join(f.home, "catalog.json");
+  const catalog = JSON.parse(await readFile(path, "utf8"));
+  catalog.environments.work.connections.warehouse.provider = "fake";
+  await writeFile(path, JSON.stringify(catalog));
+
+  const main = { env: "work", connection: "main" };
+  assert.deepEqual((await browse({ action: "databases", ...main })).json.data, {
+    databases: ["admin", "app"],
+    truncated: false,
+  });
+  const collections = await browse({ action: "collections", ...main, db: "app" });
+  assert.deepEqual(
+    collections.json.data.collections.map((c: { name: string }) => c.name),
+    ["users", "orders"]
+  );
+  const query = { ...main, db: "app", collection: "users" };
+  const first = await browse({ action: "find", ...query, filter: "", limit: 2, skip: 0 });
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.json.data.documents[0], {
+    _id: { $oid: "64b7f00000000000000000aa" },
+    name: "ada",
+    visits: { $numberLong: "0" },
+  });
+  assert.equal(first.json.data.documents.length, 2);
+  assert.equal(first.json.data.truncated, true);
+  assert.equal(first.json.data.truncationReason, "documents");
+  const second = await browse({
+    action: "find",
+    ...query,
+    filter: '{"name":{"$ne":"ada"}}',
+    sort: '{"name":1}',
+    limit: 2,
+    skip: 2,
+  });
+  assert.deepEqual(
+    second.json.data.documents.map((d: { name: string }) => d.name),
+    ["linus"]
+  );
+  assert.equal(second.json.data.truncated, false);
+  assert.deepEqual(filters.at(-1), { name: { $ne: "ada" } });
+  assert.deepEqual((await browse({ action: "count", ...query, filter: "{}" })).json.data, {
+    count: "3",
+  });
+  const invalid = await browse({ action: "find", ...query, filter: "[1]", limit: 2, skip: 0 });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.json.error.code, "InputInvalid");
+
+  const warehouse = { env: "work", connection: "warehouse", db: "warehouse" };
+  assert.deepEqual(
+    (await browse({ action: "databases", env: "work", connection: "warehouse" })).json.data
+      .databases,
+    ["warehouse"]
+  );
+  assert.equal(
+    (await browse({ action: "collections", ...warehouse })).json.data.collections[0].name,
+    "fake-users"
+  );
+  const fakeFind = await browse({
+    action: "find",
+    ...warehouse,
+    collection: "fake-users",
+    filter: "{}",
+    limit: 1,
+    skip: 0,
+  });
+  assert.deepEqual(fakeFind.json.data, {
+    documents: [{ from: "fake" }],
+    truncated: true,
+    truncationReason: "documents",
+    limits: { documents: 1, bytes: 512 * 1024 },
+  });
+  assert.deepEqual(
+    (await browse({ action: "count", ...warehouse, collection: "fake-users", filter: "{}" })).json
+      .data,
+    { count: "42" }
+  );
+  assert(
+    executed.every((operation) => (browseOperations as readonly string[]).includes(operation))
+  );
+  for (const text of texts) assert.doesNotMatch(text, /browse-user|browse-password|mongodb:\/\//);
+});
+
+test("browsing in the UI is not recorded in history; the same query from the CLI is", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "runnel-browse-history-"));
+  const values = new Map<string, string>();
+  const secrets = credentialStore(async (key) => ({
+    async setPassword(value) {
+      values.set(key, value);
+    },
+    async getPassword() {
+      return values.get(key);
+    },
+    async deleteCredential() {
+      return values.delete(key);
+    },
+  }));
+  const list = <T,>(items: T[]) => ({
+    async *[Symbol.asyncIterator]() {
+      yield* items;
+    },
+    next: async () => items[0] ?? null,
+    close: async () => {},
+  });
+  const pool = {
+    database: async () => ({
+      admin: () => ({ listDatabases: async () => ({ databases: [{ name: "app" }] }) }),
+      listCollections: () => list([{ name: "users", type: "collection" }]),
+      collection: () => ({
+        find: () => list([{ name: "ada" }]),
+        aggregate: () => list([{ count: new BSON.Int32(1) }]),
+      }),
+    }),
+    close: async () => {},
+  };
+  await Effect.runPromise(
+    registerConnection(home, { env: "work", connection: "main", uri: syntheticUri }, secrets)
+  );
+  const daemon = await startDaemon(home, {
+    openOperations: async () => workerOperations(home, pool as never, secrets),
+  });
+  t.after(async () => {
+    await daemon.stop();
+    await rm(home, { recursive: true, force: true });
+  });
+  const opened = await managerLink(home);
+  assert(opened.ok && "url" in opened.data);
+  const link = new URL(opened.data.url);
+  const post = (path: string, body: unknown, token?: string) =>
+    fetch(link.origin + path, {
+      method: "POST",
+      headers: {
+        Origin: link.origin,
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  const session = await post("/api/session", { code: link.hash.slice(6) });
+  const { token } = (await session.json()) as { token: string };
+  const target = { env: "work", connection: "main" };
+  const query = { ...target, db: "app", collection: "users", filter: "{}" };
+  for (const body of [
+    { action: "databases", ...target },
+    { action: "collections", ...target, db: "app" },
+    { action: "find", ...query, limit: 20, skip: 0 },
+    { action: "count", ...query },
+  ]) {
+    const response = await post("/api/browse", body, token);
+    assert.equal(response.status, 200, await response.text());
+  }
+  assert.deepEqual(await readHistory(home), []);
+  const cli = await executeWithDaemon(home, {
+    operation: "find",
+    ...query,
+    format: "ejson",
+    limit: 20,
+  });
+  assert.equal(cli.ok, true);
+  assert.deepEqual(
+    (await readHistory(home)).map((entry) => entry.operation),
+    ["find"]
+  );
 });
