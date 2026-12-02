@@ -20,7 +20,7 @@ import { createWorkerSupervisor } from "../dist/worker-supervisor.js";
 const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const encodedEntryName = process.platform === "win32" ? "entry #%.mjs" : "entry #?.mjs";
 const workerEntrypoint = new URL("./fixtures/script-worker.mjs", import.meta.url);
-async function fixture(scriptTimeoutMs = 300000) {
+async function fixture(scriptTimeoutMs = 300000, knownDatabases = ["physical_accounts"]) {
   const directory = await mkdtemp(join(tmpdir(), "runnel-script-cli-"));
   await writeFile(
     join(directory, "catalog.json"),
@@ -31,8 +31,8 @@ async function fixture(scriptTimeoutMs = 300000) {
         local: {
           connections: {
             primary: {
-              refreshedAt: null,
-              knownDatabases: [],
+              refreshedAt: new Date().toISOString(),
+              knownDatabases,
 
               provider: "mongodb",
               secretRef: "keyring:runnel/synthetic",
@@ -263,8 +263,8 @@ test("script CLI executes relative ES modules with inline/file/stdin args, defau
   }
 });
 
-test("script CLI input failures and unknown database choices do not start a daemon; script options stay scoped", async () => {
-  const f = await fixture();
+test("script CLI input failures and ambiguous database choices do not start a daemon; script options stay scoped", async () => {
+  const f = await fixture(300000, ["physical_accounts", "another"]);
   try {
     const missing = await launch(
       f.directory,

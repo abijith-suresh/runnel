@@ -179,7 +179,7 @@ test("failed or oversized results leave no destination or temporary files", asyn
     [
       async () => ({
         ok: false as const,
-        error: { code: "PermissionDenied", message: "Denied." },
+        error: { code: "PermissionDenied" as const, message: "Denied." },
         warning: "HistoryUnavailable" as const,
       }),
       "PermissionDenied",
@@ -213,8 +213,8 @@ test("CLI exports resolve relative destinations, read stdin filters and record o
             primary: {
               provider: "mongodb",
               secretRef: "keyring:runnel/export-test",
-              refreshedAt: null,
-              knownDatabases: [],
+              refreshedAt: new Date().toISOString(),
+              knownDatabases: ["accounts"],
             },
           },
         },
@@ -239,7 +239,7 @@ test("CLI exports resolve relative destinations, read stdin filters and record o
         "-e",
         "local",
         "-d",
-        "physical",
+        "accounts",
         "--output",
         "users.ejson",
         "--filter-file",
@@ -276,7 +276,7 @@ test("CLI exports resolve relative destinations, read stdin filters and record o
           "-e",
           "local",
           "-d",
-          "physical",
+          "accounts",
           "--output",
           "users.ejson",
         ])

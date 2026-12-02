@@ -1,12 +1,13 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { type Catalog, catalogSetupMessage, isDatabaseName, readCatalog } from "./catalog.js";
+import { type Catalog, isDatabaseName, readCatalog } from "./catalog.js";
+import { isErrorCode } from "./error-codes.js";
 import { createMongoPool, type MongoPool } from "./providers/mongodb/pool.js";
 import { createMongoProvider, mongoFailure } from "./providers/mongodb/provider.js";
 import type { Provider } from "./providers/provider.js";
 import { QueryError } from "./query-input.js";
 import { credentialStore } from "./secrets.js";
-import { resolveCatalogTarget, targetError, targetMessages } from "./targets.js";
+import { resolveCatalogConnection, resolveCatalogTarget, targetError } from "./targets.js";
 import {
   bounded,
   decodeOperation,
@@ -18,37 +19,6 @@ import {
 // Keep catalog-derived diagnostics separate from exceptions a script can mutate.
 const targetFailures = new WeakMap<QueryError, ReturnType<typeof targetError>>();
 
-const operationMessages = {
-  ...targetMessages,
-  CatalogSetupRequired: catalogSetupMessage,
-  ProviderUnsupported: "This Runnel installation does not support the configured provider.",
-  ProviderOperationUnsupported: "This operation requires a connection of a compatible provider.",
-  CatalogInvalid: "The catalog mapping or schema is invalid. Check names and secret references.",
-  CatalogUnavailable: "Cannot read the Runnel catalog. Check its path, permissions, and format.",
-  SecretNotFound:
-    "The configured credential is missing. Run runnel ls, then have a human run runnel connection rotate NAME -e ENV in a terminal.",
-  TargetChanged:
-    "The connection mappings changed while resolving credentials. Start a new operation to use the current catalog.",
-  SecretUnavailable: "OS credential storage is unavailable or locked. Unlock it and retry.",
-  SecretReferenceInvalid: "The credential reference is invalid.",
-  SecretInvalid: "The connection secret is empty or exceeds the size limit.",
-  InputInvalid: "The operation input is invalid. Check JSON values, names, and option shapes.",
-  InputTooLarge: "The operation input exceeds its allowed size.",
-  CollectionNotFound: "The named collection does not exist.",
-  ResultPrecisionLoss: "Use --format ejson to preserve this BSON Int64 value.",
-  ResultEncodingFailed:
-    "Return JSON/BSON data without nested undefined, native handles, cursors, accessors, functions, cycles, or unsupported classes. Await cursor.toArray() for bounded cursor results. Use null for missing values or omit undefined object properties.",
-  ResultTooLarge: "The operation result exceeds its allowed size. Return a bounded result.",
-  ScriptUnavailable:
-    "Cannot read the JavaScript entry script. Use a regular .mjs or .js file up to 1 MiB; CLI paths resolve from the current directory.",
-  ScriptInvalid:
-    "Cannot load the JavaScript module and its imports. Default-export a function and reset after fixing it.",
-  ScriptChanged: "The loaded entry script changed. Reset the worker before running it again.",
-  ScriptTimedOut: "The script exceeded its deadline. It was not retried.",
-  ScriptStopped: "The script runner was stopped. The script was not retried.",
-  ScriptScopeEnded: "The script operation has already ended.",
-} as const;
-
 /** Never include driver messages, URIs, documents or stacks in application errors. */
 export function databaseFailure(error: unknown, mapError = mongoFailure): WorkerResult {
   try {
@@ -57,8 +27,7 @@ export function databaseFailure(error: unknown, mapError = mongoFailure): Worker
       const target = targetFailures.get(error);
       if (target) return failure(target.code, target.message);
       const code = error.code;
-      if (typeof code === "string" && Object.hasOwn(operationMessages, code))
-        return failure(code, operationMessages[code as keyof typeof operationMessages]);
+      if (typeof code === "string" && isErrorCode(code)) return failure(code);
       return failure("DatabaseOperationFailed", "The operation could not be completed.");
     }
   } catch {
@@ -81,17 +50,22 @@ export function workerOperations(
   pool: MongoPool = createMongoPool(),
   secrets = credentialStore(),
   inspectionPool: () => MongoPool = createMongoPool,
-  additionalProviders: readonly Provider[] = []
+  additionalProviders: readonly (() => Provider)[] = []
 ) {
   const mongodb = createMongoProvider(pool);
-  const providers = new Map(
-    [mongodb, ...additionalProviders].map((provider) => [provider.name, provider])
-  );
+  const providers = new Map<string, Provider>([[mongodb.name, mongodb]]);
+  const inspectionProviders = new Map<string, () => Provider>([
+    [mongodb.name, () => createMongoProvider(inspectionPool())],
+  ]);
+  for (const open of additionalProviders) {
+    const provider = open();
+    providers.set(provider.name, provider);
+    inspectionProviders.set(provider.name, open);
+  }
   const temporaryProviders = new Set<Provider>();
   const providerFor = (name: string) => {
     const provider = providers.get(name);
-    if (!provider)
-      throw new QueryError("ProviderUnsupported", operationMessages.ProviderUnsupported);
+    if (!provider) throw new QueryError("ProviderUnsupported");
     return provider;
   };
   let closing: Promise<void> | undefined;
@@ -111,7 +85,7 @@ export function workerOperations(
       connection: string,
       initialReference: string,
       target: Parameters<typeof resolveCatalogTarget>[1],
-      db: string
+      db: string | undefined
     ): Promise<string> => {
       let reference = initialReference;
       for (let refreshes = 0; ; refreshes++) {
@@ -127,35 +101,43 @@ export function workerOperations(
         // with a replacement registration's credential. Never replay database work.
         const current = await catalogSnapshot();
         const replacement = current.environments[env]?.connections[connection];
-        const selection = resolveCatalogTarget(current, target);
+        const selection =
+          db === undefined
+            ? resolveCatalogConnection(current, target)
+            : resolveCatalogTarget(current, target);
         if (
           !replacement ||
           replacement.provider !== catalog.environments[env]?.connections[connection]?.provider ||
-          Result.isFailure(selection) ||
+          selection._tag === "Failure" ||
           selection.success.env !== env ||
           selection.success.connection !== connection ||
-          selection.success.db !== db
+          ("db" in selection.success && selection.success.db !== db)
         )
-          throw new QueryError("TargetChanged", operationMessages.TargetChanged);
+          throw new QueryError("TargetChanged");
         if (replacement.secretRef === reference)
           throw new QueryError(secret.failure.code, secret.failure.message);
         reference = replacement.secretRef;
       }
     };
-    return async (target: { env?: string; db?: string; connection?: string }) => {
+    const resolve = async (
+      target: Parameters<typeof resolveCatalogTarget>[1],
+      connectionOnly = false
+    ) => {
       // Every target in an operation uses the same catalog snapshot.
       snapshot ??= catalogSnapshot();
       const catalog = await snapshot;
       signal?.throwIfAborted();
-      const selected = resolveCatalogTarget(catalog, target);
-      if (Result.isFailure(selected)) {
+      const selected = connectionOnly
+        ? resolveCatalogConnection(catalog, target)
+        : resolveCatalogTarget(catalog, target);
+      if (selected._tag === "Failure") {
         const description = targetError(catalog, selected.failure);
         const error = new QueryError(description.code, description.message);
         targetFailures.set(error, description);
         throw error;
       }
-      const { env, db, connection: connectionName } = selected.success;
-      if (!isDatabaseName(db)) throw new QueryError("InputInvalid", operationMessages.InputInvalid);
+      const { env, connection: connectionName } = selected.success;
+      const db = "db" in selected.success ? selected.success.db : undefined;
       const environment = catalog.environments[env];
       const connection = environment?.connections[connectionName];
       if (!connection) throw new QueryError("CatalogInvalid", "The catalog mapping is invalid.");
@@ -175,6 +157,16 @@ export function workerOperations(
         },
       };
     };
+    return {
+      connection: (target: Parameters<typeof resolveCatalogConnection>[1]) => resolve(target, true),
+      database: async (target: Parameters<typeof resolveCatalogTarget>[1]) => {
+        if (target.db !== undefined && !isDatabaseName(target.db))
+          throw new QueryError("InputInvalid");
+        const resolved = await resolve(target);
+        if (resolved.db === undefined) throw new QueryError("CatalogInvalid");
+        return { ...resolved, db: resolved.db };
+      },
+    };
   };
   return {
     async execute(input: WorkerOperation, signal?: AbortSignal): Promise<WorkerResult> {
@@ -185,8 +177,8 @@ export function workerOperations(
         );
       // worker.ts serializes operations. Keep mappings and credentials local to
       // one operation so a later connect cannot retire an already acquired handle.
-      const database = operationDatabase(signal);
-      let provider = mongodb;
+      const { database, connection } = operationDatabase(signal);
+      let provider: Provider = mongodb;
       try {
         let request: WorkerOperation;
         try {
@@ -198,9 +190,19 @@ export function workerOperations(
           );
         }
         if (request.operation === "inspect") {
-          const temporary = createMongoProvider(inspectionPool());
+          const open = inspectionProviders.get(request.provider ?? "mongodb");
+          if (!open) return failure("ProviderUnsupported");
+          const temporary = open();
+          provider = temporary;
           temporaryProviders.add(temporary);
           try {
+            if (request.provider !== undefined) {
+              try {
+                temporary.validateConnection(request.uri);
+              } catch {
+                return failure("ConnectionInvalid");
+              }
+            }
             const target = { key: "setup", credential: async () => request.uri };
             if (request.testOnly) {
               await temporary.test(target, signal);
@@ -213,29 +215,24 @@ export function workerOperations(
           }
         }
         if (request.operation === "inspectConnection") {
-          const target = await database({ ...request, db: "admin" });
+          const target = await connection(request);
           provider = target.provider;
           if (request.testOnly) await provider.test(target, signal);
           return boundedResult({ ok: true, data: await provider.listDatabases(target, signal) });
         }
-        if (
-          request.operation !== "run" &&
-          request.operation !== "list" &&
-          request.operation !== "describe"
-        ) {
-          const resolution = database(request);
-          const target = await resolution.catch(() => undefined);
-          // For an unresolved target, keep MongoDB input validation ahead of the target error.
-          provider = target?.provider ?? mongodb;
-          if (
-            provider !== mongodb &&
-            (request.operation === "find" || request.operation === "aggregate")
-          )
-            throw new QueryError(
-              "ProviderOperationUnsupported",
-              operationMessages.ProviderOperationUnsupported
-            );
-          return boundedResult(await provider.query(request, () => resolution, signal));
+        if (request.operation === "find" || request.operation === "aggregate") {
+          return boundedResult(
+            await mongodb.nativeQuery(
+              request,
+              async () => {
+                const target = await database(request);
+                if (target.provider !== mongodb)
+                  throw new QueryError("ProviderOperationUnsupported");
+                return target;
+              },
+              signal
+            )
+          );
         }
         const target = await database(request);
         provider = target.provider;
@@ -243,27 +240,22 @@ export function workerOperations(
           return boundedResult(
             await provider.runScript(target, request, async (selection) => {
               const next = await database(selection);
-              if (next.provider !== provider)
-                throw new QueryError(
-                  "ProviderOperationUnsupported",
-                  operationMessages.ProviderOperationUnsupported
-                );
+              if (next.provider !== provider) throw new QueryError("ProviderOperationUnsupported");
               return next;
             })
           );
         }
         if (request.operation === "list")
           return boundedResult(await provider.listCollections(target, signal));
-        return boundedResult(await provider.describe(target, request, signal));
+        if (request.operation === "describe")
+          return boundedResult(await provider.describe(target, request, signal));
+        return boundedResult(await provider.query(request, target, signal));
       } catch (error) {
         const result = databaseFailure(error, provider.mapError);
         return input.operation === "run" &&
           !result.ok &&
           result.error.code === "DatabaseOperationFailed"
-          ? failure(
-              "ScriptFailed",
-              "The script failed. Its error details were omitted; it was not retried."
-            )
+          ? failure("ScriptFailed")
           : result;
       }
     },

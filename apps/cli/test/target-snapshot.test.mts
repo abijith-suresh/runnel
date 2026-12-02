@@ -29,14 +29,14 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
           primary: {
             provider: "mongodb",
             secretRef: "keyring:runnel/old",
-            refreshedAt: null,
-            knownDatabases: [],
+            refreshedAt: new Date().toISOString(),
+            knownDatabases: ["shop", "reporting"],
           },
           other: {
             provider: "mongodb",
             secretRef: "keyring:runnel/base",
-            refreshedAt: null,
-            knownDatabases: [],
+            refreshedAt: new Date().toISOString(),
+            knownDatabases: ["base"],
           },
         },
       },
@@ -59,8 +59,8 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       },
       deleteCredential: async () => values.delete(id),
     }));
-  const rotate = () =>
-    rotateConnection(
+  const rotate = async () => {
+    const result = await rotateConnection(
       directory,
       { env: "local", connection: "primary" },
       {
@@ -71,6 +71,16 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       },
       { secrets: store(), inspect: async () => ({ ok: true }) }
     );
+    if (result.ok) {
+      const current = JSON.parse(await fs.readFile(join(directory, "catalog.json"), "utf8"));
+      Object.assign(current.environments.local.connections.primary, {
+        knownDatabases: ["shop", "reporting"],
+        refreshedAt: new Date().toISOString(),
+      });
+      await writeFile(join(directory, "catalog.json"), JSON.stringify(current));
+    }
+    return result;
+  };
   return { directory, values, reads, store, rotate };
 }
 
@@ -331,8 +341,8 @@ test("scripts pin inferred database selection across a concurrent cache change",
     `export default async ({db,connect}) => {
     await db.collection('barrier').findOne();
     return [(await connect({env:'local',connection:'primary'})).databaseName,
-      (await connect({env:'local',connection:'primary',db:'unregistered'})).databaseName,
-      (await connect({env:'local',connection:'other',db:'explicit'})).databaseName];
+      await connect({env:'local',connection:'primary',db:'unregistered'}).catch(error => error.code),
+      (await connect({env:'local',connection:'other',db:'base'})).databaseName];
   };`
   );
   const running = operations.execute({
@@ -350,9 +360,9 @@ test("scripts pin inferred database selection across a concurrent cache change",
   }
   const result = await running;
   assert(result.ok && "value" in result.data);
-  assert.deepEqual(result.data.value, ["primary_database", "unregistered", "explicit"]);
+  assert.deepEqual(result.data.value, ["primary_database", "DatabaseNotFound", "base"]);
   assert.equal(acquired[1]?.[0], JSON.stringify(["local", "primary"]));
-  assert.equal(acquired[2]?.[0], JSON.stringify(["local", "primary"]));
+  assert.equal(acquired[2]?.[0], JSON.stringify(["local", "other"]));
   const next = await operations.execute({ operation: "list", env: "local", connection: "primary" });
   assert(next.ok && "db" in next.data && next.data.db === "new_database");
 });

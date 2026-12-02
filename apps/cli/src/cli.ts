@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { agentGuideTopics } from "./agent-help.js";
 import type { DaemonResponse } from "./daemon-protocol.js";
+import { resultExitCode } from "./error-codes.js";
 import type { QueryCommand, QueryValues } from "./query-command.js";
 import type { ScriptValues } from "./script-command.js";
 
@@ -481,7 +482,7 @@ async function main(): Promise<number> {
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (result.ok && "warning" in result && result.warning)
       process.stderr.write(`${result.warning.message}\n`);
-    return result.ok ? 0 : 1;
+    return resultExitCode(result);
   }
   if (command === "run") {
     const controller = new AbortController();
@@ -521,7 +522,7 @@ async function main(): Promise<number> {
       process.stdout.write(`${JSON.stringify(result)}\n`);
       if ("warning" in result && result.warning === "HistoryUnavailable")
         process.stderr.write("Cannot save local operation history.\n");
-      return interrupted ?? (result.ok ? 0 : 1);
+      return interrupted ?? resultExitCode(result);
     } finally {
       process.off("SIGINT", interrupt);
       process.off("SIGTERM", terminate);
@@ -590,7 +591,7 @@ async function main(): Promise<number> {
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if ("warning" in result && result.warning === "HistoryUnavailable")
       process.stderr.write("Cannot save local operation history.\n");
-    return result.ok ? 0 : 1;
+    return resultExitCode(result);
   }
   try {
     const manifest: { version?: unknown } = JSON.parse(

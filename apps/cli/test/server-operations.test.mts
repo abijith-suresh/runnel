@@ -47,8 +47,8 @@ async function home(t: TestContext, poolIdleTimeoutMs: number, idleTimeoutMs = 0
             primary: {
               provider: "mongodb",
               secretRef: "keyring:runnel/synthetic",
-              knownDatabases: ["accounts"],
-              refreshedAt: null,
+              knownDatabases: ["accounts", "driver-hang"],
+              refreshedAt: new Date().toISOString(),
             },
           },
         },

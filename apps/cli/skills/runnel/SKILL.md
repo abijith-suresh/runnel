@@ -26,11 +26,10 @@ to query every registered connection and update the cache. A failed refresh keep
 exits nonzero. A null `refreshedAt` means the cache has never been filled for
 the current credential.
 
-Omit `-e`, `-c` or `-d` only when there is exactly one choice at that level, counting only cached non-system databases for `-d`.
-Database inference excludes `admin`, `local` and `config`. Run `runnel ls --refresh`
-to learn unknown databases, or pass a database name explicitly. Environments
-group registrations and carry no isolation
-guarantee. Collection metadata such as `info.readOnly` does not
+Omit `-e`, `-c` or `-d` when there is exactly one choice at that level.
+Database choices come from the cache and exclude `admin`, `local` and
+`config`. Run `runnel ls --refresh` when the cache is empty or out of date.
+Environments group registrations and carry no isolation guarantee. Collection metadata such as `info.readOnly` does not
 describe the current database user's permissions. Do not infer permission to
 write from metadata or from a name such as `sandbox`.
 

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { errorRegistry } from "./error-codes.js";
 
 const namePattern = /^[A-Za-z0-9_-]{1,64}$/;
 const databasePattern = /^[^\s/\\."$*<>:|?\0]{1,63}$/;
@@ -53,8 +54,7 @@ export type CatalogError = {
   readonly message: string;
 };
 
-export const catalogSetupMessage =
-  "This catalog uses an older format. Move it aside and set up again with runnel add.";
+export const catalogSetupMessage = errorRegistry.CatalogSetupRequired.message;
 
 const invalid = (): CatalogError => ({
   code: "CatalogInvalid",

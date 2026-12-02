@@ -252,19 +252,11 @@ try {
     }
     const history = daemonCli(["history"]);
     assert.equal(history.status, 0, history.stderr);
-    const records = JSON.parse(history.stdout).data.entries;
-    assert.equal(records.length, 4);
-    assert(records.every((entry) => entry.outcome.code === "EnvironmentNotFound"));
-    assert(records.every((entry) => Object.keys(entry.targets).length === 0));
+    assert.deepEqual(JSON.parse(history.stdout).data.entries, []);
     const status = daemonCli(["server", "status"]);
     assert.equal(status.status, 0, status.stderr);
-    const running = JSON.parse(status.stdout);
-    assert.equal(running.data.running, true);
-    assert.equal(running.data.version, manifest.version);
-    assert.equal(running.data.protocol, 2);
-    const reset = daemonCli(["server", "reset"]);
-    assert.equal(reset.status, 0, reset.stderr);
-    assert.deepEqual(JSON.parse(reset.stdout), { ok: true, data: { reset: true } });
+    assert.deepEqual(JSON.parse(status.stdout), { ok: true, data: { running: false } });
+    assert(!existsSync(join(daemonHome, "daemon")));
   } finally {
     const stop = daemonCli(["server", "stop"]);
     assert.equal(stop.status, 0, stop.stderr);

@@ -19,7 +19,7 @@ test("each omitted selector resolves only a sole eligible choice", () => {
   );
   assert.deepEqual(
     resolveConnectionTarget(catalog, { db: "admin" }),
-    Result.succeed({ env: "work", connection: "primary", db: "admin" })
+    Result.fail({ _tag: "DatabaseNotFound", env: "work", connection: "primary" })
   );
 });
 

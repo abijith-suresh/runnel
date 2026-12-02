@@ -392,7 +392,12 @@ test("disconnect cancels rotation validation before storage; replacement explici
   const f = await fixture(t, {
     execute: async (_directory, input, signal) => {
       calls++;
-      assert.deepEqual(input, { operation: "inspect", uri: syntheticUri, testOnly: true });
+      assert.deepEqual(input, {
+        operation: "inspect",
+        provider: "mongodb",
+        uri: syntheticUri,
+        testOnly: true,
+      });
       entered.release();
       await new Promise<void>((resolve) =>
         signal!.addEventListener(

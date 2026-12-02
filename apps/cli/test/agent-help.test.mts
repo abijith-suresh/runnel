@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { getAgentGuide } from "../dist/agent-help.js";
+import { errorCodes } from "../dist/error-codes.js";
 
 test("guide topics return the requested section", () => {
   for (const [topic, heading] of [
@@ -40,6 +41,9 @@ test("CLI guide works offline and rejects unknown topics", () => {
   assert.equal(result.stderr, "");
   assert(result.stdout.startsWith("## Scripts\n"));
   assert.match(result.stdout, /runnel run /);
+  const errors = run("errors");
+  assert.equal(errors.status, 0, errors.stderr);
+  for (const code of errorCodes) assert(errors.stdout.includes(`- \`${code}\`.`), code);
   const invalid = run("unknown");
   assert.equal(invalid.status, 1);
   assert.equal(invalid.stdout, "");

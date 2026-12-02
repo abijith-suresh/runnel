@@ -1,5 +1,5 @@
 import { BSON } from "mongodb";
-import { executeQuery, prepareQuery } from "../../mongodb-query.js";
+import { executeQuery, prepareQuery, type QueryOperation } from "../../mongodb-query.js";
 import { createScriptRunner, prepareScript } from "../../script-runner.js";
 import { failure, nameLimit, type WorkerResult } from "../../worker-protocol.js";
 import type { Provider, ProviderConnection, ProviderDatabase } from "../provider.js";
@@ -55,7 +55,13 @@ export function mongoFailure(error: unknown): WorkerResult {
   return failure("DatabaseOperationFailed", "MongoDB could not complete the operation.");
 }
 
-export function createMongoProvider(pool: MongoPool): Provider {
+export function createMongoProvider(pool: MongoPool): Provider & {
+  nativeQuery(
+    request: Extract<QueryOperation, { operation: "find" | "aggregate" }>,
+    resolve: () => Promise<ProviderDatabase>,
+    signal?: AbortSignal
+  ): Promise<WorkerResult>;
+} {
   const scripts = createScriptRunner();
   const handle = async (target: ProviderConnection, db: string, signal?: AbortSignal) => {
     const uri = await target.credential();
@@ -68,6 +74,22 @@ export function createMongoProvider(pool: MongoPool): Provider {
     handle(target, "admin", signal);
   const database = (target: ProviderDatabase, signal?: AbortSignal) =>
     handle(target, target.db, signal);
+  const query = async (
+    request: QueryOperation,
+    resolve: () => Promise<ProviderDatabase>,
+    signal?: AbortSignal
+  ) => {
+    const prepared = prepareQuery(request);
+    const target = await resolve();
+    return executeQuery(
+      await database(target, signal),
+      request,
+      target.env,
+      target.db,
+      prepared,
+      signal
+    );
+  };
   return {
     ...mongoRegistration,
     async test(target, signal) {
@@ -125,18 +147,10 @@ export function createMongoProvider(pool: MongoPool): Provider {
         signal
       );
     },
-    async query(request, resolve, signal) {
-      const prepared = prepareQuery(request);
-      const target = await resolve();
-      return executeQuery(
-        await database(target, signal),
-        request,
-        target.env,
-        target.db,
-        prepared,
-        signal
-      );
+    query(request, target, signal) {
+      return query(request, async () => target, signal);
     },
+    nativeQuery: query,
     async runScript(target, request, connect) {
       const args = prepareScript(request);
       return scripts.execute(

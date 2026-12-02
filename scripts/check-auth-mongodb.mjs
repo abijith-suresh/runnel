@@ -30,6 +30,7 @@ try {
     assert.equal(envelope.warning, undefined);
     return envelope.data;
   };
+  cli(["ls", "--refresh"]);
   stage = "authenticated reads and BSON precision";
   assert.equal(cli(["count", "orders", "-e", "readonly", "-d", database]).count, 6);
   const found = cli([
@@ -104,6 +105,7 @@ try {
     assert.equal(result.warning, undefined);
     const catalog = await fixture.Effect.runPromise(readCatalog(home));
     fixture.references.add(catalog.environments.sandbox.connections.primary.secretRef);
+    cli(["connection", "test", "primary", "-e", "sandbox"]);
   };
   const serverPid = cli(["server", "status"]).pid;
   await rotate(fixture.uris.reader);

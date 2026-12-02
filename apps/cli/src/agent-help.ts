@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { errorCodes, errorRegistry } from "./error-codes.js";
 
 const guideSections = {
   overview: "Overview",
@@ -27,9 +28,14 @@ export function getAgentGuide(topic: string = "overview"): string {
   const skill = readAgentSkill();
   if (topic === "skill") return skill;
   const body = skill.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
-  if (topic === "all") return `${body}\n`;
+
+  const sections = body.split(/(?=^## )/m).map((section) => {
+    if ((topic !== "all" && topic !== "errors") || !/^## Errors\r?\n/.test(section)) return section;
+    const codes = errorCodes.map((code) => `- \`${code}\`. ${errorRegistry[code].message}`);
+    return `${section.trimEnd()}\n\n### Diagnostic codes\n\n${codes.join("\n")}\n\n`;
+  });
+  if (topic === "all") return `${sections.join("").trimEnd()}\n`;
   const heading = `## ${guideSections[topic as keyof typeof guideSections]}`;
-  const sections = body.split(/(?=^## )/m);
   const section = sections.find(
     (candidate) => candidate.startsWith(`${heading}\n`) || candidate.startsWith(`${heading}\r\n`)
   );

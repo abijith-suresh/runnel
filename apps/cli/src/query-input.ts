@@ -2,11 +2,12 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import { BSON, type Document } from "mongodb";
+import { type ErrorCode, errorRegistry } from "./error-codes.js";
 
 export const inputLimitBytes = 256 * 1024;
 export class QueryError extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
+  readonly code: ErrorCode;
+  constructor(code: ErrorCode, message: string = errorRegistry[code].message) {
     super(message);
     this.code = code;
   }

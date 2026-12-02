@@ -41,8 +41,8 @@ function fixture(name, scenario = {}, idleTimeoutMs = 300000) {
               provider: "mongodb",
               secretRef: "keyring:runnel/synthetic",
 
-              refreshedAt: null,
-              knownDatabases: [],
+              refreshedAt: new Date().toISOString(),
+              knownDatabases: ["accounts"],
             },
           },
         },

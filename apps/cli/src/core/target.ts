@@ -28,30 +28,55 @@ export type ConnectionSelectionError =
   | { readonly _tag: "EnvironmentRequired" }
   | { readonly _tag: "EnvironmentNotFound"; readonly env: string }
   | { readonly _tag: "ConnectionRequired"; readonly env: string }
-  | { readonly _tag: "ConnectionNotFound"; readonly env: string }
-  | { readonly _tag: "DatabaseRequired"; readonly env: string; readonly connection: string };
+  | { readonly _tag: "ConnectionNotFound"; readonly env: string };
 
-/** Resolve a pinned catalog by name. The database cache never restricts targeting. */
-export function resolveConnectionTarget(
+export type TargetSelectionError =
+  | ConnectionSelectionError
+  | {
+      readonly _tag: "DatabaseRequired" | "DatabaseNotFound";
+      readonly env: string;
+      readonly connection: string;
+    };
+
+export function databaseChoices(entry: {
+  readonly knownDatabases: readonly string[];
+  readonly refreshedAt: string | null;
+}) {
+  if (entry.refreshedAt === null) return [];
+  return [...new Set(entry.knownDatabases)].filter((db) => !systemDatabases.has(db)).sort();
+}
+
+export function resolveConnection(
   available: ReadonlyMap<string, EnvironmentTargets>,
-  requested: ConnectionTargetRequest
-): Result.Result<ConnectionTarget, ConnectionSelectionError> {
+  requested: Omit<ConnectionTargetRequest, "db">
+) {
   const env = requested.env ?? (available.size === 1 ? available.keys().next().value : undefined);
-  if (env === undefined) return Result.fail({ _tag: "EnvironmentRequired" });
+  if (env === undefined)
+    return Result.fail<ConnectionSelectionError>({ _tag: "EnvironmentRequired" });
   const selected = available.get(env);
-  if (selected === undefined) return Result.fail({ _tag: "EnvironmentNotFound", env });
+  if (selected === undefined)
+    return Result.fail<ConnectionSelectionError>({ _tag: "EnvironmentNotFound", env });
   const connection =
     requested.connection ??
     (selected.connections.size === 1 ? selected.connections.keys().next().value : undefined);
-  if (connection === undefined) return Result.fail({ _tag: "ConnectionRequired", env });
+  if (connection === undefined)
+    return Result.fail<ConnectionSelectionError>({ _tag: "ConnectionRequired", env });
   const entry = selected.connections.get(connection);
-  if (entry === undefined) return Result.fail({ _tag: "ConnectionNotFound", env });
-  if (requested.db !== undefined) return Result.succeed({ env, connection, db: requested.db });
-  const known =
-    entry.refreshedAt === null
-      ? []
-      : [...new Set(entry.knownDatabases)].filter((database) => !systemDatabases.has(database));
-  if (known.length !== 1 || known[0] === undefined)
-    return Result.fail({ _tag: "DatabaseRequired", env, connection });
-  return Result.succeed({ env, connection, db: known[0] });
+  if (entry === undefined)
+    return Result.fail<ConnectionSelectionError>({ _tag: "ConnectionNotFound", env });
+  return Result.succeed({ env, connection, entry });
+}
+
+export function resolveConnectionTarget(
+  available: ReadonlyMap<string, EnvironmentTargets>,
+  requested: ConnectionTargetRequest
+): Result.Result<ConnectionTarget, TargetSelectionError> {
+  const selected = resolveConnection(available, requested);
+  if (Result.isFailure(selected)) return Result.fail(selected.failure);
+  const { env, connection, entry } = selected.success;
+  const known = databaseChoices(entry);
+  const db = requested.db ?? (known.length === 1 ? known[0] : undefined);
+  if (db === undefined) return Result.fail({ _tag: "DatabaseRequired", env, connection });
+  if (!known.includes(db)) return Result.fail({ _tag: "DatabaseNotFound", env, connection });
+  return Result.succeed({ env, connection, db });
 }
