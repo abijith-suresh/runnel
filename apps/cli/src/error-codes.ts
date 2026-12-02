@@ -93,7 +93,7 @@ export const errorRegistry = {
     "The script failed. Its error details were omitted; it was not retried."
   ),
   ScriptInvalid: diagnostic(
-    "Cannot load the JavaScript module and its imports. Default-export a function and reset after fixing it."
+    "Cannot load the JavaScript module and its imports. Default-export a function."
   ),
   ScriptScopeEnded: diagnostic("The script operation has already ended."),
   ScriptStopped: diagnostic("The script runner was stopped. The script was not retried."),

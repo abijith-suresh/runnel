@@ -210,6 +210,8 @@ test("script CLI executes relative ES modules with inline/file/stdin args, defau
       [["--args-file", "args.json"], "", { $numberLong: "literal" }],
       [["--args-file", "-"], "[1,false]", [1, false]],
       [["--", "hello world", "--help", "", "-d"], "", ["hello world", "--help", "", "-d"]],
+      [["--"], "", {}],
+      [["--args", "{}", "--"], "", {}],
     ] as const) {
       const result = await launch(
         f.directory,

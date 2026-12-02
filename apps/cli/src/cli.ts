@@ -520,7 +520,7 @@ async function main(): Promise<number> {
         result = await runScriptCommand(
           catalogDirectory(),
           positionals[1] ?? "",
-          { ...values, ...(scriptArgs ? { positionalArgs: scriptArgs } : {}) },
+          { ...values, ...(scriptArgs?.length ? { positionalArgs: scriptArgs } : {}) },
           controller.signal
         );
       } catch {

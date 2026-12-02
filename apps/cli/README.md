@@ -267,10 +267,11 @@ or `h`, up to 2,147,483,547 ms. Examples are `1500ms`, `30s`, `5m` and `1h`.
 Composite values such as `2m30s` are rejected; use `150s` instead. Bare nonzero
 numbers need a unit, so use `1500ms` rather than `1500`. `0` disables the deadline.
 If the catalog setting exceeds this limit, lower it or supply `--timeout`.
-The active deadline includes target lookup, imports, execution, and result processing; queue wait is
-separate. Pass `signal` to driver calls and async work that accept it.
-When the operation ends, Runnel aborts the signal, closes the script's clients,
-and terminates its execution thread.
+The deadline includes queue wait, target lookup, imports, execution, and result
+processing. Pass `signal` to driver calls and async work that accept it.
+When the operation ends, Runnel aborts the signal, kills the MongoDB sessions
+used by the script, closes its clients, and terminates its execution thread.
+Use `db.client.startSession()` for native sessions and transactions.
 
 Scripts stay attached. On Linux, Ctrl+C returns `OperationCancelled` and exit
 130; SIGTERM returns exit 143. Losing the CLI connection also cancels its script.

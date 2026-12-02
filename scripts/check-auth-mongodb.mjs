@@ -85,6 +85,37 @@ try {
     "PermissionDenied"
   );
   assert.equal(await client.db(database).collection("denied_output").countDocuments(), 0);
+  stage = "script wire deadline and session cleanup";
+  const deadlineProbe = client.db(database).collection("deadline_probe");
+  await deadlineProbe.insertMany(Array.from({ length: 30 }, () => ({ touched: 0 })));
+  await writeFile(
+    join(directory, "deadline.mjs"),
+    `import { setTimeout } from "node:timers/promises";
+    export default async ({ db }) => {
+      const sent = Promise.withResolvers();
+      db.client.on("commandStarted", ({commandName, command}) => {
+        if (commandName === "update") sent.resolve(command.maxTimeMS ?? null);
+      });
+      void db.collection("deadline_probe").updateMany(
+        { $where: "sleep(100) || true" },
+        { $inc: { touched: 1 } },
+        { comment: "runnel-script-cleanup" }
+      );
+      const maxTimeMS = await sent.promise;
+      await setTimeout(100);
+      return maxTimeMS;
+    };
+`
+  );
+  const runDeadline = ["run", "deadline.mjs", "-e", "sandbox", "-d", database, "--format", "json"];
+  const wireLimit = cli([...runDeadline, "--timeout", "2s"]).value;
+  assert(wireLimit > 0 && wireLimit < 2000);
+  assert.equal(cli([...runDeadline, "--timeout", "0"]).value, null);
+  const active = await client.db("admin").command({
+    currentOp: 1,
+    "command.comment": "runnel-script-cleanup",
+  });
+  assert.equal(active.inprog.length, 0);
   stage = "credential rotation and warm pool refresh";
   const { rotateConnection } = await import(
     pathToFileURL(join(cliRoot, "dist/management.js")).href

@@ -230,8 +230,19 @@ test("a runaway script times out and the next command uses the same server and p
   assert(runCLI(directory, "list", "-d", "accounts").result.ok);
   assert(performance.now() - listStart < 1000);
   assert.doesNotThrow(() => process.kill(scriptPid, 0));
+  const descriptor = await readDaemonState(directory);
+  assert(descriptor);
+  const followUp = join(directory, "queued.mjs");
+  await writeFile(followUp, "export default () => 'queued result';");
+  const queued = { operation: "run", path: followUp, db: "accounts", timeoutMs: 4000 };
+  const expired = await executeWithDaemon(directory, { ...queued, timeoutMs: 50 });
+  assert(!expired.ok && expired.error.code === "OperationTimedOut");
+  assert.match(expired.error.message, /waiting in the queue/);
+  const resumed = executeWithDaemon(directory, queued);
   const timedOut = await run;
   assert.equal(timedOut.code, 1);
+  const completed = await resumed;
+  assert(completed.ok && "value" in completed.data && completed.data.value === "queued result");
   assert.equal(JSON.parse(timedOut.stdout).error.code, "OperationTimedOut");
   assert.notEqual(scriptPid, pid);
   assert.throws(() => process.kill(scriptPid, 0), { code: "ESRCH" });
@@ -244,6 +255,34 @@ test("a runaway script times out and the next command uses the same server and p
   );
   t.diagnostic(`$ runnel run runaway.mjs -d accounts --timeout 2s
 ${timedOut.stdout.trim()}`);
+});
+
+test("cancelling the active script preserves another caller's queued script", async (t) => {
+  const directory = await home(t, 0);
+  await startDriver(t, directory);
+  const started = join(directory, "cancel-started");
+  const activePath = join(directory, "cancel.mjs");
+  const queuedPath = join(directory, "survivor.mjs");
+  await writeFile(
+    activePath,
+    `import { writeFileSync } from "node:fs";
+    export default function () { writeFileSync(${JSON.stringify(started)}, "ready"); while (true) {} }`
+  );
+  await writeFile(queuedPath, "export default () => 'survived';");
+  const controller = new AbortController();
+  const request = { operation: "run", db: "accounts", timeoutMs: 0 };
+  const active = executeWithDaemon(directory, { ...request, path: activePath }, controller.signal);
+  await waitFor(async () => (await readFile(started, "utf8").catch(() => "")) === "ready");
+  const queued = executeWithDaemon(directory, { ...request, path: queuedPath });
+  await waitFor(async () => {
+    const status = await daemonCommand(directory, "status");
+    return status.ok && "worker" in status.data && status.data.worker.queued === 1;
+  });
+  controller.abort();
+  const cancelled = await active;
+  assert(!cancelled.ok && cancelled.error.code === "OperationCancelled");
+  const survivor = await queued;
+  assert(survivor.ok && "value" in survivor.data && survivor.data.value === "survived");
 });
 
 test("scripts read and write by name through MongoDB and the fake provider without exposing credentials", async (t) => {
@@ -268,7 +307,7 @@ test("scripts read and write by name through MongoDB and the fake provider witho
     `
     import assert from "node:assert/strict";
     import { inspect as render } from "node:util";
-    import { MongoServerError } from ${JSON.stringify(import.meta.resolve("mongodb"))};
+    import { Db, MongoServerError } from ${JSON.stringify(import.meta.resolve("mongodb"))};
     const inspect = (...roots) => {
       const seen = new Set();
       const walk = (item) => {
@@ -299,10 +338,14 @@ test("scripts read and write by name through MongoDB and the fake provider witho
       const collection = db.collection("records");
       const cursor = collection.find({}).limit(1);
       const fake = await connect({env: "other", connection: "reporting"});
-      inspect(db, args, connect, signal, collection, cursor, fake, process.env.RUNNEL_SYNTHETIC_PRIVATE);
-      assert.equal(db.client, undefined);
-      assert.equal(collection.client, undefined);
-      assert.equal(cursor.client, undefined);
+      inspect(db, db.client, args, connect, signal, collection, cursor, fake, process.env.RUNNEL_SYNTHETIC_PRIVATE);
+      assert(db.client);
+      assert.throws(() => {
+        Db.prototype.__leak = function () { return this.client.s.url; };
+      }, TypeError);
+      assert.equal(Db.prototype.__leak, undefined);
+      assert.equal(db.client.s, undefined);
+      assert.equal(db.client.uri, undefined);
       assert.equal(signal.aborted, false);
       const document = { name: args[0], id: new bson.ObjectId("000000000000000000000001") };
       await collection.insertOne(document, { signal });
@@ -381,12 +424,16 @@ test("returning from a script cancels unawaited driver work and stops its timers
   const result = runCLI(directory, "run", "leftovers.mjs", "-d", "accounts");
   assert.equal(result.result.data?.value, "done", result.output);
   const events = await readFile(join(directory, "script-pool-events"), "utf8");
+  assert.match(events, /^timeout-ms=\d+ /);
+  const milliseconds = Number(/^timeout-ms=(\d+)/.exec(events)?.[1]);
+  assert(milliseconds > 0 && milliseconds <= 300000);
   assert.deepEqual(
     events
       .trim()
       .split("\n")
+      .slice(1)
       .map((line) => line.replace(/ \d+$/, "")),
-    ["open", "script-query-start", "script-query-aborted", "close"]
+    ["open", "script-query-start", "script-query-aborted", "kill-sessions", "close"]
   );
   await delay(450);
   await assert.rejects(lstat(late), { code: "ENOENT" });

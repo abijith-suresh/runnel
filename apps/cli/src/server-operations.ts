@@ -19,6 +19,7 @@ export function createServerOperations(
     entrypoint: scriptEntrypoint ?? new URL("./script-child.js", import.meta.url),
     env: serverEnvironment(directory),
     cooperativeCancel: true,
+    shutdownTimeoutMs: 3500,
   });
   let scriptIdle: NodeJS.Timeout | undefined;
   let scriptRetirement: Promise<unknown> | undefined;

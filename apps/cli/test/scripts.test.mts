@@ -116,7 +116,7 @@ test("scripts receive real native handles and BSON without driver imports, reuse
   const f = await fixture(
     t,
     `import assert from "node:assert/strict";
-import { Db, Collection, FindCursor } from ${JSON.stringify(import.meta.resolve("mongodb"))};
+import { Db, Collection, FindCursor, MongoClient, ClientSession } from ${JSON.stringify(import.meta.resolve("mongodb"))};
 let calls=0;
 
 export default async ({db,args,connect,signal,bson}) => {
@@ -127,9 +127,17 @@ export default async ({db,args,connect,signal,bson}) => {
  assert(collection instanceof Collection);
  const cursor = collection.find({}).map(x => x);
  assert(cursor instanceof FindCursor);
- assert.equal(db.client, undefined);
- assert.equal(collection.client, undefined);
- assert.equal(cursor.client, undefined);
+ assert(db.client instanceof MongoClient);
+ assert.equal(db.client.s, undefined);
+ assert.equal(db.client.options, undefined);
+ const session = db.client.startSession();
+ assert(session instanceof ClientSession);
+ assert.equal(await session.withTransaction(async current => {
+   assert.equal(current, session);
+   assert(current.inTransaction());
+   return "transaction result";
+ }), "transaction result");
+ await session.endSession();
  assert.equal(db.admin().s, undefined);
  return {calls, args, secondary:b.databaseName, other:a.databaseName, oid:new bson.ObjectId('000000000000000000000001'), long:bson.Long.fromString('9007199254740993'), live:!signal.aborted};
 }`

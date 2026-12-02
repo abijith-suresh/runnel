@@ -12,6 +12,7 @@ interface Pending {
   id: string;
   request: WorkerOperation;
   timeoutMs: number;
+  deadline?: number;
   finish: (result: WorkerResult) => void;
   timer?: NodeJS.Timeout;
   detach?: () => void;
@@ -132,7 +133,7 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
       retired.detach?.();
       void completion.then(() => settle(retired, result));
     }
-    failPending(result, queuedResult);
+    if (!graceful || !options.cooperativeCancel) failPending(result, queuedResult);
   };
   const start = (): Session => {
     const child = fork(options.entrypoint ?? new URL("./worker.js", import.meta.url), [], {
@@ -269,22 +270,37 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
         return;
       const next = queue.shift();
       if (!next) return;
+      clearTimeout(next.timer);
+      const remaining =
+        next.deadline === undefined ? undefined : Math.ceil(next.deadline - performance.now());
+      if (remaining !== undefined && remaining <= 0) {
+        settle(next, failure("OperationTimedOut"));
+        return;
+      }
       active = next;
+      const timedOut = () =>
+        broken(
+          current,
+          failure(
+            "OperationTimedOut",
+            "The operation deadline expired. The worker was stopped without replay. Database writes may already have occurred."
+          ),
+          failure(
+            "WorkerRestarted",
+            "The worker stopped after an active deadline. Queued requests were not retried."
+          ),
+          options.cooperativeCancel
+        );
       if (next.timeoutMs > 0)
-        next.timer = setTimeout(() => {
-          broken(
-            current,
-            failure(
-              "OperationTimedOut",
-              "The operation deadline expired. The worker was stopped without replay. Database writes may already have occurred."
-            ),
-            failure(
-              "WorkerRestarted",
-              "The worker stopped after an active deadline. Queued requests were not retried."
-            )
-          );
-        }, next.timeoutMs);
-      current.child.send({ type: "request", id: next.id, request: next.request }, (error) => {
+        next.timer = setTimeout(
+          timedOut,
+          remaining === undefined ? next.timeoutMs : remaining + 100
+        );
+      const request =
+        remaining !== undefined && next.request.operation === "run"
+          ? { ...next.request, timeoutMs: remaining }
+          : next.request;
+      current.child.send({ type: "request", id: next.id, request }, (error) => {
         if (error)
           broken(
             current,
@@ -390,6 +406,21 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
           }
         };
         queue.push(pending);
+        if (options.cooperativeCancel && request.operation === "run" && request.timeoutMs > 0) {
+          pending.deadline = performance.now() + request.timeoutMs;
+          pending.timer = setTimeout(() => {
+            const index = queue.indexOf(pending);
+            if (index < 0) return;
+            queue.splice(index, 1);
+            settle(
+              pending,
+              failure(
+                "OperationTimedOut",
+                "The script deadline expired while waiting in the queue."
+              )
+            );
+          }, request.timeoutMs);
+        }
         if (signal) {
           signal.addEventListener("abort", cancel, { once: true });
           pending.detach = () => signal.removeEventListener("abort", cancel);

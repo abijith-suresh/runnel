@@ -163,7 +163,7 @@ Use `null` or omit missing properties. Console output from the worker is discard
 The default deadline comes from `settings.scriptTimeoutMs`, initially five
 minutes. `--timeout` accepts one integer with one unit, such as `1500ms`, `30s`,
 `5m`, or `1h`; `0` disables it. Use `150s` instead of `2m30s`. The maximum is
-2147483547 ms. Queue waiting is separate from the active deadline.
+2147483547 ms. The deadline includes time spent waiting in the queue.
 
 Scripts stay attached to the CLI. Interruption or client loss cancels their
 work without replay. Cancellation, timeout, worker reset, or disconnection can

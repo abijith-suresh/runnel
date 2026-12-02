@@ -4,7 +4,7 @@ import { BSON } from "mongodb";
 // These are driver state and ownership links. Native methods still use the
 // original receiver, so the driver's private fields and session checks work.
 const internal =
-  /^(s|options|.*client|.*options|topology|credentials?|connectionstring|uri|password|username|authproviders?|server|pool|reason|_events|_eventsCount|_maxListeners)$/i;
+  /^(s|.*options|topology|credentials?|.*connectionstring|.*url|.*uri|password|username|auth.*|server|pool|reason|_events|_eventsCount|_maxListeners)$/i;
 const publicSymbols = new Set<symbol>([
   Symbol.iterator,
   Symbol.asyncIterator,
