@@ -127,9 +127,6 @@ test("idle shutdown waits for active and queued work and status does not keep it
   const release = Promise.withResolvers<void>();
   const daemon = await startDaemon(directory, {
     openOperations: async () => ({
-      scriptBroker() {
-        throw new Error("Unexpected script request.");
-      },
       async execute() {
         active.resolve();
         await release.promise;

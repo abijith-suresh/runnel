@@ -6,7 +6,7 @@ import { createMongoPool, type MongoPool } from "./providers/mongodb/pool.js";
 import { createMongoProvider, mongoFailure } from "./providers/mongodb/provider.js";
 import type { Provider } from "./providers/provider.js";
 import { QueryError } from "./query-input.js";
-import { createScriptBroker } from "./script-broker.js";
+import { createScriptRunner, prepareScript } from "./script-runner.js";
 import { credentialStore } from "./secrets.js";
 import { resolveCatalogConnection, resolveCatalogTarget, targetError } from "./targets.js";
 import {
@@ -54,6 +54,7 @@ export function workerOperations(
   additionalProviders: readonly (() => Provider)[] = []
 ) {
   const mongodb = createMongoProvider(pool);
+  const scripts = createScriptRunner();
   const providers = new Map<string, Provider>([[mongodb.name, mongodb]]);
   const inspectionProviders = new Map<string, () => Provider>([
     [mongodb.name, () => createMongoProvider(inspectionPool())],
@@ -165,33 +166,11 @@ export function workerOperations(
     };
   };
   return {
-    scriptBroker(signal: AbortSignal) {
-      // Resolve the primary and all subsequent targets from the same snapshot.
-      // Credentials are loaded and used exclusively in this process.
-      let database: ReturnType<typeof operationDatabase>["database"] | undefined;
-      return createScriptBroker(
-        async (selection, signal) => {
-          database ??= operationDatabase(signal).database;
-          const target = await database(selection);
-          const mapError = (error: unknown) => databaseFailure(error, target.provider.mapError);
-          try {
-            return {
-              handle: await target.provider.scriptDatabase(target, signal),
-              env: target.env,
-              db: target.db,
-              mapError,
-            };
-          } catch (error) {
-            const mapped = mapError(error);
-            if (!mapped.ok) throw new QueryError(mapped.error.code);
-            throw error;
-          }
-        },
-        databaseFailure,
-        signal
-      );
-    },
-    async execute(input: WorkerOperation, signal?: AbortSignal): Promise<WorkerResult> {
+    async execute(
+      input: WorkerOperation,
+      signal?: AbortSignal,
+      deadline?: number
+    ): Promise<WorkerResult> {
       if (closing)
         return failure(
           "WorkerStopped",
@@ -256,20 +235,44 @@ export function workerOperations(
             )
           );
         }
-        if (request.operation === "run") return failure("ProviderOperationUnsupported");
         const target = await database(request);
         provider = target.provider;
+        if (request.operation === "run") {
+          return boundedResult(
+            await scripts.execute(
+              request,
+              async () => ({
+                env: target.env,
+                db: target.db,
+                handle: await provider.scriptDatabase(target, signal),
+              }),
+              async (selection) => {
+                const next = await database(selection);
+                return next.provider.scriptDatabase(next, signal);
+              },
+              prepareScript(request),
+              deadline,
+              signal
+            )
+          );
+        }
         if (request.operation === "list")
           return boundedResult(await provider.listCollections(target, signal));
         if (request.operation === "describe")
           return boundedResult(await provider.describe(target, request, signal));
         return boundedResult(await provider.query(request, target, signal));
       } catch (error) {
-        return databaseFailure(error, provider.mapError);
+        const result = databaseFailure(error, provider.mapError);
+        return input.operation === "run" &&
+          !result.ok &&
+          result.error.code === "DatabaseOperationFailed"
+          ? failure("ScriptFailed")
+          : result;
       }
     },
     close: () => {
       if (closing) return closing;
+      scripts.close();
       closing = Promise.allSettled(
         [...providers.values(), ...temporaryProviders].map((owned) =>
           Promise.resolve().then(() => owned.close())

@@ -87,13 +87,13 @@ export const errorRegistry = {
     "The operation result exceeds its allowed size. Return a bounded result."
   ),
   ScriptChanged: diagnostic(
-    "The entry script changed during loading. Run it again once the edit is complete."
+    "The loaded entry script changed. Reset the worker before running it again."
   ),
   ScriptFailed: diagnostic(
     "The script failed. Its error details were omitted; it was not retried."
   ),
   ScriptInvalid: diagnostic(
-    "Cannot load the JavaScript module and its imports. Default-export a function."
+    "Cannot load the JavaScript module and its imports. Default-export a function and reset after fixing it."
   ),
   ScriptScopeEnded: diagnostic("The script operation has already ended."),
   ScriptStopped: diagnostic("The script runner was stopped. The script was not retried."),

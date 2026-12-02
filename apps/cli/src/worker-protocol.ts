@@ -145,13 +145,6 @@ const requestMessage = Schema.Union([
 ]);
 const responseMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("ready") }),
-  Schema.Struct({
-    type: Schema.Literal("scriptCall"),
-    id: text,
-    callId: Schema.Number,
-    input: Schema.Unknown,
-  }),
-
   Schema.Struct({ type: Schema.Literal("result"), id: text, result: resultSchema }),
   Schema.Struct({
     type: Schema.Literal("shutdownComplete"),
@@ -181,7 +174,7 @@ export function bounded(input: unknown): void {
 export const failure = (
   code: ErrorCode,
   message: string = errorRegistry[code].message
-): Extract<WorkerResult, { ok: false }> => ({
+): WorkerResult => ({
   ok: false,
   error: { code, message },
 });

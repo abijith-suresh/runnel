@@ -1,6 +1,5 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import type { ScriptReply } from "./script-handles.js";
 import {
   decodeOperation,
   decodeResponse,
@@ -16,7 +15,6 @@ interface Pending {
   finish: (result: WorkerResult) => void;
   timer?: NodeJS.Timeout;
   detach?: () => void;
-  scriptCall?: (input: unknown) => Promise<ScriptReply>;
 }
 export interface WorkerShutdownResult {
   readonly mode: "graceful" | "forced" | "unconfirmed" | "not-running";
@@ -42,10 +40,10 @@ interface Options {
   /** Test seam for a synthetic IPC process; production uses worker.js. */
   entrypoint?: URL;
   env?: NodeJS.ProcessEnv;
+  cooperativeCancel?: boolean;
   startupTimeoutMs?: number;
   /** Grace window for normal IPC shutdown, not an operation-cancellation delay. */
   shutdownTimeoutMs?: number;
-  cooperativeCancel?: boolean;
 }
 
 /** One persistent child, one application operation at a time, and no automatic replay. */
@@ -127,12 +125,11 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
     if (session !== current || current.fenced) return;
     current.fenced = true;
     const completion = shutdown(current, graceful);
-    if (active?.scriptCall) {
+    if (options.cooperativeCancel && active) {
       const retired = active;
       active = undefined;
       clearTimeout(retired.timer);
       retired.detach?.();
-      // Finish only after the process containing the execution thread exits.
       void completion.then(() => settle(retired, result));
     }
     failPending(result, queuedResult);
@@ -196,25 +193,6 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
         announced = true;
         clearTimeout(current.startup);
         ready(true);
-      } else if (
-        message.type === "scriptCall" &&
-        announced &&
-        active?.id === message.id &&
-        active.scriptCall
-      ) {
-        const request = active;
-        const call = active.scriptCall;
-        void call(message.input)
-          .then((reply) => {
-            if (session === current && !current.fenced && active === request)
-              current.child.send(
-                { type: "scriptReply", id: message.id, callId: message.callId, reply },
-                (error) => {
-                  if (error) broken(current, failure("WorkerUnavailable"));
-                }
-              );
-          })
-          .catch(() => broken(current, failure("WorkerUnavailable")));
       } else if (message.type === "result" && announced && active?.id === message.id) {
         const completed = active;
         active = undefined;
@@ -350,12 +328,7 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
     return changing;
   };
   return {
-    execute(
-      input: unknown,
-      timeoutMs?: number,
-      signal?: AbortSignal,
-      scriptCall?: (input: unknown) => Promise<ScriptReply>
-    ): Promise<WorkerResult> {
+    execute(input: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<WorkerResult> {
       const cancelled = () =>
         failure(
           "OperationCancelled",
@@ -396,13 +369,7 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
         );
       }
       return new Promise((finish) => {
-        const pending: Pending = {
-          id: randomUUID(),
-          request,
-          timeoutMs,
-          finish,
-          ...(scriptCall ? { scriptCall } : {}),
-        };
+        const pending: Pending = { id: randomUUID(), request, timeoutMs, finish };
         const cancel = () => {
           if (active === pending && session) {
             broken(

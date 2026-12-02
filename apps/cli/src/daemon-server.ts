@@ -30,6 +30,7 @@ export async function startDaemon(
     workerEntrypoint?: URL;
     openOperations?: Parameters<typeof createServerOperations>[1];
     instance?: string;
+    scriptEntrypoint?: URL;
   } = {}
 ) {
   const runtime = await runtimeDirectory(directory, true);
@@ -50,7 +51,7 @@ export async function startDaemon(
   });
   const worker = options.workerEntrypoint
     ? createWorkerSupervisor(directory, { entrypoint: options.workerEntrypoint })
-    : createServerOperations(directory, options.openOperations);
+    : createServerOperations(directory, options.openOperations, options.scriptEntrypoint);
   let manager: Awaited<ReturnType<typeof startManager>> | undefined;
   let openingManager: ReturnType<typeof startManager> | undefined;
   let poolReset: Promise<unknown> | undefined;

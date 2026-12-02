@@ -1,86 +1,102 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isMainThread } from "node:worker_threads";
 import * as Effect from "effect/Effect";
+import { MongoServerError } from "mongodb";
 import { startDaemon } from "../../dist/daemon-server.js";
 import { createMongoPool } from "../../dist/providers/mongodb/pool.js";
-import { scriptHandle } from "../../dist/script-handles.js";
+import { startScriptChild } from "../../dist/script-child.js";
+import { executeScriptThread } from "../../dist/script-thread.js";
 import { credentialStore } from "../../dist/secrets.js";
 import { workerOperations } from "../../dist/worker-operations.js";
 import { failure } from "../../dist/worker-protocol.js";
 
 const home = process.env.RUNNEL_HOME;
-const record = (event) => appendFileSync(join(home, "pool-events"), `${event} ${process.pid}\n`);
+const record = (event) =>
+  appendFileSync(
+    join(home, isMainThread ? "pool-events" : "script-pool-events"),
+    `${event} ${process.pid}\n`
+  );
 const documents = () => [{ name: "owned_collection", type: "collection" }];
 const createFake = () => ({
   name: "fake",
   schemes: ["fake"],
   async scriptDatabase(target) {
     const credential = await target.credential();
-    return scriptHandle({
-      kind: "database",
-      properties: { databaseName: target.db },
-      methods: {
-        rows: {
-          invoke: () => {
-            if (credential !== "fake://fixture.invalid/warehouse") throw new Error(credential);
-            return [{ provider: "fake", database: target.db }];
-          },
-        },
+    return {
+      databaseName: target.db,
+      rows() {
+        if (credential !== "fake://fixture.invalid/warehouse") throw new Error(credential);
+        return [{ provider: "fake", database: target.db }];
       },
-    });
+    };
   },
   mapError: () => failure("DatabaseOperationFailed"),
   async close() {},
 });
-const server = await startDaemon(home, {
-  openOperations: async () =>
-    workerOperations(
-      home,
-      createMongoPool((uri) => {
-        record("open");
-        const saved = new Map();
-        return {
-          db: (name) => ({
+class DriverHandle {}
+const driverHandle = (properties) => Object.assign(new DriverHandle(), properties);
+const operations = () =>
+  workerOperations(
+    home,
+    createMongoPool((uri) => {
+      record("open");
+      const saved = new Map();
+      return {
+        db: (name) =>
+          driverHandle({
+            databaseName: name,
             client: {
               uri,
               credentials: { username: "fixture-user", password: "fixture-password" },
             },
-            collection: (collectionName) => ({
-              client: { uri },
-              async insertOne(document, { signal }) {
-                signal.throwIfAborted();
-                if (name === "readonly") throw { code: 13, message: uri };
-                saved.set(JSON.stringify([name, collectionName]), document);
-                return { acknowledged: true };
-              },
-              async findOne(_filter, { signal }) {
-                signal.throwIfAborted();
-                if (collectionName === "unawaited") {
-                  record("script-query-start");
-                  await new Promise((resolve) =>
-                    signal.addEventListener("abort", resolve, { once: true })
-                  );
-                  record("script-query-aborted");
+            collection: (collectionName) =>
+              driverHandle({
+                client: { uri },
+                async insertOne(document, { signal }) {
                   signal.throwIfAborted();
-                }
-                return saved.get(JSON.stringify([name, collectionName])) ?? null;
-              },
-              find() {
-                let read = false;
-                return {
-                  client: { uri },
-                  limit() {
-                    return this;
-                  },
-                  async next() {
-                    if (read) return null;
-                    read = true;
-                    return saved.get(JSON.stringify([name, collectionName])) ?? null;
-                  },
-                  async close() {},
-                };
-              },
-            }),
+                  if (name === "readonly") throw { code: 13, message: uri };
+                  if (saved.has(JSON.stringify([name, collectionName])))
+                    throw new MongoServerError({ code: 11000, errmsg: "Duplicate key" });
+                  document._id ??= "assigned-id";
+                  saved.set(JSON.stringify([name, collectionName]), document);
+                  return { acknowledged: true };
+                },
+                async findOne(_filter, { signal }) {
+                  signal.throwIfAborted();
+                  if (collectionName === "unawaited") {
+                    record("script-query-start");
+                    await new Promise((resolve) =>
+                      signal.addEventListener("abort", resolve, { once: true })
+                    );
+                    record("script-query-aborted");
+                    signal.throwIfAborted();
+                  }
+                  return saved.get(JSON.stringify([name, collectionName])) ?? null;
+                },
+                find() {
+                  let read = false;
+                  return driverHandle({
+                    client: { uri },
+                    async *[Symbol.asyncIterator]() {
+                      let item = await this.next();
+                      while (item) {
+                        yield item;
+                        item = await this.next();
+                      }
+                    },
+                    limit() {
+                      return this;
+                    },
+                    async next() {
+                      if (read) return null;
+                      read = true;
+                      return saved.get(JSON.stringify([name, collectionName])) ?? null;
+                    },
+                    async close() {},
+                  });
+                },
+              }),
             listCollections: (_filter, options) => ({
               async *[Symbol.asyncIterator]() {
                 if (name === "driver-hang") {
@@ -100,24 +116,31 @@ const server = await startDaemon(home, {
               async close() {},
             }),
           }),
-          async close() {
-            record("close");
-          },
-        };
-      }),
-      {
-        ...credentialStore(),
-        read: (reference) =>
-          Effect.succeed(
-            reference.endsWith("/fake")
-              ? "fake://fixture.invalid/warehouse"
-              : "mongodb://fixture-user:fixture-password@fixture.invalid/accounts"
-          ),
-      },
-      undefined,
-      [createFake]
-    ),
-});
-writeFileSync(join(home, "ready"), String(server.descriptor.pid));
-process.on("SIGTERM", () => void server.stop());
-await server.closed;
+        async close() {
+          record("close");
+        },
+      };
+    }),
+    {
+      ...credentialStore(),
+      read: (reference) =>
+        Effect.succeed(
+          reference.endsWith("/fake")
+            ? "fake://fixture.invalid/warehouse"
+            : "mongodb://fixture-user:fixture-password@fixture.invalid/accounts"
+        ),
+    },
+    undefined,
+    [createFake]
+  );
+if (!isMainThread) await executeScriptThread(operations());
+else if (process.send) startScriptChild(new URL(import.meta.url));
+else {
+  const server = await startDaemon(home, {
+    openOperations: async () => operations(),
+    scriptEntrypoint: new URL(import.meta.url),
+  });
+  writeFileSync(join(home, "ready"), String(server.descriptor.pid));
+  process.on("SIGTERM", () => void server.stop());
+  await server.closed;
+}

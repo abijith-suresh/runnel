@@ -135,8 +135,8 @@ export default async function ({ db, args, connect, signal, bson }) {
 runnel run lookup.mjs -e local -d accounts --args-file args.json --timeout 30s
 ```
 
-`db` exposes MongoDB database, collection, and cursor methods backed by the
-server's pools. Use standard MongoDB filters, pipelines, and BSON values.
+`db` wraps the native MongoDB handle and hides connection internals. Use
+standard MongoDB methods, filters, pipelines, and BSON values.
 `connect({ env, connection, db })` uses the same target selection as the CLI.
 
 An operation uses one catalog snapshot, including connections first visited by later
@@ -155,8 +155,8 @@ choose `--args` or `--args-file`. A file of `-` reads stdin. Arguments default
 to `{}` and have a 256 KiB limit. EJSON-looking argument objects stay plain data. Construct BSON values inside the script, for example
 `bson.Long.fromString(args.sequence)` when passing a large integer as a string.
 
-Await all work. Runnel passes an operation signal to the driver and stops
-remaining script work when the operation ends. Return bounded data. Results appear in `data.value` and have a
+Await all work and pass `signal` to driver operations that support it.
+Runnel closes the script's clients and stops its thread when the operation ends. Return bounded data. Results appear in `data.value` and have a
 512 KiB cap. Top-level `undefined` becomes `null`; nested `undefined` is rejected.
 Use `null` or omit missing properties. Console output from the worker is discarded.
 

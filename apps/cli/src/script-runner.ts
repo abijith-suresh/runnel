@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import { BSON, type Document } from "mongodb";
 import { encodeDocument, queryResultBytes } from "./mongodb-query.js";
 import { inputLimitBytes, QueryError } from "./query-input.js";
+import { protectScriptHandles } from "./script-membrane.js";
 import type { WorkerOperation, WorkerResult } from "./worker-protocol.js";
 
 export type ScriptOperation = Extract<WorkerOperation, { operation: "run" }>;
@@ -318,6 +319,7 @@ function resultValue(value: unknown, format: "json" | "ejson"): Schema.Json {
 
 /** Worker-local modules and real driver handles. This executes trusted local JavaScript. */
 export function createScriptRunner() {
+  const loaded = new Map<string, string>();
   const controllers = new Set<AbortController>();
   let closed = false;
   return {
@@ -326,11 +328,16 @@ export function createScriptRunner() {
       resolve: () => Promise<{ env: string; db: string; handle: object }>,
       connect: (target: { env?: string; db?: string; connection?: string }) => Promise<object>,
       args: Schema.Json,
-      deadline = request.timeoutMs === 0 ? undefined : performance.now() + request.timeoutMs
+      deadline = request.timeoutMs === 0 ? undefined : performance.now() + request.timeoutMs,
+      cancellation?: AbortSignal
     ): Promise<WorkerResult> {
       if (closed) throw new QueryError("ScriptStopped", "The script runner is stopped.");
       const controller = new AbortController();
       controllers.add(controller);
+      const cancel = () => controller.abort(new Error("Script cancelled."));
+      cancellation?.addEventListener("abort", cancel, { once: true });
+      if (cancellation?.aborted) cancel();
+      const membrane = protectScriptHandles();
       let ended = false;
       const timer =
         deadline === undefined
@@ -347,7 +354,11 @@ export function createScriptRunner() {
           throw new QueryError("ScriptScopeEnded", "The script operation has already ended.");
         if (controller.signal.aborted)
           throw new QueryError(
-            closed ? "ScriptStopped" : "ScriptTimedOut",
+            cancellation?.aborted
+              ? "OperationCancelled"
+              : closed
+                ? "ScriptStopped"
+                : "ScriptTimedOut",
             "The script was stopped or exceeded its deadline. It was not retried."
           );
       };
@@ -357,6 +368,12 @@ export function createScriptRunner() {
         checkActive();
         const entry = await source(request.path);
         checkActive();
+        if (loaded.has(entry.path) && loaded.get(entry.path) !== entry.hash)
+          throw new QueryError(
+            "ScriptChanged",
+            "The loaded entry script changed. Reset the worker before running it again."
+          );
+        loaded.set(entry.path, entry.hash);
         let module: { default?: unknown };
         try {
           module = (await import(pathToFileURL(entry.path).href)) as typeof module;
@@ -375,7 +392,7 @@ export function createScriptRunner() {
           );
         checkActive();
         const value: unknown = await module.default({
-          db: selected.handle,
+          db: membrane.wrap(selected.handle),
           args,
           bson: BSON,
           signal: controller.signal,
@@ -392,7 +409,7 @@ export function createScriptRunner() {
             }
             const handle = await connect(target);
             checkActive();
-            return handle;
+            return membrane.wrap(handle);
           },
         });
         checkActive();
@@ -420,6 +437,7 @@ export function createScriptRunner() {
       } finally {
         ended = true;
         controller.abort(new Error("Script operation ended."));
+        cancellation?.removeEventListener("abort", cancel);
         if (timer) clearTimeout(timer);
         controllers.delete(controller);
       }

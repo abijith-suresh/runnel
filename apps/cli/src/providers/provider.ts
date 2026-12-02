@@ -1,4 +1,3 @@
-import type { ScriptHandle } from "../script-handles.js";
 import type { WorkerOperation, WorkerResult } from "../worker-protocol.js";
 
 type Operation<K> = Extract<WorkerOperation, { operation: K }>;
@@ -37,7 +36,7 @@ export interface Provider extends RegistrationProvider {
     database: ProviderDatabase,
     signal?: AbortSignal
   ): Promise<WorkerResult>;
-  scriptDatabase(database: ProviderDatabase, signal: AbortSignal): Promise<ScriptHandle>;
+  scriptDatabase(database: ProviderDatabase, signal?: AbortSignal): Promise<object>;
   mapError(error: unknown): WorkerResult;
   close(): Promise<void>;
 }

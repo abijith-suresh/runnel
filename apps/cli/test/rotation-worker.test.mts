@@ -6,7 +6,6 @@ import test from "node:test";
 import { emptyCatalog } from "../dist/catalog.js";
 import { rotateConnection } from "../dist/management.js";
 import { createMongoPool, type MongoPool } from "../dist/providers/mongodb/pool.js";
-import { createServerOperations } from "../dist/server-operations.js";
 import { credentialStore } from "../dist/secrets.js";
 import { workerOperations } from "../dist/worker-operations.js";
 
@@ -144,9 +143,7 @@ test("an active script pins its credentials while future operations refresh the 
       },
     };
   });
-  const operations = createServerOperations(f.directory, async () =>
-    workerOperations(f.directory, pool, f.secrets())
-  );
+  const operations = workerOperations(f.directory, pool, f.secrets());
   const path = join(f.directory, "connect.mjs");
   await writeFile(
     path,
@@ -187,6 +184,6 @@ test("an active script pins its credentials while future operations refresh the 
   } finally {
     resume.release();
     await pending;
-    await operations.stop();
+    await operations.close();
   }
 });

@@ -4,7 +4,6 @@ import { failure, nameLimit, type WorkerResult } from "../../worker-protocol.js"
 import type { Provider, ProviderConnection, ProviderDatabase } from "../provider.js";
 import { mongoRegistration } from "./connection.js";
 import type { MongoPool } from "./pool.js";
-import { mongoScriptHandle } from "./script-handle.js";
 
 export function mongoFailure(error: unknown): WorkerResult {
   try {
@@ -150,9 +149,7 @@ export function createMongoProvider(pool: MongoPool): Provider & {
       return query(request, async () => target, signal);
     },
     nativeQuery: query,
-    async scriptDatabase(target, signal) {
-      return mongoScriptHandle(await database(target, signal), target.db, signal);
-    },
+    scriptDatabase: database,
     mapError: mongoFailure,
     close() {
       return pool.close();

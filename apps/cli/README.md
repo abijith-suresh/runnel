@@ -233,9 +233,9 @@ Exports use the same query execution and encoding rules.
 `run` executes a local `.mjs` or `.js` module. Entry paths resolve from the CLI's
 working directory. The default export receives `{ db, args, connect, signal, bson }`.
 The handle uses MongoDB database, collection, and cursor methods with native
-filters, documents, and BSON values. Runnel executes the calls through the
-server's pools. Handles expose database operations and names. Clients and
-sessions stay in the server. Use `connect({ env, connection, db })` to get
+filters, documents, and BSON values. The script child owns its native clients.
+Handles wrap driver objects and hide connection internals such as client
+options and topology. Use `connect({ env, connection, db })` to get
 another handle, using the same target selection as the CLI.
 
 ```js
@@ -268,10 +268,9 @@ Composite values such as `2m30s` are rejected; use `150s` instead. Bare nonzero
 numbers need a unit, so use `1500ms` rather than `1500`. `0` disables the deadline.
 If the catalog setting exceeds this limit, lower it or supply `--timeout`.
 The active deadline includes target lookup, imports, execution, and result processing; queue wait is
-separate. Runnel passes an operation signal to driver calls. The script's
-`signal` lets its own async work respond to cancellation. When the operation
-ends, Runnel terminates the execution thread, aborts outstanding driver calls,
-and closes script cursors.
+separate. Pass `signal` to driver calls and async work that accept it.
+When the operation ends, Runnel aborts the signal, closes the script's clients,
+and terminates its execution thread.
 
 Scripts stay attached. On Linux, Ctrl+C returns `OperationCancelled` and exit
 130; SIGTERM returns exit 143. Losing the CLI connection also cancels its script.

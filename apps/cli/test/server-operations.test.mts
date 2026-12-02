@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { Db } from "mongodb";
 import { emptyCatalog } from "../dist/catalog.js";
 import { daemonCommand, executeWithDaemon, managerLink } from "../dist/daemon-client.js";
@@ -212,10 +213,26 @@ test("a runaway script times out and the next command uses the same server and p
       while (true) {}
     }`
   );
-  const timedOut = runCLI(directory, "run", "runaway.mjs", "-d", "accounts", "--timeout", "1s");
-  assert.equal(timedOut.status, 1);
-  assert.equal(timedOut.result.error.code, "OperationTimedOut");
+  const run = promisify(execFile)(
+    process.execPath,
+    [executable, "run", "runaway.mjs", "-d", "accounts", "--timeout", "2s"],
+    {
+      cwd: directory,
+      env: { ...process.env, RUNNEL_HOME: directory },
+    }
+  ).then(
+    () => assert.fail("Expected the runaway script to time out"),
+    (error: { stdout: string; code: number }) => error
+  );
+  await waitFor(async () => (await readFile(started, "utf8").catch(() => "")).length > 0);
   const scriptPid = Number(await readFile(started, "utf8"));
+  const listStart = performance.now();
+  assert(runCLI(directory, "list", "-d", "accounts").result.ok);
+  assert(performance.now() - listStart < 1000);
+  assert.doesNotThrow(() => process.kill(scriptPid, 0));
+  const timedOut = await run;
+  assert.equal(timedOut.code, 1);
+  assert.equal(JSON.parse(timedOut.stdout).error.code, "OperationTimedOut");
   assert.notEqual(scriptPid, pid);
   assert.throws(() => process.kill(scriptPid, 0), { code: "ESRCH" });
   assert(runCLI(directory, "list", "-d", "accounts").result.ok);
@@ -225,8 +242,8 @@ test("a runaway script times out and the next command uses the same server and p
     `open ${pid}
 `
   );
-  t.diagnostic(`$ runnel run runaway.mjs -d accounts --timeout 1s
-${timedOut.output}`);
+  t.diagnostic(`$ runnel run runaway.mjs -d accounts --timeout 2s
+${timedOut.stdout.trim()}`);
 });
 
 test("scripts read and write by name through MongoDB and the fake provider without exposing credentials", async (t) => {
@@ -250,6 +267,8 @@ test("scripts read and write by name through MongoDB and the fake provider witho
     join(directory, "named.mjs"),
     `
     import assert from "node:assert/strict";
+    import { inspect as render } from "node:util";
+    import { MongoServerError } from ${JSON.stringify(import.meta.resolve("mongodb"))};
     const inspect = (...roots) => {
       const seen = new Set();
       const walk = (item) => {
@@ -257,6 +276,8 @@ test("scripts read and write by name through MongoDB and the fake provider witho
           assert.doesNotMatch(item, /fixture-user|fixture-password|fixture[.]invalid|keyring:|fixture-env-secret/);
         } else if (item && (typeof item === "object" || typeof item === "function") && !seen.has(item)) {
           seen.add(item);
+          assert.doesNotMatch(render(item, { showHidden: true, showProxy: true }), /fixture-password|fixture[.]invalid/);
+          assert.doesNotMatch(render(item), /fixture-password|fixture[.]invalid/);
           walk(Reflect.getPrototypeOf(item));
           for (const key of Reflect.ownKeys(item)) {
             walk(key);
@@ -285,8 +306,16 @@ test("scripts read and write by name through MongoDB and the fake provider witho
       assert.equal(signal.aborted, false);
       const document = { name: args[0], id: new bson.ObjectId("000000000000000000000001") };
       await collection.insertOne(document, { signal });
+      assert.equal(document._id, "assigned-id");
+      await assert.rejects(collection.insertOne(document, { signal }),
+        error => error instanceof MongoServerError && error.code === 11000);
+      const perCall = new AbortController();
+      perCall.abort(new Error("per-call abort"));
+      await assert.rejects(collection.findOne({}, { signal: perCall.signal }), /per-call abort/);
+      assert.doesNotMatch(JSON.stringify(db), /fixture-password|fixture[.]invalid/);
       const returned = await collection.findOne({}, { signal });
       assert(returned.id instanceof bson.ObjectId);
+      assert.equal(structuredClone(returned).name, args[0]);
       const names = [];
       for await (const item of cursor) names.push(item.name);
       return { names, rows: await fake.rows() };
@@ -336,27 +365,28 @@ ${unknown.output}`);
 
 test("returning from a script cancels unawaited driver work and stops its timers", async (t) => {
   const directory = await home(t, 0);
-  const { pid } = await startDriver(t, directory);
+  await startDriver(t, directory);
   const late = join(directory, "late.txt");
   await writeFile(
     join(directory, "leftovers.mjs"),
     `
     import { writeFileSync } from "node:fs";
-    export default ({db}) => {
+    export default ({db, signal}) => {
       setTimeout(() => writeFileSync(${JSON.stringify(late)}, "late"), 400);
-      void db.collection("unawaited").findOne({});
+      void db.collection("unawaited").findOne({}, { signal });
       return "done";
     };
   `
   );
   const result = runCLI(directory, "run", "leftovers.mjs", "-d", "accounts");
   assert.equal(result.result.data?.value, "done", result.output);
-  assert.equal(
-    await readFile(join(directory, "pool-events"), "utf8"),
-    `open ${pid}
-script-query-start ${pid}
-script-query-aborted ${pid}
-`
+  const events = await readFile(join(directory, "script-pool-events"), "utf8");
+  assert.deepEqual(
+    events
+      .trim()
+      .split("\n")
+      .map((line) => line.replace(/ \d+$/, "")),
+    ["open", "script-query-start", "script-query-aborted", "close"]
   );
   await delay(450);
   await assert.rejects(lstat(late), { code: "ENOENT" });

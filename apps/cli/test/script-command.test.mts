@@ -7,31 +7,19 @@ import { Readable } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import * as Effect from "effect/Effect";
-import { MongoClient } from "mongodb";
 import { emptyCatalog } from "../dist/catalog.js";
 import { daemonCommand, executeWithDaemon } from "../dist/daemon-client.js";
 import type { DaemonResponse } from "../dist/daemon-protocol.js";
 import { startDaemon } from "../dist/daemon-server.js";
 import { readHistory } from "../dist/history.js";
-import { createMongoPool } from "../dist/providers/mongodb/pool.js";
 import { QueryError, readQueryInput } from "../dist/query-input.js";
 import { buildScriptRequest, runScriptCommand, scriptTimeout } from "../dist/script-command.js";
-import { credentialStore } from "../dist/secrets.js";
-import { workerOperations } from "../dist/worker-operations.js";
 import { scriptMaximumTimeoutMs } from "../dist/worker-protocol.js";
 import { createWorkerSupervisor } from "../dist/worker-supervisor.js";
 
-// Lazy synthetic handles are sufficient for the CLI lifecycle tests.
-const openScriptOperations = async (directory: string) =>
-  workerOperations(
-    directory,
-    createMongoPool((_uri, options) => new MongoClient("mongodb://127.0.0.1:1", options)),
-    { ...credentialStore(), read: () => Effect.succeed("synthetic-uri") }
-  );
-
 const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const encodedEntryName = process.platform === "win32" ? "entry #%.mjs" : "entry #?.mjs";
+const workerEntrypoint = new URL("./fixtures/script-worker.mjs", import.meta.url);
 async function fixture(scriptTimeoutMs = 300000, knownDatabases = ["physical_accounts"]) {
   const directory = await mkdtemp(join(tmpdir(), "runnel-script-cli-"));
   await writeFile(
@@ -209,10 +197,8 @@ test("script CLI prepares absolute entries, plain JSON/file args and bounded dur
 });
 
 test("script CLI executes relative ES modules with inline/file/stdin args, default and zero deadlines and clean stdout", async () => {
-  const f = await fixture(700);
-  const daemon = await startDaemon(f.directory, {
-    openOperations: () => openScriptOperations(f.directory),
-  });
+  const f = await fixture(200);
+  const daemon = await startDaemon(f.directory, { workerEntrypoint });
   try {
     await writeFile(
       join(f.directory, encodedEntryName),
@@ -227,7 +213,17 @@ test("script CLI executes relative ES modules with inline/file/stdin args, defau
     ] as const) {
       const result = await launch(
         f.directory,
-        ["run", encodedEntryName, "--format", "json", ...options],
+        [
+          "run",
+          encodedEntryName,
+          "-e",
+          "local",
+          "-d",
+          "physical_accounts",
+          "--format",
+          "json",
+          ...options,
+        ],
         input
       ).completed;
       assert.equal(result.status, 0, result.stderr + result.stdout);
@@ -240,7 +236,7 @@ test("script CLI executes relative ES modules with inline/file/stdin args, defau
     }
     await writeFile(
       join(f.directory, "slow.mjs"),
-      "export default async({signal})=>{await new Promise((r,j)=>{const timer=setTimeout(r,1000);signal.addEventListener('abort',()=>{clearTimeout(timer);j(new Error('deadline'));},{once:true});});return 'done';};"
+      "export default async({signal})=>{await new Promise((r,j)=>{const timer=setTimeout(r,400);signal.addEventListener('abort',()=>{clearTimeout(timer);j(new Error('deadline'));},{once:true});});return 'done';};"
     );
     const timeout = await launch(
       f.directory,
@@ -258,7 +254,7 @@ test("script CLI executes relative ES modules with inline/file/stdin args, defau
     assert.equal(value(JSON.parse(zero.stdout) as DaemonResponse), "done");
     const extended = await launch(
       f.directory,
-      ["run", "slow.mjs", "-e", "local", "-d", "physical_accounts", "--timeout", "2s"],
+      ["run", "slow.mjs", "-e", "local", "-d", "physical_accounts", "--timeout", "1s"],
       ""
     ).completed;
     assert.equal(extended.status, 0);
@@ -355,11 +351,9 @@ test("supervisor cancellation removes only a queued caller, stops an active work
   }
 });
 
-test("daemon disconnect cancels active scripts, preserves the queue, and records sanitized outcomes", async () => {
+test("daemon disconnect cancels active scripts, discards their queue, recovers without replay, and records sanitized outcomes", async () => {
   const f = await fixture();
-  const daemon = await startDaemon(f.directory, {
-    openOperations: () => openScriptOperations(f.directory),
-  });
+  const daemon = await startDaemon(f.directory, { workerEntrypoint });
   try {
     const entry = join(f.directory, "active.mjs");
     const marker = join(f.directory, "marker.txt");
@@ -387,20 +381,18 @@ test("daemon disconnect cancels active scripts, preserves the queue, and records
         return false;
       }
     });
-    const queuedPath = join(f.directory, "queued.mjs");
-    await writeFile(queuedPath, "export default async()=>true;");
     const queued = executeWithDaemon(f.directory, {
       operation: "run",
       env: "local",
       db: "physical_accounts",
-      path: queuedPath,
+      path: entry,
       timeoutMs: 0,
     });
     await waitFor(async () => (await state(f.directory)).queued === 1);
     const oldPid = (await state(f.directory)).pid;
     controller.abort();
     assert.equal(code(await active), "OperationCancelled");
-    assert((await queued).ok);
+    assert.equal(code(await queued), "WorkerRestarted");
     await writeFile(join(f.directory, "fresh.mjs"), "export default async()=>true;");
     assert.equal(
       value(
@@ -429,11 +421,9 @@ test("daemon disconnect cancels active scripts, preserves the queue, and records
   }
 });
 
-test("daemon queued cancellation preserves the active script and its supervisor", async () => {
+test("daemon queued cancellation preserves the active script and its warm module", async () => {
   const f = await fixture();
-  const daemon = await startDaemon(f.directory, {
-    openOperations: () => openScriptOperations(f.directory),
-  });
+  const daemon = await startDaemon(f.directory, { workerEntrypoint });
   try {
     const path = join(f.directory, "warm.mjs");
     await writeFile(
@@ -451,7 +441,7 @@ test("daemon queued cancellation preserves the active script and its supervisor"
     assert.equal(code(await queued), "OperationCancelled");
     await waitFor(async () => (await state(f.directory)).queued === 0);
     assert.deepEqual(value(await active), { $numberInt: "1" });
-    assert.deepEqual(value(await executeWithDaemon(f.directory, request)), { $numberInt: "1" });
+    assert.deepEqual(value(await executeWithDaemon(f.directory, request)), { $numberInt: "2" });
     assert.equal((await state(f.directory)).pid, pid);
   } finally {
     await daemon.stop();
@@ -465,9 +455,7 @@ test("SIGINT/SIGTERM cancel attached CLI scripts; forced CLI death also stops ac
     return;
   }
   const f = await fixture();
-  const daemon = await startDaemon(f.directory, {
-    openOperations: () => openScriptOperations(f.directory),
-  });
+  const daemon = await startDaemon(f.directory, { workerEntrypoint });
   try {
     for (const signal of ["SIGINT", "SIGTERM", "SIGKILL"] as const) {
       const marker = join(f.directory, `${signal}.txt`);
@@ -553,23 +541,22 @@ test("blocked stdin reads can be interrupted without dispatching a script", asyn
 });
 
 test("supported script defaults apply to new submissions and explicit timeout overrides remain authoritative", async () => {
+  const Effect = await import("effect/Effect");
   const { setSettings } = await import("../dist/settings.js");
   const f = await fixture(2000);
-  const daemon = await startDaemon(f.directory, {
-    openOperations: () => openScriptOperations(f.directory),
-  });
+  const daemon = await startDaemon(f.directory, { workerEntrypoint });
   try {
     const path = join(f.directory, "settings-deadline.mjs");
     await writeFile(
       path,
       // Exercise the worker's script deadline cooperatively. An uncancellable
       // sleep also races the supervisor's separate hard operation deadline.
-      "import { setTimeout } from 'node:timers/promises'; export default async ({ signal }) => { await setTimeout(600, undefined, { signal }); return true; };\n"
+      "import { setTimeout } from 'node:timers/promises'; export default async ({ signal }) => { await setTimeout(100, undefined, { signal }); return true; };\n"
     );
     assert(
       (await runScriptCommand(f.directory, path, { env: "local", db: "physical_accounts" })).ok
     );
-    await Effect.runPromise(setSettings(f.directory, { scriptTimeoutMs: 400 }));
+    await Effect.runPromise(setSettings(f.directory, { scriptTimeoutMs: 10 }));
     assert.equal(
       code(await runScriptCommand(f.directory, path, { env: "local", db: "physical_accounts" })),
       "ScriptTimedOut"
