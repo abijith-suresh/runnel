@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import { type Catalog, emptyCatalog } from "../dist/catalog.js";
 import { rotateConnection } from "../dist/management.js";
 import type { MongoPool } from "../dist/providers/mongodb/pool.js";
+import { createServerOperations } from "../dist/server-operations.js";
 import { credentialStore } from "../dist/secrets.js";
 import { workerOperations } from "../dist/worker-operations.js";
 
@@ -115,24 +116,26 @@ test("parallel connects share the actual missing reference and recover together 
     return f.values.get(id);
   });
   const acquired: string[][] = [];
-  const operations = workerOperations(
-    f.directory,
-    {
-      database: async (...args) => {
-        acquired.push(args);
-        return {
-          databaseName: args[2],
-          collection: (name: string) => ({
-            findOne: async () => {
-              if (name === "resume") await resumeScript.wait;
-              else secondStarted.release();
-            },
-          }),
-        } as unknown as Db;
+  const operations = createServerOperations(f.directory, async () =>
+    workerOperations(
+      f.directory,
+      {
+        database: async (...args) => {
+          acquired.push(args);
+          return {
+            databaseName: args[2],
+            collection: (name: string) => ({
+              findOne: async () => {
+                if (name === "resume") await resumeScript.wait;
+                else secondStarted.release();
+              },
+            }),
+          } as unknown as Db;
+        },
+        close: async () => {},
       },
-      close: async () => {},
-    },
-    secrets
+      secrets
+    )
   );
   const path = join(f.directory, "entry.mjs");
   await writeFile(
@@ -180,7 +183,7 @@ test("parallel connects share the actual missing reference and recover together 
     resumeScript.release();
     resumeRead.release();
     await pending;
-    await operations.close();
+    await operations.stop();
   }
 });
 
@@ -305,27 +308,29 @@ test("scripts pin inferred database selection across a concurrent cache change",
   const started = latch(),
     resume = latch();
   const acquired: string[][] = [];
-  const operations = workerOperations(
-    f.directory,
-    {
-      database: async (...args) => {
-        acquired.push(args);
-        return {
-          databaseName: args[2],
-          collection: () => ({
-            findOne: async () => {
-              started.release();
-              await resume.wait;
-            },
-          }),
-          listCollections: () => ({ async *[Symbol.asyncIterator]() {}, close: async () => {} }),
-        } as unknown as Db;
+  const operations = createServerOperations(f.directory, async () =>
+    workerOperations(
+      f.directory,
+      {
+        database: async (...args) => {
+          acquired.push(args);
+          return {
+            databaseName: args[2],
+            collection: () => ({
+              findOne: async () => {
+                started.release();
+                await resume.wait;
+              },
+            }),
+            listCollections: () => ({ async *[Symbol.asyncIterator]() {}, close: async () => {} }),
+          } as unknown as Db;
+        },
+        close: async () => {},
       },
-      close: async () => {},
-    },
-    f.store()
+      f.store()
+    )
   );
-  t.after(() => operations.close());
+  t.after(() => operations.stop());
   const path = join(f.directory, "default-entry.mjs");
   await writeFile(
     path,

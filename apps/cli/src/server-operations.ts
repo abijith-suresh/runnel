@@ -1,3 +1,4 @@
+import type { ScriptOperation } from "./script-runner.js";
 import type { workerOperations } from "./worker-operations.js";
 import { decodeOperation, failure, type WorkerResult } from "./worker-protocol.js";
 import { createWorkerSupervisor } from "./worker-supervisor.js";
@@ -11,16 +12,15 @@ export function createServerOperations(
   open: () => Promise<Operations> = async () => {
     const { workerOperations } = await import("./worker-operations.js");
     return workerOperations(directory);
-  },
-  scriptEntrypoint?: URL
+  }
 ) {
-  const scripts = createWorkerSupervisor(
-    directory,
-    scriptEntrypoint ? { entrypoint: scriptEntrypoint } : {}
-  );
+  const scripts = createWorkerSupervisor(directory, {
+    entrypoint: new URL("./script-child.js", import.meta.url),
+    shutdownTimeoutMs: 100,
+    cooperativeCancel: true,
+  });
   let scriptIdle: NodeJS.Timeout | undefined;
   let scriptRetirement: Promise<unknown> | undefined;
-  let scriptRequests = 0;
   let operations: Promise<Operations> | undefined;
   const queue = new Set<() => Promise<void>>();
   let active: AbortController | undefined;
@@ -62,6 +62,43 @@ export function createServerOperations(
     return changing;
   }
 
+  async function runScript(
+    request: ScriptOperation,
+    timeoutMs: number | undefined,
+    signal: AbortSignal
+  ) {
+    clearTimeout(scriptIdle);
+    let broker: ReturnType<Operations["scriptBroker"]> | undefined;
+    let ended = false;
+    try {
+      await scriptRetirement;
+      signal.throwIfAborted();
+      return await scripts.execute(request, timeoutMs, signal, async (call) => {
+        operations ??= open();
+        const current = operations;
+        const opened = await current.catch((error) => {
+          if (operations === current) operations = undefined;
+          throw error;
+        });
+        signal.throwIfAborted();
+        if (ended) throw new Error("Script operation ended");
+        broker ??= opened.scriptBroker(signal);
+        return broker.call(call);
+      });
+    } finally {
+      ended = true;
+      await broker?.close();
+      if (!stopped && !changing) {
+        scriptIdle = setTimeout(() => {
+          scriptRetirement = scripts.reset().finally(() => {
+            scriptRetirement = undefined;
+          });
+        }, scriptIdleTimeoutMs);
+        scriptIdle.unref();
+      }
+    }
+  }
+
   return {
     async execute(input: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<WorkerResult> {
       if (signal?.aborted) return cancelled();
@@ -73,28 +110,10 @@ export function createServerOperations(
         return failure("RequestInvalid", "The operation request is invalid.");
       }
 
-      if (request.operation === "run") {
-        clearTimeout(scriptIdle);
-        scriptRequests++;
-        try {
-          await scriptRetirement;
-          if (stopped || changing) return unavailable();
-          return await scripts.execute(request, timeoutMs, signal);
-        } finally {
-          if (--scriptRequests === 0 && !stopped && !changing) {
-            scriptIdle = setTimeout(() => {
-              scriptRetirement = scripts.reset().finally(() => {
-                scriptRetirement = undefined;
-              });
-            }, scriptIdleTimeoutMs);
-            scriptIdle.unref();
-          }
-        }
-      }
-
       if (queue.size >= 32)
         return failure("QueueFull", "The database operation queue is full. Retry later.");
-      const deadlineMs = timeoutMs ?? 15_000;
+      const script = request.operation === "run";
+      const deadlineMs = script ? 0 : (timeoutMs ?? 15_000);
       if (!Number.isInteger(deadlineMs) || deadlineMs < 0 || deadlineMs > 2147483647)
         return failure("RequestInvalid", "The operation deadline is invalid.");
 
@@ -130,6 +149,11 @@ export function createServerOperations(
           const abort = () => aborted.resolve(operationSignal.reason as WorkerResult);
           operationSignal.addEventListener("abort", abort, { once: true });
           try {
+            if (request.operation === "run") {
+              const result = await runScript(request, timeoutMs, operationSignal);
+              finish(operationSignal.aborted ? (operationSignal.reason as WorkerResult) : result);
+              return;
+            }
             operations ??= open();
             const current = operations;
             const execute = current.then(

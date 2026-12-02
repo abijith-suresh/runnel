@@ -134,11 +134,11 @@ export default async ({ db, args, connect, signal, bson }) => {
   assert.equal(compared.runs, 1);
   assert.equal(compared.id.$oid, "0123456789abcdef01234567");
   await writeFile(join(directory, "args.json"), '{"filter":{}}\n');
-  assert.equal(cli([...run, "--args-file", "args.json"]).value.runs, 2);
-  assert.equal(cli([...run, "--args-file", "-"], undefined, '{"filter":{}}').value.runs, 3);
+  assert.equal(cli([...run, "--args-file", "args.json"]).value.runs, 1);
+  assert.equal(cli([...run, "--args-file", "-"], undefined, '{"filter":{}}').value.runs, 1);
   assert.equal(cli(["server", "status"]).pid, initialPid);
   await writeFile(script, "export default async ({ db }) => ({ name: db.databaseName });\n");
-  cli(run, "ScriptChanged");
+  assert.equal(cli(run).value.name, names[0]);
   cli(["server", "reset"]);
   assert.equal(cli(run).value.name, names[0]);
   assert.equal(cli(["server", "status"]).pid, initialPid);
@@ -152,7 +152,6 @@ export default async ({ db, args, connect, signal, bson }) => {
   const entries = cli(["history"]).entries;
   assert.equal(entries.length, 13);
   assert.equal(entries.filter(({ operation }) => operation === "run").length, 5);
-  assert(entries.some(({ outcome }) => outcome.code === "ScriptChanged"));
   const history = JSON.stringify(entries);
   for (const excluded of [
     uri,

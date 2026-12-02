@@ -1,5 +1,7 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import type { ScriptReply } from "./script-handles.js";
+import { serverEnvironment } from "./server-process.js";
 import {
   decodeOperation,
   decodeResponse,
@@ -15,6 +17,7 @@ interface Pending {
   finish: (result: WorkerResult) => void;
   timer?: NodeJS.Timeout;
   detach?: () => void;
+  scriptCall?: (input: unknown) => Promise<ScriptReply>;
 }
 export interface WorkerShutdownResult {
   readonly mode: "graceful" | "forced" | "unconfirmed" | "not-running";
@@ -42,6 +45,7 @@ interface Options {
   startupTimeoutMs?: number;
   /** Grace window for normal IPC shutdown, not an operation-cancellation delay. */
   shutdownTimeoutMs?: number;
+  cooperativeCancel?: boolean;
 }
 
 /** One persistent child, one application operation at a time, and no automatic replay. */
@@ -114,15 +118,28 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
     }
     return state.result;
   };
-  const broken = (current: Session, result: WorkerResult, queuedResult = result) => {
+  const broken = (
+    current: Session,
+    result: WorkerResult,
+    queuedResult = result,
+    graceful = false
+  ) => {
     if (session !== current || current.fenced) return;
     current.fenced = true;
+    const completion = shutdown(current, graceful);
+    if (active?.scriptCall) {
+      const retired = active;
+      active = undefined;
+      clearTimeout(retired.timer);
+      retired.detach?.();
+      // Finish only after the process containing the execution thread exits.
+      void completion.then(() => settle(retired, result));
+    }
     failPending(result, queuedResult);
-    void shutdown(current, false);
   };
   const start = (): Session => {
     const child = fork(options.entrypoint ?? new URL("./worker.js", import.meta.url), [], {
-      env: { ...process.env, RUNNEL_HOME: directory },
+      env: serverEnvironment(directory),
       execArgv: [],
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       serialization: "json",
@@ -179,6 +196,25 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
         announced = true;
         clearTimeout(current.startup);
         ready(true);
+      } else if (
+        message.type === "scriptCall" &&
+        announced &&
+        active?.id === message.id &&
+        active.scriptCall
+      ) {
+        const request = active;
+        const call = active.scriptCall;
+        void call(message.input)
+          .then((reply) => {
+            if (session === current && !current.fenced && active === request)
+              current.child.send(
+                { type: "scriptReply", id: message.id, callId: message.callId, reply },
+                (error) => {
+                  if (error) broken(current, failure("WorkerUnavailable"));
+                }
+              );
+          })
+          .catch(() => broken(current, failure("WorkerUnavailable")));
       } else if (message.type === "result" && announced && active?.id === message.id) {
         const completed = active;
         active = undefined;
@@ -314,7 +350,12 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
     return changing;
   };
   return {
-    execute(input: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<WorkerResult> {
+    execute(
+      input: unknown,
+      timeoutMs?: number,
+      signal?: AbortSignal,
+      scriptCall?: (input: unknown) => Promise<ScriptReply>
+    ): Promise<WorkerResult> {
       const cancelled = () =>
         failure(
           "OperationCancelled",
@@ -355,7 +396,13 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
         );
       }
       return new Promise((finish) => {
-        const pending: Pending = { id: randomUUID(), request, timeoutMs, finish };
+        const pending: Pending = {
+          id: randomUUID(),
+          request,
+          timeoutMs,
+          finish,
+          ...(scriptCall ? { scriptCall } : {}),
+        };
         const cancel = () => {
           if (active === pending && session) {
             broken(
@@ -364,7 +411,8 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
               failure(
                 "WorkerRestarted",
                 "The active operation was cancelled. Queued requests were not retried."
-              )
+              ),
+              options.cooperativeCancel
             );
           } else {
             const index = queue.indexOf(pending);

@@ -3,20 +3,84 @@ import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import { startDaemon } from "../../dist/daemon-server.js";
 import { createMongoPool } from "../../dist/providers/mongodb/pool.js";
+import { scriptHandle } from "../../dist/script-handles.js";
 import { credentialStore } from "../../dist/secrets.js";
 import { workerOperations } from "../../dist/worker-operations.js";
+import { failure } from "../../dist/worker-protocol.js";
 
 const home = process.env.RUNNEL_HOME;
 const record = (event) => appendFileSync(join(home, "pool-events"), `${event} ${process.pid}\n`);
 const documents = () => [{ name: "owned_collection", type: "collection" }];
+const createFake = () => ({
+  name: "fake",
+  schemes: ["fake"],
+  async scriptDatabase(target) {
+    const credential = await target.credential();
+    return scriptHandle({
+      kind: "database",
+      properties: { databaseName: target.db },
+      methods: {
+        rows: {
+          invoke: () => {
+            if (credential !== "fake://fixture.invalid/warehouse") throw new Error(credential);
+            return [{ provider: "fake", database: target.db }];
+          },
+        },
+      },
+    });
+  },
+  mapError: () => failure("DatabaseOperationFailed"),
+  async close() {},
+});
 const server = await startDaemon(home, {
   openOperations: async () =>
     workerOperations(
       home,
-      createMongoPool(() => {
+      createMongoPool((uri) => {
         record("open");
+        const saved = new Map();
         return {
           db: (name) => ({
+            client: {
+              uri,
+              credentials: { username: "fixture-user", password: "fixture-password" },
+            },
+            collection: (collectionName) => ({
+              client: { uri },
+              async insertOne(document, { signal }) {
+                signal.throwIfAborted();
+                if (name === "readonly") throw { code: 13, message: uri };
+                saved.set(JSON.stringify([name, collectionName]), document);
+                return { acknowledged: true };
+              },
+              async findOne(_filter, { signal }) {
+                signal.throwIfAborted();
+                if (collectionName === "unawaited") {
+                  record("script-query-start");
+                  await new Promise((resolve) =>
+                    signal.addEventListener("abort", resolve, { once: true })
+                  );
+                  record("script-query-aborted");
+                  signal.throwIfAborted();
+                }
+                return saved.get(JSON.stringify([name, collectionName])) ?? null;
+              },
+              find() {
+                let read = false;
+                return {
+                  client: { uri },
+                  limit() {
+                    return this;
+                  },
+                  async next() {
+                    if (read) return null;
+                    read = true;
+                    return saved.get(JSON.stringify([name, collectionName])) ?? null;
+                  },
+                  async close() {},
+                };
+              },
+            }),
             listCollections: (_filter, options) => ({
               async *[Symbol.asyncIterator]() {
                 if (name === "driver-hang") {
@@ -41,9 +105,18 @@ const server = await startDaemon(home, {
           },
         };
       }),
-      { ...credentialStore(), read: () => Effect.succeed("mongodb://fixture.invalid/accounts") }
+      {
+        ...credentialStore(),
+        read: (reference) =>
+          Effect.succeed(
+            reference.endsWith("/fake")
+              ? "fake://fixture.invalid/warehouse"
+              : "mongodb://fixture-user:fixture-password@fixture.invalid/accounts"
+          ),
+      },
+      undefined,
+      [createFake]
     ),
-  scriptEntrypoint: new URL("./script-worker.mjs", import.meta.url),
 });
 writeFileSync(join(home, "ready"), String(server.descriptor.pid));
 process.on("SIGTERM", () => void server.stop());

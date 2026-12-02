@@ -33,7 +33,7 @@ Usage:
   runnel find <collection> [-e <environment>] [-c <connection>] [-d <database>] [--filter <json> | --filter-file <file>] [options]
   runnel count <collection> [-e <environment>] [-c <connection>] [-d <database>] [--filter <json> | --filter-file <file>]
   runnel aggregate <collection> [-e <environment>] [-c <connection>] [-d <database>] (--pipeline <json> | --pipeline-file <file>) [options]
-  runnel run <script.mjs> [-e <environment>] [-c <connection>] [-d <database>] [--args-file <file>] [--timeout 5m]
+  runnel run <script.mjs> [-e <environment>] [-c <connection>] [-d <database>] [options] [-- <args...>]
   runnel export <collection> [-e <environment>] [-c <connection>] [-d <database>] --output <file> [--format ejson] [--limit <n>]
   runnel server status | reset | stop [--force]
 
@@ -57,6 +57,7 @@ Query options:
   --output                        Export destination; must be a new file
 
 Script options:
+  -- <args...>        Pass arguments as an array of strings
   --args, --args-file  Plain JSON arguments; file - reads stdin, default {}
   --timeout           Integer with one unit: 1500ms, 30s, 5m or 1h; 0 disables it
 
@@ -189,7 +190,8 @@ const commands: Record<string, CommandDefinition> = {
     operand: "collection",
   },
   run: {
-    usage: "run <script.mjs> [-e <environment>] [-c <connection>] [-d <database>] [options]",
+    usage:
+      "run <script.mjs> [-e <environment>] [-c <connection>] [-d <database>] [options] [-- <args...>]",
     options: [...targetOptions, "format", "args", "args-file", "timeout"],
     operand: "script",
   },
@@ -258,7 +260,7 @@ function commandHelp(command: string, definition: CommandDefinition, action?: st
     );
   const details =
     command === "run"
-      ? "\nDefault-export an async function receiving { db, args, connect, signal, bson }.\nUse connect({ env, db, connection }) for another named target. Return bounded data under\ndata.value; console output is discarded. Script args are plain JSON. Pass large\nintegers as strings and construct bson.Long.fromString(args.value) in the script.\nRun runnel guide scripts for examples and reset/cancellation rules.\n"
+      ? "\nDefault-export an async function receiving { db, args, connect, signal, bson }.\nUse connect({ env, db, connection }) for another named target. Return bounded data under\ndata.value; console output is discarded. Arguments after -- are strings. Pass large\nintegers as strings and construct bson.Long.fromString(args.value) in the script.\nRun runnel guide scripts for examples and cancellation behavior.\n"
       : ["find", "aggregate", "export"].includes(command)
         ? "\nResults are bounded to 1000 documents and 512 KiB. Check data.truncated and\ndata.truncationReason before treating them as complete. Export is not a backup.\n"
         : command === "add"
@@ -276,6 +278,17 @@ async function main(): Promise<number> {
   const parsed = parseArgs({ options, strict: false, allowPositionals: true, tokens: true });
   const helpCommand = parsed.positionals[0] === "help";
   const positionals = helpCommand ? parsed.positionals.slice(1) : parsed.positionals;
+  const terminator = parsed.tokens.find((token) => token.kind === "option-terminator");
+  const scriptEntry = parsed.tokens.filter((token) => token.kind === "positional")[1];
+  const scriptArgs =
+    !helpCommand &&
+    positionals[0] === "run" &&
+    terminator &&
+    scriptEntry &&
+    scriptEntry.index < terminator.index
+      ? process.argv.slice(terminator.index + 3)
+      : undefined;
+  if (scriptArgs?.length) positionals.length -= scriptArgs.length;
   const command = positionals[0];
   const definition =
     command !== undefined && Object.hasOwn(commands, command) ? commands[command] : undefined;
@@ -507,7 +520,7 @@ async function main(): Promise<number> {
         result = await runScriptCommand(
           catalogDirectory(),
           positionals[1] ?? "",
-          values,
+          { ...values, ...(scriptArgs ? { positionalArgs: scriptArgs } : {}) },
           controller.signal
         );
       } catch {

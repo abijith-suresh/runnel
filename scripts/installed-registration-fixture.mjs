@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 const base = new URL("./node_modules/@abijith-suresh/runnel/dist/", import.meta.url);
 const { addConnection } = await import(new URL("registration.js", base));
 const { credentialStore } = await import(new URL("secrets.js", base));
+const { createServerOperations } = await import(new URL("server-operations.js", base));
 const { workerOperations } = await import(new URL("worker-operations.js", base));
 const { readCatalog } = await import(new URL("catalog.js", base));
 const { inspectConnection, replaceConnectionCredential } = await import(
@@ -151,6 +152,7 @@ const operations = workerOperations(
   },
   secrets
 );
+const scripts = createServerOperations(directory, async () => operations);
 try {
   const execute = (_directory, request) => {
     assert.doesNotMatch(JSON.stringify(request), /private-fixture|secretRef|keyring:|mongodb:/);
@@ -221,7 +223,7 @@ try {
     current: db.databaseName
   });\n`
   );
-  const script = await operations.execute({
+  const script = await scripts.execute({
     operation: "run",
     path: entry,
     env: "local",
@@ -261,6 +263,7 @@ try {
     assert.equal(readFileSync(join(directory, "catalog.json"), "utf8"), legacy);
   }
 } finally {
+  await scripts.stop();
   await operations.close();
   const stop = spawnSync(
     process.execPath,

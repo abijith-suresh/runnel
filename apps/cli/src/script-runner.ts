@@ -4,7 +4,7 @@ import { open, realpath } from "node:fs/promises";
 import { extname, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as Schema from "effect/Schema";
-import { BSON, type Db, type Document } from "mongodb";
+import { BSON, type Document } from "mongodb";
 import { encodeDocument, queryResultBytes } from "./mongodb-query.js";
 import { inputLimitBytes, QueryError } from "./query-input.js";
 import type { WorkerOperation, WorkerResult } from "./worker-protocol.js";
@@ -318,27 +318,26 @@ function resultValue(value: unknown, format: "json" | "ejson"): Schema.Json {
 
 /** Worker-local modules and real driver handles. This executes trusted local JavaScript. */
 export function createScriptRunner() {
-  const loaded = new Map<string, string>();
   const controllers = new Set<AbortController>();
   let closed = false;
   return {
     async execute(
       request: ScriptOperation,
-      resolve: () => Promise<{ env: string; db: string; handle: Db }>,
-      connect: (target: { env?: string; db?: string; connection?: string }) => Promise<Db>,
-      args: Schema.Json
+      resolve: () => Promise<{ env: string; db: string; handle: object }>,
+      connect: (target: { env?: string; db?: string; connection?: string }) => Promise<object>,
+      args: Schema.Json,
+      deadline = request.timeoutMs === 0 ? undefined : performance.now() + request.timeoutMs
     ): Promise<WorkerResult> {
       if (closed) throw new QueryError("ScriptStopped", "The script runner is stopped.");
       const controller = new AbortController();
       controllers.add(controller);
       let ended = false;
-      const deadline = request.timeoutMs === 0 ? undefined : performance.now() + request.timeoutMs;
       const timer =
-        request.timeoutMs === 0
+        deadline === undefined
           ? undefined
           : setTimeout(
               () => controller.abort(new Error("Script deadline expired.")),
-              request.timeoutMs
+              Math.max(0, deadline - performance.now())
             );
       const checkActive = () => {
         // Finite CPU work can finish before a delayed timer callback runs.
@@ -353,30 +352,22 @@ export function createScriptRunner() {
           );
       };
       try {
+        checkActive();
         const selected = await resolve();
         checkActive();
         const entry = await source(request.path);
         checkActive();
-        if (loaded.has(entry.path) && loaded.get(entry.path) !== entry.hash)
-          throw new QueryError(
-            "ScriptChanged",
-            "The loaded entry script changed. Reset the worker before running it again."
-          );
-        loaded.set(entry.path, entry.hash);
         let module: { default?: unknown };
         try {
           module = (await import(pathToFileURL(entry.path).href)) as typeof module;
         } catch {
           throw new QueryError(
             "ScriptInvalid",
-            "Cannot load the JavaScript module and its imports. Reset the worker after fixing it."
+            "Cannot load the JavaScript module and its imports."
           );
         }
         if ((await source(request.path)).hash !== entry.hash)
-          throw new QueryError(
-            "ScriptChanged",
-            "The entry script changed during loading. Reset the worker before running it again."
-          );
+          throw new QueryError("ScriptChanged", "The entry script changed during loading.");
         if (typeof module.default !== "function")
           throw new QueryError(
             "ScriptInvalid",

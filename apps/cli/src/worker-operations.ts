@@ -6,6 +6,7 @@ import { createMongoPool, type MongoPool } from "./providers/mongodb/pool.js";
 import { createMongoProvider, mongoFailure } from "./providers/mongodb/provider.js";
 import type { Provider } from "./providers/provider.js";
 import { QueryError } from "./query-input.js";
+import { createScriptBroker } from "./script-broker.js";
 import { credentialStore } from "./secrets.js";
 import { resolveCatalogConnection, resolveCatalogTarget, targetError } from "./targets.js";
 import {
@@ -164,6 +165,32 @@ export function workerOperations(
     };
   };
   return {
+    scriptBroker(signal: AbortSignal) {
+      // Resolve the primary and all subsequent targets from the same snapshot.
+      // Credentials are loaded and used exclusively in this process.
+      let database: ReturnType<typeof operationDatabase>["database"] | undefined;
+      return createScriptBroker(
+        async (selection, signal) => {
+          database ??= operationDatabase(signal).database;
+          const target = await database(selection);
+          const mapError = (error: unknown) => databaseFailure(error, target.provider.mapError);
+          try {
+            return {
+              handle: await target.provider.scriptDatabase(target, signal),
+              env: target.env,
+              db: target.db,
+              mapError,
+            };
+          } catch (error) {
+            const mapped = mapError(error);
+            if (!mapped.ok) throw new QueryError(mapped.error.code);
+            throw error;
+          }
+        },
+        databaseFailure,
+        signal
+      );
+    },
     async execute(input: WorkerOperation, signal?: AbortSignal): Promise<WorkerResult> {
       if (closing)
         return failure(
@@ -229,29 +256,16 @@ export function workerOperations(
             )
           );
         }
+        if (request.operation === "run") return failure("ProviderOperationUnsupported");
         const target = await database(request);
         provider = target.provider;
-        if (request.operation === "run") {
-          return boundedResult(
-            await provider.runScript(target, request, async (selection) => {
-              const next = await database(selection);
-              if (next.provider !== provider) throw new QueryError("ProviderOperationUnsupported");
-              return next;
-            })
-          );
-        }
         if (request.operation === "list")
           return boundedResult(await provider.listCollections(target, signal));
         if (request.operation === "describe")
           return boundedResult(await provider.describe(target, request, signal));
         return boundedResult(await provider.query(request, target, signal));
       } catch (error) {
-        const result = databaseFailure(error, provider.mapError);
-        return input.operation === "run" &&
-          !result.ok &&
-          result.error.code === "DatabaseOperationFailed"
-          ? failure("ScriptFailed")
-          : result;
+        return databaseFailure(error, provider.mapError);
       }
     },
     close: () => {

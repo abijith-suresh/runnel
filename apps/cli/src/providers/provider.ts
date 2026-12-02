@@ -1,4 +1,4 @@
-import type { ConnectionTargetRequest } from "../core/target.js";
+import type { ScriptHandle } from "../script-handles.js";
 import type { WorkerOperation, WorkerResult } from "../worker-protocol.js";
 
 type Operation<K> = Extract<WorkerOperation, { operation: K }>;
@@ -37,11 +37,7 @@ export interface Provider extends RegistrationProvider {
     database: ProviderDatabase,
     signal?: AbortSignal
   ): Promise<WorkerResult>;
-  runScript(
-    database: ProviderDatabase,
-    request: Operation<"run">,
-    connect: (target: ConnectionTargetRequest) => Promise<ProviderDatabase>
-  ): Promise<WorkerResult>;
+  scriptDatabase(database: ProviderDatabase, signal: AbortSignal): Promise<ScriptHandle>;
   mapError(error: unknown): WorkerResult;
   close(): Promise<void>;
 }

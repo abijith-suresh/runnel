@@ -1,10 +1,10 @@
 import { BSON } from "mongodb";
 import { executeQuery, prepareQuery, type QueryOperation } from "../../mongodb-query.js";
-import { createScriptRunner, prepareScript } from "../../script-runner.js";
 import { failure, nameLimit, type WorkerResult } from "../../worker-protocol.js";
 import type { Provider, ProviderConnection, ProviderDatabase } from "../provider.js";
 import { mongoRegistration } from "./connection.js";
 import type { MongoPool } from "./pool.js";
+import { mongoScriptHandle } from "./script-handle.js";
 
 export function mongoFailure(error: unknown): WorkerResult {
   try {
@@ -62,7 +62,6 @@ export function createMongoProvider(pool: MongoPool): Provider & {
     signal?: AbortSignal
   ): Promise<WorkerResult>;
 } {
-  const scripts = createScriptRunner();
   const handle = async (target: ProviderConnection, db: string, signal?: AbortSignal) => {
     const uri = await target.credential();
     signal?.throwIfAborted();
@@ -151,18 +150,11 @@ export function createMongoProvider(pool: MongoPool): Provider & {
       return query(request, async () => target, signal);
     },
     nativeQuery: query,
-    async runScript(target, request, connect) {
-      const args = prepareScript(request);
-      return scripts.execute(
-        request,
-        async () => ({ env: target.env, db: target.db, handle: await database(target) }),
-        async (selection) => database(await connect(selection)),
-        args
-      );
+    async scriptDatabase(target, signal) {
+      return mongoScriptHandle(await database(target, signal), target.db, signal);
     },
     mapError: mongoFailure,
     close() {
-      scripts.close();
       return pool.close();
     },
   };
