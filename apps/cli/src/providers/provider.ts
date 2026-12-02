@@ -33,7 +33,7 @@ export interface Provider extends RegistrationProvider {
     signal?: AbortSignal
   ): Promise<WorkerResult>;
   query(
-    request: Operation<"count" | "export">,
+    request: Operation<"find" | "count" | "export">,
     database: ProviderDatabase,
     signal?: AbortSignal
   ): Promise<WorkerResult>;

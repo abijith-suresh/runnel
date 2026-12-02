@@ -145,6 +145,40 @@ export async function refreshActivity() {
 }
 
 type Target = { env: string; connection: string };
+
+export type BrowseInput =
+  | ({ action: "databases" } & Target)
+  | ({ action: "collections"; db: string } & Target)
+  | ({
+      action: "find";
+      db: string;
+      collection: string;
+      filter: string;
+      sort?: string;
+      limit: number;
+      skip: number;
+    } & Target)
+  | ({ action: "count"; db: string; collection: string; filter: string } & Target);
+export interface FindResult {
+  documents: Record<string, unknown>[];
+  truncated: boolean;
+  truncationReason?: "documents" | "bytes";
+  limits: { documents: number; bytes: number };
+}
+export interface BrowseResults {
+  databases: { databases: string[]; truncated: boolean };
+  collections: { collections: { name: string; type: string }[]; truncated: boolean };
+  find: FindResult;
+  count: { count: string };
+}
+
+/** Read-only provider operations. They change nothing, so they skip the change queue. */
+export async function browse<A extends BrowseInput["action"]>(
+  input: Extract<BrowseInput, { action: A }>
+): Promise<BrowseResults[A]> {
+  const { data } = await request<{ data: BrowseResults[A] }>("/api/browse", input);
+  return data;
+}
 export type Operation =
   | ({ action: "registerConnection"; uri: string } & Target)
   | ({ action: "renameConnection"; name: string } & Target)

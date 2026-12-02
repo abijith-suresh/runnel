@@ -92,7 +92,8 @@ Run `runnel ui`, then use the terminal's one-use pairing link within 60 seconds.
 ships the static assets and fonts; no Vite server or frontend build runs at startup.
 Add a connection with an environment, a hidden connection string and a name;
 saving tests it. Each connection shows its host, status and known databases, with
-Test, Replace credential, Rename and Remove. Activity lists recent agent
+Test, Replace credential, Rename and Remove. Browse lists a database's
+collections and runs read-only finds and counts. Activity lists recent agent
 operations. Settings covers idle timeouts, history size, theme and Stop server.
 See [CLI usage](apps/cli/README.md#local-human-manager) for pairing
 and recovery details.

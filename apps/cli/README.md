@@ -393,7 +393,7 @@ method/path/schema/body/header/concurrency bounds. There is no CORS allowance;
 the page uses a restrictive content security policy. This is local-user session
 isolation, not protection against malware already running as your OS user.
 
-The UI has three pages: Connections, Activity and Settings.
+The UI has four pages: Connections, Browse, Activity and Settings.
 
 **Connections** is one table grouped by environment, with each connection's
 provider, host and test status. Add connection takes an environment (an existing
@@ -416,6 +416,14 @@ by credential, so a rename keeps it and a replaced credential starts untested.
 Replace credential checks the new string with a live ping before the atomic
 replacement; authentication failures keep the old credential. Runnel adds no
 read/write approval gate.
+
+**Browse** picks a connection and database, lists collections, and runs a find
+(filter, sort, limit) or a count. It sends the same `list`, `find` and `count`
+operations as the CLI, with the same document and 512 KiB bounds, and shows
+documents as canonical EJSON. Next and Previous page with `skip`; a truncated
+page says whether it stopped at the limit or the byte budget. Listing databases
+refreshes the connection's known databases, as Test does. The browser API
+accepts no pipeline, script, export or write operation.
 
 **Activity** lists recent agent operations by name and result. **Settings**
 covers closing idle pools, stopping the idle server, history size and theme, and

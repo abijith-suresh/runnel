@@ -233,8 +233,12 @@ test("CLI registers offline, refreshes MongoDB and a fake provider through IPC, 
       true
     );
     assert.deepEqual(JSON.parse(await readFile(exportPath, "utf8")), [{ from: "fake" }]);
+    assert.deepEqual((await run(["find", "users", "-c", "warehouse"])).data.documents, [
+      { from: "fake" },
+    ]);
     assert.equal(
-      (await run(["find", "users", "-c", "warehouse"], { status: 1 })).error.code,
+      (await run(["aggregate", "users", "-c", "warehouse", "--pipeline", "[]"], { status: 1 }))
+        .error.code,
       "ProviderOperationUnsupported"
     );
     for (const [db, count] of [
