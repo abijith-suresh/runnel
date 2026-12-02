@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Db } from "mongodb";
-import { createServerOperations, scriptIdleTimeoutMs } from "../dist/server-operations.js";
-import { credentialStore } from "../dist/secrets.js";
-import { workerOperations } from "../dist/worker-operations.js";
 import { emptyCatalog } from "../dist/catalog.js";
 import { daemonCommand, executeWithDaemon, managerLink } from "../dist/daemon-client.js";
-import { serverExecArgv } from "../dist/server-process.js";
 import { readDaemonState } from "../dist/daemon-state.js";
+import { credentialStore } from "../dist/secrets.js";
+import { createServerOperations, scriptIdleTimeoutMs } from "../dist/server-operations.js";
+import { serverExecArgv } from "../dist/server-process.js";
+import { workerOperations } from "../dist/worker-operations.js";
 
 const list = { operation: "list", env: "local", db: "accounts" };
 const driver = fileURLToPath(new URL("./fixtures/server-driver.mjs", import.meta.url));
@@ -29,6 +29,16 @@ async function home(t: TestContext, poolIdleTimeoutMs: number, idleTimeoutMs = 0
   const directory = await mkdtemp(join(tmpdir(), "runnel-server-"));
   t.after(async () => {
     await daemonCommand(directory, "stop");
+    // The stop response arrives before the server releases its ownership lock.
+    await waitFor(() =>
+      lstat(join(directory, "daemon.lock")).then(
+        () => false,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return true;
+          throw error;
+        }
+      )
+    );
     await rm(directory, { recursive: true, force: true });
   });
   await writeFile(
