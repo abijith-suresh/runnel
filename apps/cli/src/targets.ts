@@ -41,13 +41,11 @@ export function targetError(catalog: Catalog, selection: TargetSelectionError) {
     const known =
       selection._tag === "DatabaseRequired"
         ? databaseChoices(connection)
-        : connection.refreshedAt === null
-          ? []
-          : [...new Set(connection.knownDatabases)].sort();
+        : [...new Set(connection.knownDatabases)].sort();
     choices =
       known.length > 0
         ? `Known databases: ${known.map((database) => JSON.stringify(database)).join(", ")}.`
-        : connection.refreshedAt === null
+        : connection.refreshedAt === null && connection.knownDatabases.length === 0
           ? "Database choices are unknown. Run runnel ls --refresh."
           : selection._tag === "DatabaseRequired"
             ? "No non-system databases are cached. Run runnel ls --refresh."

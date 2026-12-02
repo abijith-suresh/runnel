@@ -42,9 +42,9 @@ starting with a dash. Short options accept `-e local` or `-elocal`; use
 `runnel ls` shows all environments, connections, providers, and
 cached known databases in one offline result. `runnel ls --refresh` contacts
 each registered connection and updates its cache. Each connection's `refreshedAt`
-is the last successful refresh time, or `null`
-for a connection whose database list has never been refreshed. If any refresh fails, the command exits nonzero and still
-returns the full tree. Failed connections keep their cache and get
+is the last successful refresh time for the current credential. Credential replacement
+keeps cached database names and resets this timestamp unless inspection refreshed the list.
+If any refresh fails, the command exits nonzero and still returns the full tree. Failed connections keep their cache and get
 `refreshError.code`. Successful refreshes update their caches.
 
 Omit `-e`, `-c` or `-d` when there is exactly one choice at that level.

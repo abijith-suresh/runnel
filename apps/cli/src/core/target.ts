@@ -42,7 +42,6 @@ export function databaseChoices(entry: {
   readonly knownDatabases: readonly string[];
   readonly refreshedAt: string | null;
 }) {
-  if (entry.refreshedAt === null) return [];
   return [...new Set(entry.knownDatabases)].filter((db) => !systemDatabases.has(db)).sort();
 }
 
@@ -75,7 +74,7 @@ export function resolveConnectionTarget(
   if (Result.isFailure(selected)) return Result.fail(selected.failure);
   const { env, connection, entry } = selected.success;
   if (requested.db !== undefined) {
-    if (entry.refreshedAt === null || !entry.knownDatabases.includes(requested.db))
+    if (!entry.knownDatabases.includes(requested.db))
       return Result.fail({ _tag: "DatabaseNotFound", env, connection });
     return Result.succeed({ env, connection, db: requested.db });
   }

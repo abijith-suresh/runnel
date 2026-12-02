@@ -242,7 +242,10 @@ try {
     { secrets, inspect: async () => ({ ok: true }) }
   );
   assert.deepEqual(rotated, { ok: true, data: { env: "local", connection: "primary" } });
-  assert.deepEqual(cli(["config"]).environments[0].connections[0], beforeRotation);
+  assert.deepEqual(cli(["config"]).environments[0].connections[0], {
+    ...beforeRotation,
+    refreshedAt: null,
+  });
   assert.equal(stored.size, 2);
   const current = await Effect.runPromise(readCatalog(directory));
   for (const schemaVersion of [1, 2]) {

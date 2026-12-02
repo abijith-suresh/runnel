@@ -294,7 +294,7 @@ async function replaceCredential(
   const discovered = inspected.ok && "databases" in inspected ? inspected.databases : undefined;
   const cache =
     discovered === undefined
-      ? undefined
+      ? { refreshedAt: null }
       : {
           knownDatabases: [...new Set(discovered)].sort(),
           refreshedAt: new Date().toISOString(),
