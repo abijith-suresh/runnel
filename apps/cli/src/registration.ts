@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { type Catalog, isCatalogName, readCatalog } from "./catalog.js";
 import { updateCatalog } from "./catalog-write.js";
+import type { ErrorCode } from "./error-codes.js";
 import { mongoRegistration } from "./providers/mongodb/connection.js";
 import type { RegistrationProvider } from "./providers/provider.js";
 import { credentialStore } from "./secrets.js";
@@ -12,13 +13,13 @@ type Registration = {
   readonly connection: string;
   readonly uri: string;
 };
-type RegistrationError = { readonly code: string; readonly message: string };
+type RegistrationError = { readonly code: ErrorCode; readonly message: string };
 const invalidNames = () => ({
-  code: "RegistrationInvalid",
+  code: "RegistrationInvalid" as const,
   message: "Use valid environment and connection names.",
 });
 const conflict = () => ({
-  code: "ConnectionNameConflict",
+  code: "ConnectionNameConflict" as const,
   message:
     "A connection with this name already exists. Run runnel ls to see registered connections.",
 });
@@ -31,7 +32,7 @@ export function validateConnection(
   return Effect.gen(function* () {
     if (!uri || Buffer.byteLength(uri, "utf8") > 16384)
       return yield* Effect.fail({
-        code: "SecretInvalid",
+        code: "SecretInvalid" as const,
         message: "Enter a connection string of at most 16 KiB.",
       });
     const scheme = uri.match(/^([a-z][a-z\d+.-]*):\/\//i)?.[1]?.toLowerCase();
@@ -40,7 +41,7 @@ export function validateConnection(
     );
     if (!provider)
       return yield* Effect.fail({
-        code: "ConnectionInvalid",
+        code: "ConnectionInvalid" as const,
         message: "Use a supported connection string scheme: mongodb or mongodb+srv.",
       });
     return yield* Effect.try({
@@ -49,7 +50,7 @@ export function validateConnection(
         return provider.name;
       },
       catch: () => ({
-        code: "ConnectionInvalid",
+        code: "ConnectionInvalid" as const,
         message: "Enter a valid connection string.",
       }),
     });
@@ -177,7 +178,10 @@ export async function addConnection(
     }
     return {
       ok: false as const,
-      error: { code: "RegistrationUnavailable", message: "Cannot register the connection." },
+      error: {
+        code: "RegistrationUnavailable" as const,
+        message: "Cannot register the connection.",
+      },
     };
   }
 }

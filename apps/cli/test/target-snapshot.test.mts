@@ -60,7 +60,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       deleteCredential: async () => values.delete(id),
     }));
   const rotate = async () => {
-    const result = await rotateConnection(
+    return rotateConnection(
       directory,
       { env: "local", connection: "primary" },
       {
@@ -71,15 +71,6 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       },
       { secrets: store(), inspect: async () => ({ ok: true }) }
     );
-    if (result.ok) {
-      const current = JSON.parse(await fs.readFile(join(directory, "catalog.json"), "utf8"));
-      Object.assign(current.environments.local.connections.primary, {
-        knownDatabases: ["shop", "reporting"],
-        refreshedAt: new Date().toISOString(),
-      });
-      await writeFile(join(directory, "catalog.json"), JSON.stringify(current));
-    }
-    return result;
   };
   return { directory, values, reads, store, rotate };
 }
@@ -240,7 +231,7 @@ test("credential retries stop after three distinct missing references without da
   }
 });
 
-test("credential recovery stops when an implied database becomes ambiguous", async (t) => {
+test("credential recovery still reports a missing credential when only the database cache changes", async (t) => {
   const f = await fixture(t);
   const { updateCatalog } = await import("../dist/catalog-write.js");
   const setCache = (knownDatabases: string[]) =>
@@ -284,7 +275,7 @@ test("credential recovery stops when an implied database becomes ambiguous", asy
     env: "local",
     connection: "primary",
   });
-  assert(!result.ok && result.error.code === "TargetChanged");
+  assert(!result.ok && result.error.code === "SecretNotFound");
   assert.equal(reads, 1);
 });
 

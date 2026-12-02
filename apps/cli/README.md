@@ -43,13 +43,13 @@ starting with a dash. Short options accept `-e local` or `-elocal`; use
 cached known databases in one offline result. `runnel ls --refresh` contacts
 each registered connection and updates its cache. Each connection's `refreshedAt`
 is the last successful refresh time, or `null`
-for a new credential. If any refresh fails, the command exits nonzero and still
+for a connection whose database list has never been refreshed. If any refresh fails, the command exits nonzero and still
 returns the full tree. Failed connections keep their cache and get
 `refreshError.code`. Successful refreshes update their caches.
 
 Omit `-e`, `-c` or `-d` when there is exactly one choice at that level.
-Database choices come from the cache and exclude `admin`, `local` and
-`config`. Run `runnel ls --refresh` when the cache is empty or out of date.
+Database choices come from the cache. Only inference excludes `admin`,
+`local` and `config`. Run `runnel ls --refresh` when the cache is empty or out of date.
 
 ```sh
 runnel list -e local -d accounts

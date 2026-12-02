@@ -142,6 +142,19 @@ test("rotation uses a hidden prompt, creates a new reference and cleans the old 
   assert.deepEqual(f.removed, [old.slice("keyring:runnel/".length)]);
 });
 
+test("rotation saves database names returned by replacement inspection", async (t) => {
+  const f = fixture(t);
+  await f.seed();
+  const result = await rotateConnection(f.directory, target, input().prompt, {
+    secrets: f.secrets,
+    inspect: async () => ({ ok: true, databases: ["identity", "app", "app"] }),
+  });
+  assert(result.ok);
+  const current = (await f.catalog()).environments[envName]?.connections[connectionName];
+  assert.deepEqual(current?.knownDatabases, ["app", "identity"]);
+  assert(current?.refreshedAt);
+});
+
 test("shared secret references in other environments survive rotation and removal", async (t) => {
   for (const action of ["rotate", "remove", "removeEnvironment"]) {
     const f = fixture(t);
@@ -249,14 +262,14 @@ test("cancelled, invalid and rejected rotation input leaves the original credent
     "ConnectionInvalid",
     "DatabaseUnavailable",
     "DatabaseTimedOut",
-    "UnknownFailure",
-  ]) {
+    "QueueFull",
+  ] as const) {
     failure(
       await rotateConnection(f.directory, target, input().prompt, {
         secrets: f.secrets,
         inspect: async () => ({ ok: false, error: { code, message: replacement } }),
       }),
-      code === "UnknownFailure" ? "InspectionFailed" : code
+      code === "QueueFull" ? "InspectionFailed" : code
     );
   }
   failure(

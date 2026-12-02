@@ -1,4 +1,4 @@
-const diagnostic = (message: string, exitCode: 0 | 1 = 1) => ({ message, exitCode });
+const diagnostic = (message: string) => ({ message, exitCode: 1 });
 
 /** Default diagnostics and CLI exit status for application error and warning codes. */
 export const errorRegistry = {
@@ -102,8 +102,7 @@ export const errorRegistry = {
     "Cannot read the JavaScript entry script. Use a regular .mjs or .js file up to 1 MiB; CLI paths resolve from the current directory."
   ),
   SecretCleanupFailed: diagnostic(
-    "The catalog change was saved, but an obsolete credential could not be removed from OS storage.",
-    0
+    "The catalog change was saved, but an obsolete credential could not be removed from OS storage."
   ),
   SecretInvalid: diagnostic("The connection string is empty or exceeds its size limit."),
   SecretNotFound: diagnostic(

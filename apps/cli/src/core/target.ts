@@ -74,9 +74,13 @@ export function resolveConnectionTarget(
   const selected = resolveConnection(available, requested);
   if (Result.isFailure(selected)) return Result.fail(selected.failure);
   const { env, connection, entry } = selected.success;
+  if (requested.db !== undefined) {
+    if (entry.refreshedAt === null || !entry.knownDatabases.includes(requested.db))
+      return Result.fail({ _tag: "DatabaseNotFound", env, connection });
+    return Result.succeed({ env, connection, db: requested.db });
+  }
   const known = databaseChoices(entry);
-  const db = requested.db ?? (known.length === 1 ? known[0] : undefined);
+  const db = known.length === 1 ? known[0] : undefined;
   if (db === undefined) return Result.fail({ _tag: "DatabaseRequired", env, connection });
-  if (!known.includes(db)) return Result.fail({ _tag: "DatabaseNotFound", env, connection });
   return Result.succeed({ env, connection, db });
 }

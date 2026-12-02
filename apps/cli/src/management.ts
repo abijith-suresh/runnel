@@ -7,7 +7,7 @@ import { type ErrorCode, errorRegistry } from "./error-codes.js";
 import { credentialStore } from "./secrets.js";
 import { PromptError, type SetupPrompt, terminalPrompt } from "./setup-prompt.js";
 
-export type ManagementError = { readonly code: string; readonly message: string };
+export type ManagementError = { readonly code: ErrorCode; readonly message: string };
 export type ManagementWarning = {
   readonly code: "SecretCleanupFailed";
   readonly message: string;
@@ -19,22 +19,13 @@ export type ConnectionTarget = { readonly env: string; readonly connection: stri
 type Secrets = ReturnType<typeof credentialStore>;
 type Environment = Catalog["environments"][string];
 
-const replacementMessages: Partial<Record<ErrorCode, string>> = {
-  AuthenticationFailed:
-    "The database rejected the replacement credentials. The connection was not changed.",
-  ConnectionInvalid: "The replacement connection string is invalid.",
-  DatabaseUnavailable:
-    "Cannot reach the database server. Check the replacement connection and retry.",
-  DatabaseTimedOut: "The database exceeded its operation deadline. The connection was not changed.",
-} as const;
 const error = (code: ErrorCode): ManagementError => ({
   code,
-  message: replacementMessages[code] ?? errorRegistry[code].message,
+  message: errorRegistry[code].message,
 });
 const cleanupWarning = (): ManagementWarning => ({
   code: "SecretCleanupFailed",
-  message:
-    "The catalog change was saved, but an obsolete credential could not be removed from OS storage.",
+  message: errorRegistry.SecretCleanupFailed.message,
 });
 
 function environment(catalog: Catalog, env: string) {
@@ -236,7 +227,9 @@ export async function renameEnvironment(
   );
 }
 
-type Inspection = { readonly ok: true } | { readonly ok: false; readonly error: ManagementError };
+type Inspection =
+  | { readonly ok: true; readonly databases?: readonly string[] }
+  | { readonly ok: false; readonly error: ManagementError };
 type RotationDependencies = {
   readonly secrets?: Secrets;
   readonly inspect?: (
@@ -298,6 +291,14 @@ async function replaceCredential(
       ),
     };
   }
+  const discovered = inspected.ok && "databases" in inspected ? inspected.databases : undefined;
+  const cache =
+    discovered === undefined
+      ? undefined
+      : {
+          knownDatabases: [...new Set(discovered)].sort(),
+          refreshedAt: new Date().toISOString(),
+        };
   const secrets = dependencies.secrets ?? credentialStore();
   const saved = await run(
     secrets.withStored(uri, (reference) =>
@@ -317,10 +318,9 @@ async function replaceCredential(
               connections: {
                 ...current.connections,
                 [input.connection]: {
-                  provider: connection.provider,
+                  ...connection,
+                  ...cache,
                   secretRef: reference,
-                  knownDatabases: [],
-                  refreshedAt: null,
                 },
               },
             };

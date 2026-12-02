@@ -19,7 +19,7 @@ test("each omitted selector resolves only a sole eligible choice", () => {
   );
   assert.deepEqual(
     resolveConnectionTarget(catalog, { db: "admin" }),
-    Result.fail({ _tag: "DatabaseNotFound", env: "work", connection: "primary" })
+    Result.succeed({ env: "work", connection: "primary", db: "admin" })
   );
 });
 
@@ -43,5 +43,15 @@ test("inference refuses zero choices and preserves exact explicit names", () => 
   assert.deepEqual(
     resolveConnectionTarget(systemOnly, {}),
     Result.fail({ _tag: "DatabaseRequired", env: "work", connection: "primary" })
+  );
+});
+
+test("an explicit system database must be in the cache", () => {
+  const catalog = new Map([
+    ["work", { connections: new Map([["primary", refreshed(["app", "config"])]]) }],
+  ]);
+  assert.deepEqual(
+    resolveConnectionTarget(catalog, { db: "local" }),
+    Result.fail({ _tag: "DatabaseNotFound", env: "work", connection: "primary" })
   );
 });

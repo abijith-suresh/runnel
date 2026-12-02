@@ -280,8 +280,10 @@ test("CLI registers offline, refreshes MongoDB and a fake provider through IPC, 
     await run(["connection", "rotate", "warehouse", "-e", "work"], {
       answer: "fake://fixture:rotation-private-value@synthetic.invalid",
     });
-    await run(["connection", "test", "warehouse", "-e", "work"]);
-    assert.equal((await run(["count", "users", "-c", "warehouse"])).data.count, 42);
+    assert.equal(
+      (await run(["count", "users", "-c", "warehouse", "-d", "warehouse"])).data.count,
+      42
+    );
     await run(["connection", "remove", "warehouse", "-e", "work"]);
     assert.equal((await run(["list", "-d", "app"])).data.collections[0].name, "app");
     const cache = JSON.parse(await readFile(path, "utf8"));

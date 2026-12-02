@@ -38,13 +38,20 @@ export function targetError(catalog: Catalog, selection: TargetSelectionError) {
       names.length === 0 ? "No environments are registered." : `Environments: ${names.join(", ")}.`;
   } else if (selection._tag === "DatabaseRequired" || selection._tag === "DatabaseNotFound") {
     const connection = catalog.environments[selection.env]!.connections[selection.connection]!;
-    const known = databaseChoices(connection);
+    const known =
+      selection._tag === "DatabaseRequired"
+        ? databaseChoices(connection)
+        : connection.refreshedAt === null
+          ? []
+          : [...new Set(connection.knownDatabases)].sort();
     choices =
       known.length > 0
         ? `Known databases: ${known.map((database) => JSON.stringify(database)).join(", ")}.`
         : connection.refreshedAt === null
           ? "Database choices are unknown. Run runnel ls --refresh."
-          : "No non-system databases are cached. Run runnel ls --refresh.";
+          : selection._tag === "DatabaseRequired"
+            ? "No non-system databases are cached. Run runnel ls --refresh."
+            : "No databases are cached. Run runnel ls --refresh.";
   } else {
     const names = Object.keys(catalog.environments[selection.env]?.connections ?? {}).sort();
     choices =

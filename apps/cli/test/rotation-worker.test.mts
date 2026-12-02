@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -51,7 +51,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       deleteCredential: async () => values.delete(identifier),
     }));
   const rotate = async (store: ReturnType<typeof credentialStore>) => {
-    const result = await rotateConnection(
+    return rotateConnection(
       directory,
       { env: "local", connection: "primary" },
       {
@@ -62,16 +62,6 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       },
       { secrets: store, inspect: async () => ({ ok: true }) }
     );
-    if (result.ok) {
-      const path = join(directory, "catalog.json");
-      const current = JSON.parse(await readFile(path, "utf8"));
-      Object.assign(current.environments.local.connections.primary, {
-        knownDatabases: ["physical_shop"],
-        refreshedAt: new Date().toISOString(),
-      });
-      await writeFile(path, JSON.stringify(current));
-    }
-    return result;
   };
   return { directory, values, secrets, rotate };
 }

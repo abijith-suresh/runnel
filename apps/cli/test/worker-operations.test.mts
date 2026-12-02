@@ -298,7 +298,6 @@ test("missing credentials recover by rotating the existing connection, without c
     after.environments["local"]?.connections["primary"]?.secretRef,
     before.environments["local"]?.connections["primary"]?.secretRef
   );
-  await refresh();
   assert((await operations.execute({ operation: "list", env: "local", db: "accounts" })).ok);
   assert.equal(calls, 1);
 });

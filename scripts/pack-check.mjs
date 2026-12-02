@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -253,10 +254,40 @@ try {
     const history = daemonCli(["history"]);
     assert.equal(history.status, 0, history.stderr);
     assert.deepEqual(JSON.parse(history.stdout).data.entries, []);
+    assert(!existsSync(join(daemonHome, "daemon")));
+    mkdirSync(daemonHome);
+    writeFileSync(
+      join(daemonHome, "catalog.json"),
+      JSON.stringify({
+        schemaVersion: 3,
+        settings: { idleTimeoutMs: 0, scriptTimeoutMs: 300000, historyEnabled: false },
+        environments: {
+          local: {
+            connections: {
+              primary: {
+                // A valid target reaches the server without accessing a real vault or database.
+                provider: "pack_fixture",
+                secretRef: "keyring:runnel/pack-fixture",
+                knownDatabases: ["accounts"],
+                refreshedAt: new Date().toISOString(),
+              },
+            },
+          },
+        },
+      })
+    );
+    const valid = daemonCli(["list", "-e", "local", "-c", "primary", "-d", "accounts"]);
+    assert.equal(valid.status, 1, valid.stdout + valid.stderr);
+    assert.equal(JSON.parse(valid.stdout).error.code, "ProviderUnsupported");
     const status = daemonCli(["server", "status"]);
     assert.equal(status.status, 0, status.stderr);
-    assert.deepEqual(JSON.parse(status.stdout), { ok: true, data: { running: false } });
-    assert(!existsSync(join(daemonHome, "daemon")));
+    const running = JSON.parse(status.stdout);
+    assert.equal(running.data.running, true);
+    assert.equal(running.data.version, manifest.version);
+    assert.equal(running.data.protocol, 2);
+    const reset = daemonCli(["server", "reset"]);
+    assert.equal(reset.status, 0, reset.stderr);
+    assert.deepEqual(JSON.parse(reset.stdout), { ok: true, data: { reset: true } });
   } finally {
     const stop = daemonCli(["server", "stop"]);
     assert.equal(stop.status, 0, stop.stderr);

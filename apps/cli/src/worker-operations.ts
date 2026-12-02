@@ -84,8 +84,7 @@ export function workerOperations(
       env: string,
       connection: string,
       initialReference: string,
-      target: Parameters<typeof resolveCatalogTarget>[1],
-      db: string | undefined
+      target: Parameters<typeof resolveCatalogConnection>[1]
     ): Promise<string> => {
       let reference = initialReference;
       for (let refreshes = 0; ; refreshes++) {
@@ -101,17 +100,13 @@ export function workerOperations(
         // with a replacement registration's credential. Never replay database work.
         const current = await catalogSnapshot();
         const replacement = current.environments[env]?.connections[connection];
-        const selection =
-          db === undefined
-            ? resolveCatalogConnection(current, target)
-            : resolveCatalogTarget(current, target);
+        const selection = resolveCatalogConnection(current, target);
         if (
           !replacement ||
           replacement.provider !== catalog.environments[env]?.connections[connection]?.provider ||
           selection._tag === "Failure" ||
           selection.success.env !== env ||
-          selection.success.connection !== connection ||
-          ("db" in selection.success && selection.success.db !== db)
+          selection.success.connection !== connection
         )
           throw new QueryError("TargetChanged");
         if (replacement.secretRef === reference)
@@ -150,7 +145,7 @@ export function workerOperations(
         credential: () => {
           let pending = credentials.get(key);
           if (!pending) {
-            pending = credential(catalog, env, connectionName, connection.secretRef, target, db);
+            pending = credential(catalog, env, connectionName, connection.secretRef, target);
             credentials.set(key, pending);
           }
           return pending;

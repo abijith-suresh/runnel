@@ -231,6 +231,7 @@ try {
   });
   assert(script.ok);
   assert.deepEqual(script.data.value, { primary: "physical", current: "reports" });
+  const beforeRotation = cli(["config"]).environments[0].connections[0];
   const rotated = await replaceConnectionCredential(
     directory,
     {
@@ -241,7 +242,7 @@ try {
     { secrets, inspect: async () => ({ ok: true }) }
   );
   assert.deepEqual(rotated, { ok: true, data: { env: "local", connection: "primary" } });
-  assert.equal(cli(["config"]).environments[0].connections[0].refreshedAt, null);
+  assert.deepEqual(cli(["config"]).environments[0].connections[0], beforeRotation);
   assert.equal(stored.size, 2);
   const current = await Effect.runPromise(readCatalog(directory));
   for (const schemaVersion of [1, 2]) {
