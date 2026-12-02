@@ -483,6 +483,9 @@ try {
   const filtered = await documentsList.getByRole("listitem").allInnerTexts();
   assert.equal(filtered.length, 15);
   assert(filtered.every((text) => text.includes('"plan": "pro"')));
+  // Relaxed EJSON for reading: plain numbers and ISO dates, ObjectId kept as a wrapper.
+  assert(filtered[0].includes('"seats": 1,'), filtered[0]);
+  assert(filtered[0].includes('"createdAt": { "$date": "2026-01-01T00:00:00Z" }'), filtered[0]);
   await page.getByText("Truncated at 20 documents", { exact: true }).waitFor({ state: "detached" });
   await capture("browse");
   await noSideScroll();
@@ -490,6 +493,20 @@ try {
   await page.getByRole("button", { name: "Run", exact: true }).click();
   await page.getByText("15", { exact: true }).waitFor();
   await capture("browse-count");
+  // A document over the byte budget leaves an empty page; Next steps past it and Previous
+  // returns to the exact page start.
+  await collectionsNav.getByRole("button", { name: "attachments", exact: true }).click();
+  await page.getByText("Truncated at 512 KiB", { exact: true }).waitFor();
+  assert.equal(await documentsList.count(), 0);
+  await page.getByRole("button", { name: "Next page", exact: true }).click();
+  await page.getByText("2–2", { exact: true }).waitFor();
+  assert.match(await documentsList.getByRole("listitem").first().innerText(), /"small"/);
+  await page.getByRole("button", { name: "Previous page", exact: true }).click();
+  await page.getByText("Truncated at 512 KiB", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "Previous page", exact: true }).isDisabled(),
+    true
+  );
   process.stdout.write("Browse, filtered find, paging and count passed\n");
 
   const pairUrl = (await requestFixture("pair")).url;

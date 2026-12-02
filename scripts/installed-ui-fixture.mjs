@@ -33,6 +33,13 @@ function syntheticCollections() {
     seats: new BSON.Int32((index % 7) + 1),
     createdAt: new Date(Date.UTC(2026, 0, 1 + index)),
   }));
+  // The first attachment alone exceeds the 512 KiB page budget.
+  const attachments = [
+    { _id: "oversized", body: "x".repeat(600 * 1024) },
+    { _id: "small", body: "fits" },
+  ];
+  const documents = (name) =>
+    name === "customers" ? customers : name === "attachments" ? attachments : [];
   const cursor = (items) => ({
     async *[Symbol.asyncIterator]() {
       yield* items;
@@ -47,18 +54,19 @@ function syntheticCollections() {
       cursor([
         { name: "customers", type: "collection" },
         { name: "invoices", type: "collection" },
+        { name: "attachments", type: "collection" },
       ]),
     collection: (name) => ({
       find: (filter, { skip = 0, limit }) =>
         cursor(
-          (name === "customers" ? customers : []).filter(matches(filter)).slice(skip, skip + limit)
+          documents(name)
+            .filter(matches(filter))
+            .slice(skip, skip + limit)
         ),
       aggregate: ([{ $match }]) =>
         cursor([
           {
-            count: new BSON.Int32(
-              (name === "customers" ? customers : []).filter(matches($match)).length
-            ),
+            count: new BSON.Int32(documents(name).filter(matches($match)).length),
           },
         ]),
     }),

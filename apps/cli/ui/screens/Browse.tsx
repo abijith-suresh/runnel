@@ -12,14 +12,14 @@ import {
   TextField,
 } from "@runnel/ui";
 import { createEffect, createMemo, createSignal, For, flush, Match, Show, Switch } from "solid-js";
-import { ApiError, type BrowseInput, browse, data, type FindResult } from "../api";
+import { ApiError, type BrowseInput, browse, data, type FindResult, refresh } from "../api";
 import { findConnection, key, userDatabases } from "../model";
 import { href } from "../router";
 
 type Failure = { code: string; message: string };
 type FindQuery = Extract<BrowseInput, { action: "find" }>;
 type Result =
-  | { kind: "find"; query: FindQuery; value: FindResult }
+  | { kind: "find"; query: FindQuery; starts: number[]; value: FindResult }
   | { kind: "count"; count: string };
 
 const failure = (cause: unknown): Failure =>
@@ -79,6 +79,8 @@ function chooseConnection(value: string | null) {
     (value) => {
       const names = userDatabases(value.databases);
       setDatabases(names);
+      // The catalog now knows these databases; other screens read the shared copy.
+      void refresh().catch(() => undefined);
       if (names.length === 1) chooseDatabase(names[0] ?? null);
     }
   );
@@ -121,10 +123,10 @@ const limitProblem = () => {
 };
 
 /** One page of a find; paging repeats the query that produced the page. */
-function find(query: FindQuery) {
+function find(query: FindQuery, starts: number[] = []) {
   void load(
     () => browse(query),
-    (value) => setResult({ kind: "find", query, value })
+    (value) => setResult({ kind: "find", query, starts, value })
   );
 }
 
@@ -173,7 +175,39 @@ const inline = (value: unknown): string =>
         .join("")
     : JSON.stringify(value);
 
-/** Indented canonical EJSON, with type wrappers kept on their value's line. */
+const safe = (text: string) => {
+  const n = Number(text);
+  return Number.isSafeInteger(n) ? n : null;
+};
+
+/**
+ * Canonical to relaxed EJSON for display: numbers become plain numbers and dates ISO strings,
+ * except where that would lose a value (an Int64 beyond 2^53, a non-finite double, -0).
+ */
+function relaxed(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(relaxed);
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  const only = keys.length === 1 ? keys[0] : undefined;
+  const text = only ? record[only] : undefined;
+  if (typeof text === "string") {
+    if (only === "$numberInt") return Number(text);
+    if (only === "$numberLong") return safe(text) ?? value;
+    if (only === "$numberDouble") {
+      const n = Number(text);
+      return Number.isFinite(n) && !Object.is(n, -0) ? n : value;
+    }
+  }
+  if (only === "$date" && text !== null && typeof text === "object") {
+    const ms = safe(String((text as Record<string, unknown>)["$numberLong"]));
+    if (ms !== null && ms >= 0 && ms < 253402300800000)
+      return { $date: new Date(ms).toISOString().replace(".000Z", "Z") };
+  }
+  return Object.fromEntries(keys.map((k) => [k, relaxed(record[k])]));
+}
+
+/** Indented EJSON, with type wrappers kept on their value's line. */
 function ejson(value: unknown, depth = 0): string {
   if (wrapper(value)) return inline(value);
   const pad = "  ".repeat(depth + 1);
@@ -195,6 +229,8 @@ function Documents(props: { result: Extract<Result, { kind: "find" }> }) {
   const size = () => props.result.query.limit;
   const first = () => skip() + 1;
   const last = () => skip() + documents().length;
+  // A single document over the byte budget comes back as an empty page; step past it.
+  const next = () => skip() + Math.max(1, documents().length);
   const truncation = () => {
     const { truncated, truncationReason, limits } = props.result.value;
     if (!truncated) return null;
@@ -220,8 +256,11 @@ function Documents(props: { result: Extract<Result, { kind: "find" }> }) {
             size="icon-sm"
             variant="ghost"
             aria-label="Previous page"
-            disabled={busy() || skip() === 0}
-            onClick={() => find({ ...props.result.query, skip: Math.max(0, skip() - size()) })}
+            disabled={busy() || props.result.starts.length === 0}
+            onClick={() => {
+              const starts = props.result.starts;
+              find({ ...props.result.query, skip: starts.at(-1) ?? 0 }, starts.slice(0, -1));
+            }}
           >
             <Icon name="chevron-right" size={14} class="rotate-180" />
           </Button>
@@ -229,8 +268,10 @@ function Documents(props: { result: Extract<Result, { kind: "find" }> }) {
             size="icon-sm"
             variant="ghost"
             aria-label="Next page"
-            disabled={busy() || !props.result.value.truncated || documents().length === 0}
-            onClick={() => find({ ...props.result.query, skip: last() })}
+            disabled={busy() || !props.result.value.truncated}
+            onClick={() =>
+              find({ ...props.result.query, skip: next() }, [...props.result.starts, skip()])
+            }
           >
             <Icon name="chevron-right" size={14} />
           </Button>
@@ -245,7 +286,7 @@ function Documents(props: { result: Extract<Result, { kind: "find" }> }) {
             {(document) => (
               <li class="border-b border-line last:border-b-0">
                 <pre class="overflow-x-auto px-4 py-3 font-mono text-[0.8rem] leading-5 text-fg">
-                  {ejson(document)}
+                  {ejson(relaxed(document))}
                 </pre>
               </li>
             )}
