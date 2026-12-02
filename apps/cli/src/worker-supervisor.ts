@@ -1,7 +1,6 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { ScriptReply } from "./script-handles.js";
-import { serverEnvironment } from "./server-process.js";
 import {
   decodeOperation,
   decodeResponse,
@@ -42,6 +41,7 @@ interface Session {
 interface Options {
   /** Test seam for a synthetic IPC process; production uses worker.js. */
   entrypoint?: URL;
+  env?: NodeJS.ProcessEnv;
   startupTimeoutMs?: number;
   /** Grace window for normal IPC shutdown, not an operation-cancellation delay. */
   shutdownTimeoutMs?: number;
@@ -139,7 +139,7 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
   };
   const start = (): Session => {
     const child = fork(options.entrypoint ?? new URL("./worker.js", import.meta.url), [], {
-      env: serverEnvironment(directory),
+      env: { ...(options.env ?? process.env), RUNNEL_HOME: directory },
       execArgv: [],
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       serialization: "json",

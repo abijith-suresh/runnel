@@ -1,4 +1,5 @@
 import type { ScriptOperation } from "./script-runner.js";
+import { serverEnvironment } from "./server-process.js";
 import type { workerOperations } from "./worker-operations.js";
 import { decodeOperation, failure, type WorkerResult } from "./worker-protocol.js";
 import { createWorkerSupervisor } from "./worker-supervisor.js";
@@ -16,6 +17,7 @@ export function createServerOperations(
 ) {
   const scripts = createWorkerSupervisor(directory, {
     entrypoint: new URL("./script-child.js", import.meta.url),
+    env: serverEnvironment(directory),
     shutdownTimeoutMs: 100,
     cooperativeCancel: true,
   });
