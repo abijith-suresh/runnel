@@ -5,10 +5,12 @@ import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { daemonCommand } from "./daemon-client.js";
 import { credentialStore } from "./secrets.js";
+import { type BrowseRequest, decodeBrowseRequest } from "./ui-browse.js";
 import {
   createManagerMemory,
   type ManagerDependencies,
   managerActivity,
+  managerBrowse,
   managerConfiguration,
   managerOperation,
 } from "./ui-operations.js";
@@ -243,6 +245,19 @@ export async function startManager(directory: string, options: ManagerOptions = 
       const status = await (options.status?.() ?? daemonCommand(directory, "status"));
       if (status.ok) json(res, 200, status.data);
       else fail(res, 503, status.error.code);
+      return;
+    }
+    if (path === "/api/browse" && req.method === "POST") {
+      let browse: BrowseRequest;
+      try {
+        browse = decodeBrowseRequest(await body(req, controller.signal));
+      } catch {
+        fail(res, 400, "RequestInvalid");
+        return;
+      }
+      touch();
+      const result = await managerBrowse(directory, browse, controller.signal, options);
+      json(res, result.ok ? 200 : 400, result);
       return;
     }
     if (path !== "/api/operation" || req.method !== "POST") {

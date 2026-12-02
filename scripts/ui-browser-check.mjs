@@ -451,6 +451,47 @@ try {
   await noSideScroll();
   process.stdout.write("Activity passed\n");
 
+  // Browse: pick a connection and database, open a collection, page, filter and count.
+  await page.getByRole("link", { name: "Browse", exact: true }).first().click();
+  await page.getByRole("heading", { name: "Browse", exact: true }).waitFor();
+  const choose = async (label, option) => {
+    await page.getByRole("button", { name: label }).click();
+    await page.getByRole("option", { name: option, exact: true }).click();
+  };
+  await choose("Connection", "work / atlas-main");
+  await choose("Database", "accounts");
+  const collectionsNav = page.getByRole("navigation", { name: "Collections" });
+  await collectionsNav.getByRole("button", { name: "customers", exact: true }).click();
+  const documentsList = page.getByRole("list", { name: "Documents" });
+  await page.getByText("1–20", { exact: true }).waitFor();
+  await page.getByText("Truncated at 20 documents", { exact: true }).waitFor();
+  assert.equal(await documentsList.getByRole("listitem").count(), 20);
+  assert.match(await documentsList.getByRole("listitem").first().innerText(), /"\$oid"/);
+  await page.getByRole("button", { name: "Next page", exact: true }).click();
+  await page.getByText("21–30", { exact: true }).waitFor();
+  assert.equal(await documentsList.getByRole("listitem").count(), 10);
+  assert.equal(
+    await page.getByRole("button", { name: "Next page", exact: true }).isDisabled(),
+    true
+  );
+  await page.getByRole("button", { name: "Previous page", exact: true }).click();
+  await page.getByText("1–20", { exact: true }).waitFor();
+  const filterField = page.getByLabel("Filter", { exact: true });
+  await filterField.fill('{ "plan": "pro" }');
+  await filterField.press("Enter");
+  await page.getByText("1–15", { exact: true }).waitFor();
+  const filtered = await documentsList.getByRole("listitem").allInnerTexts();
+  assert.equal(filtered.length, 15);
+  assert(filtered.every((text) => text.includes('"plan": "pro"')));
+  await page.getByText("Truncated at 20 documents", { exact: true }).waitFor({ state: "detached" });
+  await capture("browse");
+  await noSideScroll();
+  await page.getByRole("radio", { name: "Count", exact: true }).check({ force: true });
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await page.getByText("15", { exact: true }).waitFor();
+  await capture("browse-count");
+  process.stdout.write("Browse, filtered find, paging and count passed\n");
+
   const pairUrl = (await requestFixture("pair")).url;
   const pairCode = new URLSearchParams(new URL(pairUrl).hash.slice(1)).get("pair");
   const paired = await fetch(`${origin}/api/session`, {
@@ -666,7 +707,7 @@ try {
   if (process.env.RUNNEL_UI_EVIDENCE)
     writeFileSync(process.env.RUNNEL_UI_EVIDENCE, `${JSON.stringify(evidence, null, 2)}\n`);
   process.stdout.write(
-    `${JSON.stringify(evidence, null, 2)}\nInstalled browser pairing, add, test, replace, rename, remove, activity, settings, hostile-origin isolation, URI redaction, idle and server stop passed\n`
+    `${JSON.stringify(evidence, null, 2)}\nInstalled browser pairing, add, test, replace, rename, remove, activity, browse, settings, hostile-origin isolation, URI redaction, idle and server stop passed\n`
   );
 } catch (error) {
   if (page && process.env.RUNNEL_UI_SCREENSHOT)

@@ -56,7 +56,7 @@ export function mongoFailure(error: unknown): WorkerResult {
 
 export function createMongoProvider(pool: MongoPool): Provider & {
   nativeQuery(
-    request: Extract<QueryOperation, { operation: "find" | "aggregate" }>,
+    request: Extract<QueryOperation, { operation: "aggregate" }>,
     resolve: () => Promise<ProviderDatabase>,
     signal?: AbortSignal
   ): Promise<WorkerResult>;

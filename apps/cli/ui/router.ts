@@ -4,6 +4,7 @@ export type Route =
   | { name: "overview" }
   | { name: "connection"; env: string; conn: string }
   | { name: "add"; env: string | null }
+  | { name: "browse" }
   | { name: "activity" }
   | { name: "settings" };
 
@@ -30,6 +31,7 @@ export const route = createMemo<Route>(() => {
   const [p = "/", q = ""] = path().split("?");
   const parts = p.split("/").filter(Boolean).map(decode);
   if (parts[0] === "add") return { name: "add", env: new URLSearchParams(q).get("env") };
+  if (parts[0] === "browse") return { name: "browse" };
   if (parts[0] === "activity") return { name: "activity" };
   if (parts[0] === "settings") return { name: "settings" };
   if (parts[0] === "c" && parts[1] && parts[2])
@@ -39,6 +41,7 @@ export const route = createMemo<Route>(() => {
 
 export const href = {
   overview: () => "#/",
+  browse: () => "#/browse",
   activity: () => "#/activity",
   settings: () => "#/settings",
   add: (env?: string) => (env ? `#/add?env=${encodeURIComponent(env)}` : "#/add"),

@@ -8,6 +8,7 @@ import * as management from "./management.js";
 import { connectionHost, registerConnection } from "./registration.js";
 import { credentialStore } from "./secrets.js";
 import { configurationView, setSettings } from "./settings.js";
+import { type BrowseRequest, browseError, browseOperation, browseResult } from "./ui-browse.js";
 import { type ManagerOperation, managerError } from "./ui-protocol.js";
 
 export type ManagerDependencies = {
@@ -122,6 +123,24 @@ const transient = new Set([
   "WorkerStopped",
   "DaemonStopping",
 ]);
+
+/** Read-only data browsing through the same provider operations and bounds as the CLI. */
+export async function managerBrowse(
+  directory: string,
+  input: BrowseRequest,
+  signal: AbortSignal,
+  dependencies: ManagerDependencies
+) {
+  const execute = dependencies.execute ?? executeWithDaemon;
+  if (input.action === "databases") {
+    // Queries name only known databases, so listing them refreshes what the catalog knows.
+    const result = await management.inspectConnection(directory, input, true, signal, execute);
+    return result.ok
+      ? { ok: true as const, data: result.data }
+      : { ok: false as const, error: browseError(result.error.code) };
+  }
+  return browseResult(input, await execute(directory, browseOperation(input), signal));
+}
 
 /** Thin HTTP adapter over the same application operations used by the terminal. */
 export async function managerOperation(
