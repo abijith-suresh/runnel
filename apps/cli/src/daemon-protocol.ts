@@ -42,6 +42,7 @@ const responseSchema = Schema.Union([
         pid: positive,
         version: text,
         protocol: Schema.optionalKey(positive),
+        rssBytes: Schema.optionalKey(positive),
         worker: Schema.Struct({
           state: Schema.Literals(["idle", "running", "stopped", "stopping", "restarting"]),
           pid: Schema.optionalKey(positive),

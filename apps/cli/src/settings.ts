@@ -9,12 +9,15 @@ export const settingsLimits = {
   idleTimeoutMs: { minimum: 0, maximum: 2147483647 },
   poolIdleTimeoutMs: { minimum: 0, maximum: 2147483647 },
   scriptTimeoutMs: { minimum: 0, maximum: scriptMaximumTimeoutMs },
+  historyLimit: { minimum: 10, maximum: 1000 },
 } as const;
 export const settingsApplication = {
   idleTimeoutMs: "next-server-start",
   poolIdleTimeoutMs: "next-server-start",
   scriptTimeoutMs: "next-script-without-timeout-override",
   historyEnabled: "next-submitted-operation",
+  historyLimit: "next-submitted-operation",
+  theme: "manager",
 } as const;
 const integer = (maximum: number) =>
   Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum }));
@@ -23,13 +26,23 @@ const patchSchema = Schema.Struct({
   poolIdleTimeoutMs: Schema.optionalKey(integer(settingsLimits.poolIdleTimeoutMs.maximum)),
   scriptTimeoutMs: Schema.optionalKey(integer(settingsLimits.scriptTimeoutMs.maximum)),
   historyEnabled: Schema.optionalKey(Schema.Boolean),
+  historyLimit: Schema.optionalKey(
+    Schema.Number.check(
+      Schema.isInt(),
+      Schema.isBetween({
+        minimum: settingsLimits.historyLimit.minimum,
+        maximum: settingsLimits.historyLimit.maximum,
+      })
+    )
+  ),
+  theme: Schema.optionalKey(Schema.Literals(["system", "dark", "light"])),
 });
 export type SettingsPatch = typeof patchSchema.Type;
 export type SettingsError = { readonly code: "SettingsInvalid"; readonly message: string };
 const invalid = (): SettingsError => ({
   code: "SettingsInvalid",
   message:
-    "Supply at least one supported setting: integer idleTimeoutMs 0-2147483647, integer poolIdleTimeoutMs 0-2147483647, integer scriptTimeoutMs 0-2147483547, or boolean historyEnabled. Unknown settings are rejected.",
+    "Supply at least one supported setting: integer idleTimeoutMs 0-2147483647, integer poolIdleTimeoutMs 0-2147483647, integer scriptTimeoutMs 0-2147483547, boolean historyEnabled, integer historyLimit 10-1000, or theme system, dark or light. Unknown settings are rejected.",
 });
 
 function settingsView(catalog: Catalog) {
@@ -39,6 +52,8 @@ function settingsView(catalog: Catalog) {
       poolIdleTimeoutMs: catalog.settings.poolIdleTimeoutMs ?? 300000,
       scriptTimeoutMs: catalog.settings.scriptTimeoutMs,
       historyEnabled: catalog.settings.historyEnabled ?? true,
+      historyLimit: catalog.settings.historyLimit ?? 1000,
+      theme: catalog.settings.theme ?? "system",
     },
     limits: settingsLimits,
     applies: settingsApplication,

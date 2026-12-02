@@ -36,7 +36,8 @@
   /* Text. */
   --rn-fg: light-dark(#18181b, #ededef);
   --rn-fg-muted: light-dark(#5f5f68, #a1a1aa);
-  --rn-fg-subtle: light-dark(#8a8a93, #71717a);
+  /* At least 4.5:1 on bg, surface and raised in both themes: it is used for small text. */
+  --rn-fg-subtle: light-dark(#6e6e77, #85858e);
 
   /* Primary action: the text colour, inverted. */
   --rn-primary: light-dark(#18181b, #ededef);
@@ -50,10 +51,11 @@
   /* Status. */
   --rn-success: light-dark(#14883e, #3ecf72);
   --rn-success-soft: light-dark(rgb(20 136 62 / 0.1), rgb(62 207 114 / 0.12));
-  --rn-danger: light-dark(#d42a32, #f2555a);
-  --rn-danger-hover: light-dark(#b8222a, #ff6a6f);
+  /* Light danger stays at least 4.5:1 on danger-soft over any surface. */
+  --rn-danger: light-dark(#c0242c, #f2555a);
+  --rn-danger-hover: light-dark(#a51d24, #ff6a6f);
   --rn-danger-fg: #ffffff;
-  --rn-danger-soft: light-dark(rgb(212 42 50 / 0.08), rgb(242 85 90 / 0.12));
+  --rn-danger-soft: light-dark(rgb(192 36 44 / 0.08), rgb(242 85 90 / 0.12));
   --rn-warning: light-dark(#a46400, #e9a23b);
   --rn-warning-soft: light-dark(rgb(164 100 0 / 0.1), rgb(233 162 59 / 0.12));
 

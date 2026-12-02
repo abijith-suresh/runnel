@@ -25,6 +25,7 @@ const messages = {
   EnvironmentNotFound: "The named environment is not configured.",
   ConnectionNotFound: "The named connection is not configured in this environment.",
   ConnectionChanged: "The connection changed. Retry with its current registration.",
+  ConnectionNameConflict: "That name is already in use.",
   SecretInvalid: "The connection URI is empty or exceeds the 16 KiB input limit.",
   AuthenticationFailed:
     "MongoDB rejected the replacement credentials. The connection was not changed.",
@@ -150,22 +151,26 @@ export async function removeConnection(
 export async function removeEnvironment(
   directory: string,
   env: string,
-  secrets: Secrets = credentialStore()
+  secrets: Secrets = credentialStore(),
+  expectedRevision?: string
 ): Promise<ManagementResult<{ env: string }>> {
   let obsolete: readonly string[] = [];
   const result = await run(
     Effect.gen(function* () {
       if (!isCatalogName(env)) return yield* Effect.fail(error("ManagementInvalid"));
-      yield* updateCatalog(directory, (catalog) =>
-        Effect.gen(function* () {
-          const current = yield* environment(catalog, env);
-          obsolete = [
-            ...new Set(Object.values(current.connections).map((entry) => entry.secretRef)),
-          ];
-          const environments = { ...catalog.environments };
-          delete environments[env];
-          return { ...catalog, environments };
-        })
+      yield* updateCatalog(
+        directory,
+        (catalog) =>
+          Effect.gen(function* () {
+            const current = yield* environment(catalog, env);
+            obsolete = [
+              ...new Set(Object.values(current.connections).map((entry) => entry.secretRef)),
+            ];
+            const environments = { ...catalog.environments };
+            delete environments[env];
+            return { ...catalog, environments };
+          }),
+        expectedRevision
       );
       return { env };
     })
@@ -175,6 +180,64 @@ export async function removeEnvironment(
   for (const reference of obsolete)
     warning = (await cleanObsoleteSecret(directory, reference, secrets)) ?? warning;
   return warning ? { ...result, warning } : result;
+}
+
+/** Rename keeps the stored credential reference; only catalog keys change. */
+export async function renameConnection(
+  directory: string,
+  input: ConnectionTarget & { readonly name: string },
+  expectedRevision?: string
+): Promise<ManagementResult<ConnectionTarget>> {
+  return run(
+    Effect.gen(function* () {
+      if (![input.env, input.connection, input.name].every(isCatalogName))
+        return yield* Effect.fail(error("ManagementInvalid"));
+      yield* updateEnvironment(
+        directory,
+        input.env,
+        (current) =>
+          Effect.gen(function* () {
+            const connection = yield* connectionIn(current, input.connection);
+            if (input.name === input.connection) return current;
+            if (Object.hasOwn(current.connections, input.name))
+              return yield* Effect.fail(error("ConnectionNameConflict"));
+            const connections = { ...current.connections, [input.name]: connection };
+            delete connections[input.connection];
+            return { ...current, connections };
+          }),
+        expectedRevision
+      );
+      return { env: input.env, connection: input.name };
+    })
+  );
+}
+
+export async function renameEnvironment(
+  directory: string,
+  input: { readonly env: string; readonly name: string },
+  expectedRevision?: string
+): Promise<ManagementResult<{ env: string }>> {
+  return run(
+    Effect.gen(function* () {
+      if (![input.env, input.name].every(isCatalogName))
+        return yield* Effect.fail(error("ManagementInvalid"));
+      yield* updateCatalog(
+        directory,
+        (catalog) =>
+          Effect.gen(function* () {
+            const current = yield* environment(catalog, input.env);
+            if (input.name === input.env) return catalog;
+            if (Object.hasOwn(catalog.environments, input.name))
+              return yield* Effect.fail(error("ConnectionNameConflict"));
+            const environments = { ...catalog.environments, [input.name]: current };
+            delete environments[input.env];
+            return { ...catalog, environments };
+          }),
+        expectedRevision
+      );
+      return { env: input.name };
+    })
+  );
 }
 
 type Inspection = { readonly ok: true } | { readonly ok: false; readonly error: ManagementError };

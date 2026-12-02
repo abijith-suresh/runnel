@@ -194,6 +194,8 @@ try {
   const context = await browser.newContext();
   page = await context.newPage();
   let expectedAbortedResponse = false;
+  // A failed connection test answers 400, which Chromium logs as a failed resource.
+  let expectedFailedTests = 0;
   const failures = [],
     consoleErrors = [],
     responses = [];
@@ -204,6 +206,8 @@ try {
     if (message.type() === "error") {
       if (expectedAbortedResponse && message.text().includes("net::ERR_FAILED"))
         expectedAbortedResponse = false;
+      else if (expectedFailedTests > 0 && message.text().includes("status of 400"))
+        expectedFailedTests--;
       else consoleErrors.push(message.text());
     }
   });
@@ -212,217 +216,179 @@ try {
   });
   const loadStart = performance.now();
   await page.goto(ready.url);
-  await page
-    .getByRole("heading", { name: /connections|environments/i })
-    .first()
-    .waitFor();
+  await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
   const firstPageMs = performance.now() - loadStart;
+  // The one-time code leaves the address bar; nothing is kept in cookies or storage.
   assert.equal(new URL(page.url()).hash, "");
   assert.equal((await context.cookies()).length, 0);
-  assert.deepEqual(
-    await page.evaluate(() => [Object.keys(localStorage), Object.keys(sessionStorage)]),
-    [[], []]
-  );
+  const storage = () =>
+    page.evaluate(() => [Object.keys(localStorage), Object.keys(sessionStorage)]);
+  assert.deepEqual(await storage(), [[], []]);
+  await page.getByText("No connections", { exact: true }).waitFor();
   process.stdout.write("Browser paired with installed manager\n");
   const initial = await sample("open-manager-no-database");
   assert.equal(initial.reads, 0);
   assert.equal(initial.writes, 0);
   assert.equal(initial.inspections, 0);
   assert.equal(initial.daemonPids.length, 0);
+
+  const shots = process.env.RUNNEL_UI_SCREENSHOT;
+  const shot = (name) => shots?.replace(/\.png$/, `-${name}.png`);
+  const sizes = [
+    { width: 1280, height: 800 },
+    { width: 390, height: 844 },
+  ];
+  // Every screen in both themes at desktop and phone width, with the theme following the OS.
+  async function capture(name, open) {
+    if (!shots) return;
+    for (const button of await page.getByRole("button", { name: "Dismiss" }).all())
+      await button.click().catch(() => undefined);
+    await page.getByRole("button", { name: "Dismiss" }).first().waitFor({ state: "detached" });
+    for (const colorScheme of ["dark", "light"])
+      for (const size of sizes) {
+        await page.emulateMedia({ colorScheme });
+        await page.setViewportSize(size);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        if (open) await open(size);
+        await page.screenshot({
+          path: shot(`${name}-${colorScheme}-${size.width}`),
+          animations: "disabled",
+        });
+        if (open) {
+          await page.keyboard.press("Escape");
+          await page.getByRole("dialog").waitFor({ state: "detached" });
+          await page.getByRole("menu").waitFor({ state: "detached" });
+        }
+      }
+    await page.setViewportSize({ width: 1280, height: 800 });
+  }
+  // No screen may scroll sideways, at any width.
+  async function noSideScroll() {
+    for (const width of [1440, 1280, 768, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        true,
+        `Horizontal scroll at ${width}px on ${page.url()}`
+      );
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+  }
+  await capture("connections-empty");
+
+  // Settings: idle pool close, server idle exit, history size, theme. Saved on commit. The
+  // short server idle is fixture-only; it applies from the next server start.
+  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
+  await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  const idle = page.getByLabel("Stop server when idle for", { exact: true });
+  await idle.fill(String(databaseIdleMs / 60000));
+  await idle.press("Enter");
+  const history = page.getByLabel("History size", { exact: true });
+  await history.fill("200");
+  await history.press("Enter");
+  await page.getByText("Dark", { exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+  await page.getByText("System", { exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "system");
+  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
+  process.stdout.write("Settings passed\n");
+
+  // Add: a new environment with its first connection. Saving opens it and tests it.
   const uri =
     "mongodb://synthetic:private-browser-value@fixture.invalid/accounts?authSource=authentication";
-  if (process.env.RUNNEL_UI_SCREENSHOT) {
-    await page.screenshot({
-      path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, "-empty.png"),
-      fullPage: true,
-    });
-    await page.getByRole("button", { name: "Add your first environment" }).focus();
-    await page.screenshot({
-      path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, "-focus.png"),
-    });
-  }
-  await page.getByRole("button", { name: "Add your first environment" }).click();
-  if (process.env.RUNNEL_UI_SCREENSHOT)
-    await page.screenshot({
-      path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, "-register-dialog.png"),
-    });
-  await page.getByLabel("Environment name", { exact: true }).fill("local");
-  await page.getByLabel("MongoDB URI", { exact: true }).fill(uri);
-  let releaseSave, mutationSent;
-  const sent = new Promise((resolve) => {
-    mutationSent = resolve;
-  });
-  await page.route("**/api/operation", async (route) => {
-    if (route.request().postDataJSON().action === "registerEnvironment") {
-      mutationSent();
-      await new Promise((resolve) => {
-        releaseSave = resolve;
-      });
-    }
-    await route.continue();
-  });
-  await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
-  await sent;
-  if (process.env.RUNNEL_UI_SCREENSHOT)
-    await page.screenshot({
-      path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, "-saving.png"),
-    });
-  assert.equal(await page.getByLabel("MongoDB URI", { exact: true }).inputValue(), "");
-  releaseSave();
-  await page.getByText("local", { exact: true }).first().waitFor();
-  await page.getByRole("button", { name: "Test connection", exact: true }).first().waitFor();
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
-  await page.unroute("**/api/operation");
+  await page.getByRole("link", { name: "Add connection" }).first().click();
+  await page.getByRole("heading", { name: "Add connection", exact: true }).waitFor();
+  await page.getByLabel("New environment name").fill("work");
+  const secret = page.getByLabel("Connection string", { exact: true });
+  await secret.fill(uri);
+  assert.equal(await secret.getAttribute("type"), "password");
+  assert.equal(await page.getByLabel("Name", { exact: true }).inputValue(), "fixture");
+  await page.getByLabel("Name", { exact: true }).fill("atlas");
+  await capture("add-connection");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("heading", { name: "atlas", exact: true }).waitFor();
+  await page.getByText("OK", { exact: true }).waitFor();
+  await page.getByText("accounts", { exact: true }).waitFor();
+  await page.getByText("reports", { exact: true }).waitFor();
   assert.equal(await page.locator('input[type="password"]').count(), 0);
-  const saved = await sample("offline-registration");
+  const saved = await sample("save-and-test");
   assert.equal(saved.writes, 1);
-  assert.equal(saved.reads, 0);
-  assert.equal(saved.inspections, 0);
-  assert.equal(saved.daemonPids.length, 0);
+  assert.equal(saved.inspections, 1);
   assert(
     !readFileSync(join(consumer, "browser-catalog/catalog.json"), "utf8").includes(
       "private-browser-value"
     )
   );
+  process.stdout.write("Add and test-on-save passed\n");
+
+  // A reload drops the in-memory session; only a fresh one-time link opens a new one.
   await page.reload();
-  await page.getByRole("heading", { name: "A fresh link, please.", exact: true }).waitFor();
-  const freshUrl = (await requestFixture("pair")).url;
-  await page.goto(freshUrl);
-  await page.getByRole("button", { name: "Test connection", exact: true }).first().waitFor();
+  await page.getByRole("heading", { name: "Open a new link", exact: true }).waitFor();
+  await page.goto((await requestFixture("pair")).url);
+  await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
   assert.equal(new URL(page.url()).hash, "");
   const unpaired = await context.newPage();
   await unpaired.goto(origin);
-  await unpaired.getByRole("heading", { name: "A fresh link, please.", exact: true }).waitFor();
+  await unpaired.getByRole("heading", { name: "Open a new link", exact: true }).waitFor();
   await unpaired.close();
-  process.stdout.write("Offline registration and refresh pairing passed\n");
-  // Advanced management uses the same catalog operations; none implicitly tests MongoDB.
-  await page.getByRole("button", { name: "Add advanced connection" }).click();
-  await page.getByLabel("Connection name", { exact: true }).fill("reporting");
+
+  // A second connection in the existing environment; its test fails and says why.
+  expectedFailedTests = 1;
+  await page.getByRole("link", { name: "Add connection" }).first().click();
+  assert.equal(await page.getByRole("radio", { name: "work" }).isChecked(), true);
   await page
-    .getByLabel("MongoDB URI", { exact: true })
-    .fill("mongodb://synthetic:advanced-browser-value@fixture.invalid/reports");
-  await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
-  assert.equal((await requestFixture("stats")).stats.inspections, 0);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByLabel(/^Idle shutdown/).fill(String(databaseIdleMs));
-  await page.getByLabel(/^Script timeout/).fill("12345");
-  await page.getByRole("button", { name: "Save settings", exact: true }).click();
-  await page.getByText("Settings saved.", { exact: true }).waitFor();
-  await page.evaluate(() => window.scrollTo(0, 0));
-  if (process.env.RUNNEL_UI_SCREENSHOT)
-    await page.screenshot({
-      path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, "-settings.png"),
-      fullPage: true,
+    .getByLabel("Connection string", { exact: true })
+    .fill("mongodb://synthetic:second-browser-value@unreachable.invalid/reports");
+  assert.equal(await page.getByLabel("Name", { exact: true }).inputValue(), "unreachable");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("heading", { name: "unreachable", exact: true }).waitFor();
+  await page.getByText("Failed", { exact: true }).waitFor();
+  await page.getByText("DatabaseUnavailable", { exact: true }).waitFor();
+  await capture("connection-failed");
+  process.stdout.write("Failed test shows its error code\n");
+
+  // Test again from the table's row menu.
+  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
+  await page.getByRole("button", { name: "Actions for atlas", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Test", exact: true }).click();
+  await page.getByRole("row", { name: /atlas/ }).getByText("OK", { exact: true }).waitFor();
+  assert.equal((await requestFixture("stats")).stats.inspections, 3);
+
+  // Replace credential: checked against the server first, then stored.
+  await page.getByRole("link", { name: "atlas", exact: true }).click();
+  await page.getByRole("heading", { name: "atlas", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Replace credential", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByLabel("Connection string", { exact: true })
+    .fill("mongodb://synthetic:replacement-browser-value@replaced.invalid/accounts");
+  await page.getByRole("dialog").getByRole("button", { name: "Replace", exact: true }).click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.getByText("Credential replaced", { exact: true }).waitFor();
+  await page.getByText("replaced.invalid", { exact: true }).waitFor();
+  await page.getByText("Not tested", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Test", exact: true }).click();
+  await page.getByText("OK", { exact: true }).waitFor();
+  process.stdout.write("Replace credential passed\n");
+
+  // Rename the connection from its page; the address follows.
+  await page.getByRole("button", { name: "Rename", exact: true }).click();
+  await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("atlas-main");
+  await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
+  await page.getByRole("heading", { name: "atlas-main", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#/c/work/atlas-main");
+  await capture("connection");
+  for (const [name, button] of [
+    ["dialog-rename", "Rename"],
+    ["dialog-remove", "Remove"],
+    ["dialog-replace", "Replace credential"],
+  ])
+    await capture(name, async () => {
+      await page.getByRole("button", { name: button, exact: true }).first().click();
+      await page.getByRole("dialog").waitFor();
     });
-  // Capture every configuration dialog at desktop and phone widths without submitting it.
-  for (const size of [
-    { width: 1280, height: 800 },
-    { width: 390, height: 844 },
-  ]) {
-    await page.setViewportSize(size);
-    await page.getByRole("button", { name: "Environments", exact: true }).click();
-    for (const [label, trigger] of [
-      ["register", "+ Add environment"],
-      ["connection", "Add advanced connection"],
-      ["rotate", "Replace credential"],
-      ["remove-connection", "Remove"],
-    ]) {
-      await page.getByRole("button", { name: trigger, exact: true }).first().click();
-      if (process.env.RUNNEL_UI_SCREENSHOT)
-        await page.screenshot({
-          path: process.env.RUNNEL_UI_SCREENSHOT.replace(
-            /\.png$/,
-            `-${size.width}-dialog-${label}.png`
-          ),
-        });
-      await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
-    }
-    await page.getByRole("button", { name: "Runtime", exact: true }).click();
-    await page.getByRole("button", { name: "Stop manager", exact: true }).click();
-    if (process.env.RUNNEL_UI_SCREENSHOT)
-      await page.screenshot({
-        path: process.env.RUNNEL_UI_SCREENSHOT.replace(
-          /\.png$/,
-          `-${size.width}-dialog-stop-manager.png`
-        ),
-      });
-    await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
-  }
-  // The navigation must remain in the document flow through scrolling and at each width.
-  for (const size of [
-    { width: 1440, height: 900 },
-    { width: 1280, height: 800 },
-    { width: 768, height: 1024 },
-    { width: 390, height: 844 },
-  ]) {
-    await page.setViewportSize(size);
-    for (const name of ["Environments", "Settings", "Runtime"]) {
-      await page.getByRole("button", { name, exact: true }).click();
-      await page.evaluate(() => window.scrollTo(0, 0));
-      const layout = await page.locator(".sidebar").evaluate((el) => {
-        const rect = el.getBoundingClientRect();
-        return {
-          top: rect.top,
-          left: rect.left,
-          width: rect.width,
-          position: getComputedStyle(el).position,
-          scrollWidth: document.documentElement.scrollWidth,
-          viewport: innerWidth,
-        };
-      });
-      assert.equal(layout.top, 0);
-      assert.equal(layout.left, 0);
-      assert.equal(layout.position, "static");
-      assert.equal(layout.scrollWidth <= layout.viewport, true);
-      const brandTop = await page
-        .locator(".brand")
-        .evaluate((el) => el.getBoundingClientRect().top);
-      assert.equal(Math.round(brandTop), size.width > 850 ? 24 : 12);
-      process.stdout.write(
-        `Layout ${size.width} ${name} top: ${JSON.stringify({ ...layout, brandTop, scrollY: await page.evaluate(() => scrollY) })}\n`
-      );
-      if (process.env.RUNNEL_UI_SCREENSHOT)
-        await page.screenshot({
-          path: process.env.RUNNEL_UI_SCREENSHOT.replace(
-            /\.png$/,
-            `-${size.width}-${name.toLowerCase()}.png`
-          ),
-          fullPage: true,
-        });
-      assert.equal(await page.evaluate(() => scrollY), 0);
-      assert.equal(
-        Math.round(await page.locator(".brand").evaluate((el) => el.getBoundingClientRect().top)),
-        size.width > 850 ? 24 : 12
-      );
-      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-      const scrollMeasurement = await page
-        .locator(".sidebar-inner")
-        .evaluate((el) => ({ top: el.getBoundingClientRect().top, scrollY }));
-      if (size.width > 850 && scrollMeasurement.scrollY > 24)
-        assert.equal(Math.round(scrollMeasurement.top), 24);
-      process.stdout.write(
-        `Layout ${size.width} ${name} scroll: ${JSON.stringify(scrollMeasurement)}\n`
-      );
-      if (process.env.RUNNEL_UI_SCREENSHOT && size.width >= 1280)
-        await page.screenshot({
-          path: process.env.RUNNEL_UI_SCREENSHOT.replace(
-            /\.png$/,
-            `-${size.width}-${name.toLowerCase()}-scrolled.png`
-          ),
-        });
-      assert.equal(
-        await page
-          .locator(".sidebar")
-          .evaluate((el) => Math.abs(el.getBoundingClientRect().top + scrollY) < 1),
-        true
-      );
-    }
-  }
-  await page.setViewportSize({ width: 1280, height: 720 });
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  // Lose a response after the server has committed. The page must report uncertainty,
-  // make no automatic replay, and recover the committed value through a read.
+
+  // A lost response is reported, never replayed, and the page reloads what was committed.
   let lostResponseCalls = 0;
   expectedAbortedResponse = true;
   await page.route("**/api/operation", async (route) => {
@@ -430,43 +396,61 @@ try {
     await route.fetch({ maxRetries: 0 });
     await route.abort("failed");
   });
-  await page.getByLabel(/^Script timeout/).fill("12346");
-  await page.getByRole("button", { name: "Save settings", exact: true }).click();
-  await page.getByRole("alert").filter({ hasText: "If the response was lost" }).waitFor();
-  if (process.env.RUNNEL_UI_SCREENSHOT)
-    await page.screenshot({
-      path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, "-error.png"),
-      fullPage: true,
-    });
-  await pause(500);
+  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
+  await page.getByRole("button", { name: "Actions for environment work", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Rename environment", exact: true }).click();
+  await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("office");
+  await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByText(/No response from the server/)
+    .waitFor();
+  await pause(300);
   assert.equal(lostResponseCalls, 1);
   await page.unroute("**/api/operation");
-  await page.getByRole("button", { name: /Refresh/ }).click();
-  await page
-    .getByText("Configuration and status refreshed. No database connection was opened.", {
-      exact: true,
-    })
-    .waitFor();
-  assert.equal(await page.getByLabel(/^Script timeout/).inputValue(), "12346");
-  assert.equal((await requestFixture("stats")).stats.inspections, 0);
-  await page.getByRole("button", { name: "Environments", exact: true }).click();
-  if (process.env.RUNNEL_UI_SCREENSHOT) {
-    await page.screenshot({
-      path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, "-environments.png"),
-      fullPage: true,
-    });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.screenshot({
-      path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, "-mobile.png"),
-      fullPage: true,
-    });
-    assert.equal(
-      await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
-      false
-    );
-    await page.setViewportSize({ width: 1280, height: 720 });
-  }
-  process.stdout.write("Advanced catalog, settings and lost response recovery passed\n");
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Actions for environment office", exact: true }).waitFor();
+  // And a normal rename back.
+  await page.getByRole("button", { name: "Actions for environment office", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Rename environment", exact: true }).click();
+  await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("work");
+  await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Actions for environment work", exact: true }).waitFor();
+  process.stdout.write("Rename and lost-response recovery passed\n");
+  // Keyboard focus on a row draws a ring around the whole row.
+  await page.keyboard.press("Tab");
+  const rowLink = page.getByRole("link", { name: "atlas-main", exact: true });
+  await rowLink.focus();
+  assert.deepEqual(
+    await rowLink.evaluate((el) => {
+      const ring = getComputedStyle(el, "::after");
+      return [el.matches(":focus-visible"), ring.outlineStyle, ring.outlineWidth];
+    }),
+    [true, "solid", "2px"]
+  );
+  await rowLink.blur();
+  await capture("connections");
+  await capture("menu", async () => {
+    await page.getByRole("button", { name: "Actions for atlas-main", exact: true }).click();
+    await page.getByRole("menu").waitFor();
+  });
+  await noSideScroll();
+
+  // Activity lists agent operations by name.
+  await requestFixture("history");
+  await page.getByRole("link", { name: "Activity", exact: true }).first().click();
+  await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
+  await page.getByText("aggregate", { exact: true }).waitFor();
+  await page.getByText("DatabaseUnavailable", { exact: true }).waitFor();
+  await capture("activity");
+  await noSideScroll();
+
+  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
+  await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  await noSideScroll();
+  process.stdout.write("Activity passed\n");
+
   const pairUrl = (await requestFixture("pair")).url;
   const pairCode = new URLSearchParams(new URL(pairUrl).hash.slice(1)).get("pair");
   const paired = await fetch(`${origin}/api/session`, {
@@ -488,13 +472,16 @@ try {
   };
   const configuration = (await api("/api/configuration")).body;
   assert.equal(configuration.settings.idleTimeoutMs, databaseIdleMs);
-  assert.equal(configuration.environments[0].connections[1].name, "reporting");
-  await page.getByRole("button", { name: "Test connection", exact: true }).first().click();
-  await page
-    .getByText(/Connection test completed\./)
-    .first()
-    .waitFor();
-  process.stdout.write("Explicit installed worker test passed\n");
+  assert.equal(configuration.settings.historyLimit, 200);
+  assert.equal(configuration.settings.theme, "system");
+  assert.equal(
+    (await api("/api/operation", { action: "test", env: "work", connection: "atlas-main" })).status,
+    200
+  );
+  assert.deepEqual(
+    configuration.environments[0].connections.map((item) => item.name),
+    ["atlas-main", "unreachable"]
+  );
   const running = (await api("/api/status")).body;
   assert.equal(running.running, true);
   assert(running.worker.pid);
@@ -528,7 +515,7 @@ try {
       await fetch(`${target}/api/operation`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "stopManager" }),
+        body: JSON.stringify({ action: "stopServer" }),
       });
       return false;
     } catch {
@@ -543,127 +530,88 @@ try {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ action: "stopManager" }),
+    body: JSON.stringify({ action: "stopServer" }),
   });
   assert.equal(denied.status, 403);
   assert.equal(denied.headers.get("access-control-allow-origin"), null);
   await hostilePage.close();
   assert.equal((await api("/api/status")).status, 200);
-  await page.getByRole("button", { name: "Discover databases", exact: true }).first().click();
-  await page.getByText("Explicit database discovery completed.", { exact: true }).waitFor();
-  await page.getByRole("heading", { name: /Database discovery/ }).waitFor();
-  await page.getByRole("button", { name: "Replace credential", exact: true }).first().click();
+
+  // Back to a production idle, then a test starts the database server again so Settings
+  // shows its memory.
+  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
+  const idleAgain = page.getByLabel("Stop server when idle for", { exact: true });
+  await idleAgain.fill("30");
+  await idleAgain.press("Enter");
+  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
+  await page.getByRole("button", { name: "Actions for atlas-main", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Test", exact: true }).click();
   await page
-    .getByLabel("Replacement MongoDB URI", { exact: true })
-    .fill("mongodb://synthetic:replacement-browser-value@fixture.invalid/replaced");
-  await page.getByRole("button", { name: "Validate & replace", exact: true }).click();
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
-  await page
-    .getByText("Credential replaced after explicit live validation.", { exact: true })
+    .getByRole("row", { name: /atlas-main/ })
+    .getByText("OK", { exact: true })
     .waitFor();
-  await page.getByRole("button", { name: "Runtime", exact: true }).click();
-  for (const size of [
-    { width: 1280, height: 800 },
-    { width: 390, height: 844 },
-  ]) {
-    await page.setViewportSize(size);
-    await page.getByRole("button", { name: "Close database pools", exact: true }).click();
-    if (process.env.RUNNEL_UI_SCREENSHOT)
-      await page.screenshot({
-        path: process.env.RUNNEL_UI_SCREENSHOT.replace(
-          /\.png$/,
-          `-${size.width}-dialog-stop-daemon.png`
-        ),
-      });
-    await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
-  }
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.getByRole("button", { name: "Close database pools", exact: true }).click();
-  await page
-    .getByRole("dialog")
-    .getByRole("button", { name: "Close database pools", exact: true })
-    .click();
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
-  await page
-    .getByText("Database pools closed. The manager is still open.", { exact: true })
-    .waitFor();
-  assert.equal((await api("/api/status")).body.running, false);
+  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
+  await page.getByText(/^\d+ MB$/).waitFor();
+  assert.equal(await idleAgain.inputValue(), "30");
+  // A change made elsewhere shows in the open page's inputs once the page refreshes.
+  const before = (await api("/api/configuration")).body;
   assert.equal(
-    await page.evaluate(() => document.documentElement.outerHTML.includes("private-browser-value")),
+    (
+      await api("/api/operation", {
+        action: "settings",
+        patch: { historyLimit: 500 },
+        revision: before.revision,
+      })
+    ).status,
+    200
+  );
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForFunction(
+    () => document.getElementById("setting-historyLimit")?.value === "500"
+  );
+  await capture("settings");
+  if (shots) {
+    for (const colorScheme of ["dark", "light"]) {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.getByRole("button", { name: "Open navigation" }).click();
+      await page.getByRole("dialog").getByRole("link", { name: "Connections" }).waitFor();
+      await page.screenshot({
+        path: shot(`navigation-${colorScheme}-390`),
+        animations: "disabled",
+      });
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+  }
+
+  // Remove: a connection from its row menu, then one from its page. One confirmation each.
+  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
+  await page.getByRole("button", { name: "Actions for unreachable", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Remove", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.getByRole("link", { name: "unreachable", exact: true }).waitFor({ state: "detached" });
+  await page.getByRole("link", { name: "atlas-main", exact: true }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+  await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
+  await page.getByText("No connections", { exact: true }).first().waitFor();
+  assert.equal((await requestFixture("stats")).stats.removals, 3);
+  process.stdout.write("Remove passed\n");
+
+  assert.equal(
+    await page.evaluate(() => document.documentElement.outerHTML.includes("browser-value")),
     false
   );
-  assert(
-    !/private-browser-value|advanced-browser-value|replacement-browser-value/.test(
-      responses.join("")
-    )
-  );
-  assert(
-    !/private-browser-value|advanced-browser-value|replacement-browser-value/.test(output + errors)
-  );
-  assert.deepEqual(
-    await page.evaluate(() => [Object.keys(localStorage), Object.keys(sessionStorage)]),
-    [[], []]
-  );
+  assert(!/browser-value|synthetic:/.test(responses.join("")));
+  assert(!/browser-value/.test(output + errors));
+  assert.deepEqual(await storage(), [[], []]);
   assert.deepEqual([...requestedOrigins], [origin]);
   assert.deepEqual(failures, []);
   assert.deepEqual(consoleErrors, []);
-  if (process.env.RUNNEL_UI_SCREENSHOT)
-    await page.screenshot({ path: process.env.RUNNEL_UI_SCREENSHOT, fullPage: true });
-  if (process.env.RUNNEL_UI_SCREENSHOT) {
-    await page.getByRole("button", { name: "Environments", exact: true }).click();
-    const longName = "long_environment_name_for_layout_testing_12345678901234567890123";
-    for (const name of [longName, "development", "integration", "production", "staging"]) {
-      await page.getByRole("button", { name: "+ Add environment", exact: true }).click();
-      await page.getByLabel("Environment name", { exact: true }).fill(name);
-      await page
-        .getByLabel("MongoDB URI", { exact: true })
-        .fill("mongodb://synthetic:fixture@fixture.invalid/accounts");
-      await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
-      await page.getByRole("dialog").waitFor({ state: "hidden" });
-    }
-    await page.getByRole("button", { name: new RegExp(longName) }).click();
-    await page.getByRole("button", { name: "Add advanced connection" }).click();
-    await page
-      .getByLabel("Connection name", { exact: true })
-      .fill("long_connection_name_for_layout_testing_123456789012345678901234");
-    await page
-      .getByLabel("MongoDB URI", { exact: true })
-      .fill("mongodb://synthetic:fixture@fixture.invalid/accounts");
-    await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
-    await page.getByRole("dialog").waitFor({ state: "hidden" });
-    for (const size of [
-      { width: 1440, height: 900 },
-      { width: 1280, height: 800 },
-      { width: 768, height: 1024 },
-      { width: 390, height: 844 },
-    ]) {
-      await page.setViewportSize(size);
-      await page.evaluate(() => window.scrollTo(0, 0));
-      if (size.width <= 850) {
-        const picker = page.getByLabel("Selected environment");
-        assert.equal(await picker.inputValue(), longName);
-        assert.equal(await picker.locator("option").count(), 6);
-        await picker.selectOption("development");
-        assert.equal(await page.locator(".detail-heading h2").innerText(), "development");
-        await picker.selectOption(longName);
-        assert.equal(await picker.inputValue(), longName);
-        const nameDetails = page.locator(".detail-heading .object-name");
-        await nameDetails.locator("summary").click();
-        assert.equal(await nameDetails.locator("code").innerText(), longName);
-        await nameDetails.locator("summary").click();
-      }
-      assert.equal(
-        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-        true
-      );
-      await page.screenshot({
-        path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, `-${size.width}-dense.png`),
-        fullPage: true,
-      });
-    }
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.getByRole("button", { name: "Runtime", exact: true }).click();
-  }
+  assert.equal(expectedFailedTests, 0);
   if (process.env.RUNNEL_TASTE_INSPECTOR) {
     const inspectUrl = (await requestFixture("pair")).url;
     const inspector = spawn(
@@ -693,10 +641,13 @@ try {
   await sample("quiet-manager-before-idle-measurement");
   await pause(1000);
   await sample("quiet-manager-after-one-second");
+  // Stop server from Settings. One confirmation.
   const shutdownStart = performance.now();
-  await page.getByRole("button", { name: "Stop manager", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Stop manager", exact: true }).click();
-  await page.getByRole("heading", { name: "Manager stopped.", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
+  await page.getByRole("button", { name: "Stop server", exact: true }).click();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await page.getByRole("heading", { name: "Server stopped", exact: true }).waitFor();
+  await capture("server-stopped");
   await assert.rejects(() => fetch(`${origin}/api/status`));
   const shutdownMs = performance.now() - shutdownStart;
   await requestFixture("stats"); // Fixture harness remains to clean its owned daemon.
@@ -709,18 +660,18 @@ try {
     firstPageMs,
     managerShutdownMs: shutdownMs,
     methodology:
-      "Headless Chromium opens assets from a temporary installed tarball consumer. Manager, daemon and fake native-driver worker are separate owned Node processes; only explicit test starts the latter two. RSS is the OS working set per PID. Browser process count includes the OS descendant tree rooted at the Chromium browser PID, including Linux zygotes. CPU seconds are cumulative OS process time and Chromium SystemInfo time; manager CPU is also recorded from process.cpuUsage. Quiet samples are one second apart. The test harness and npm installer are excluded. Short platform-specific database idle setting is fixture-only; production default remains five minutes. Synthetic fake vault/provider only. Native Windows measurements are produced only by the Windows job.",
+      "Headless Chromium opens assets from a temporary installed tarball consumer. Manager, daemon and fake native-driver worker are separate owned Node processes; only a connection test starts the latter two. RSS is the OS working set per PID. Browser process count includes the OS descendant tree rooted at the Chromium browser PID, including Linux zygotes. CPU seconds are cumulative OS process time and Chromium SystemInfo time; manager CPU is also recorded from process.cpuUsage. Quiet samples are one second apart. The test harness and npm installer are excluded. Short platform-specific database idle setting is fixture-only; production default remains five minutes. Synthetic fake vault/provider only. Native Windows measurements are produced only by the Windows job.",
     samples,
   };
   if (process.env.RUNNEL_UI_EVIDENCE)
     writeFileSync(process.env.RUNNEL_UI_EVIDENCE, `${JSON.stringify(evidence, null, 2)}\n`);
   process.stdout.write(
-    `${JSON.stringify(evidence, null, 2)}\nInstalled browser pairing, offline registration, explicit worker access, hostile-origin isolation, URI redaction, idle and manager shutdown passed\n`
+    `${JSON.stringify(evidence, null, 2)}\nInstalled browser pairing, add, test, replace, rename, remove, activity, settings, hostile-origin isolation, URI redaction, idle and server stop passed\n`
   );
 } catch (error) {
   if (page && process.env.RUNNEL_UI_SCREENSHOT)
     await page
-      .screenshot({ path: process.env.RUNNEL_UI_SCREENSHOT, fullPage: true })
+      .screenshot({ path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, "-failure.png") })
       .catch(() => undefined);
   throw error;
 } finally {

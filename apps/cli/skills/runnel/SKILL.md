@@ -219,12 +219,11 @@ outcomes but cannot prove whether a write committed.
 
 ## Management
 
-Run `runnel ui` for the bundled loopback manager, or
-`runnel ui --open` to explicitly open its one-use browser pairing link. Agents
-continue using these CLI operations. Opening/refreshing the manager is offline;
-registration needs only an environment name and hidden URI. Explicit tests,
-discovery and credential replacement may contact MongoDB. No browser query or
-script editor is provided. Stop manager revokes browser sessions. Close database pools releases connections.
+Run `runnel ui` for the bundled loopback UI, or `runnel ui --open` to open its
+one-use browser pairing link. You can run it and hand the link to the human when
+they ask for help with setup. In the UI they add, test, rename and remove
+connections, replace credentials and change settings. Agents keep using these
+CLI operations. No browser query or script editor is provided.
 
 `runnel add ENV` asks a human for a connection string at one hidden terminal
 prompt. It saves the connection as `primary` without contacting MongoDB.

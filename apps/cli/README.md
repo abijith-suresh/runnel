@@ -393,38 +393,40 @@ method/path/schema/body/header/concurrency bounds. There is no CORS allowance;
 the page uses a restrictive content security policy. This is local-user session
 isolation, not protection against malware already running as your OS user.
 
-Connections needs only an environment name and hidden MongoDB URI to save. Save
-is offline and atomic through the same vault/catalog transaction as terminal
-registration. Additional connections can use their own names.
-Registration and refresh never test or enumerate databases. Stored URIs and
-secret references never appear in responses. Entered URIs are cleared on submit,
-cancel, navigation and session expiry; they are sent only in the bounded
-loopback JSON request body to the explicitly paired manager, then stored in the
-native OS vault. They do not enter URLs, logs, browser storage or error responses.
+The UI has three pages: Connections, Activity and Settings.
 
-Test connection and Discover databases explicitly use the registered
-target with existing operation deadlines and database-user permissions. Discovery
-is bounded to 1,000 names and may be denied even when other operations are allowed.
-No list permission is needed to save or use a known physical database. Replace
-credential explicitly validates the new URI with a bounded live ping before the
-atomic replacement. A denied ping alone does not reject valid credentials;
-authentication failures do. Runnel adds no read/write approval gate.
+**Connections** is one table grouped by environment, with each connection's
+provider, host and test status. Add connection takes an environment (an existing
+one or a new name), a masked connection string and a name suggested from the
+host. Saving stores the string in the OS vault through the same transaction as
+`runnel add`, opens the connection and tests it. A connection's page shows its
+status with Test, its known databases and Replace credential; Rename and Remove
+sit in its header and in each row's menu. Environments can be renamed or removed
+from their row's menu. Removing deletes the stored credentials after one
+confirmation. There is no default database or default connection.
 
-The Runtime page shows the server PID and database activity. Stop manager revokes
-sessions and closes the listener. Already-started credential and catalog commits
-can finish. Close database pools interrupts active and queued database work and
-keeps the manager open. The next database operation reopens the pools.
+The host is the only part of a connection string the UI shows. The server reads
+it from the vault once per credential and keeps it in memory. Stored strings and
+secret references never appear in responses. A typed string is sent only in the
+bounded loopback request that saves it and is cleared from the page afterwards.
 
-Browser sessions and pending login links keep the server available without
-keeping database pools alive. By default pools close after five minutes idle.
-The server exits after 30 minutes without a command or UI session.
+Test uses the registered target with the usual deadlines and database-user
+permissions, and updates the known databases. The last result is kept in memory
+by credential, so a rename keeps it and a replaced credential starts untested.
+Replace credential checks the new string with a live ping before the atomic
+replacement; authentication failures keep the old credential. Runnel adds no
+read/write approval gate.
+
+**Activity** lists recent agent operations by name and result. **Settings**
+covers closing idle pools, stopping the idle server, history size and theme, and
+shows the server's memory. Stop server ends the server and every session.
 
 Client disconnects cancel pre-commit validation; atomic credential/catalog commits
-can complete after a response is lost. The page never retries mutations. Refresh
-to inspect the saved state before retrying explicitly. Concurrent browser/CLI
-changes are checked against an opaque catalog revision inside the existing write
-lock, including credential-reference changes. A stale form receives a refresh
-error rather than overwriting newer state.
+can complete after a response is lost. The page never retries a change and
+reloads the list after every attempt. Changes are checked against an opaque
+catalog revision inside the existing write lock, so a stale page is refused
+rather than overwriting newer state. Refreshed known databases do not count as
+a change.
 
 On stop or reset, the server closes its MongoDB clients and asks the script
 process to close any native clients it holds. Script shutdown has a two-second

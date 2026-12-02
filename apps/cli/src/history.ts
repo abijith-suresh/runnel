@@ -189,7 +189,7 @@ export async function readHistory(directory: string): Promise<HistoryEntry[]> {
 export async function appendHistory(
   directory: string,
   input: HistoryEntry,
-  options: { waitForLock?: boolean } = {}
+  options: { waitForLock?: boolean; limit?: number } = {}
 ): Promise<void> {
   let release: (() => Promise<void>) | undefined;
   let temporary: string | undefined;
@@ -209,7 +209,8 @@ export async function appendHistory(
         compromised = true;
       },
     });
-    const entries = [...(await readEntries(path)), entry].slice(-historyMaximumEntries);
+    const limit = Math.min(options.limit ?? historyMaximumEntries, historyMaximumEntries);
+    const entries = [...(await readEntries(path)), entry].slice(-limit);
     const contents = `${JSON.stringify({ schemaVersion: 1, entries })}\n`;
     if (Buffer.byteLength(contents, "utf8") > historyMaximumBytes) throw new HistoryError();
     temporary = join(path, `.entries-${randomUUID()}.tmp`);
@@ -284,7 +285,13 @@ export function createOperationHistory(
           },
     };
     // History must not stall application results or graceful stop behind an external lock.
-    const saved = writes.then(() => appendHistory(directory, entry, { waitForLock: false }));
+    const limit = catalog.success.settings.historyLimit;
+    const saved = writes.then(() =>
+      appendHistory(directory, entry, {
+        waitForLock: false,
+        ...(limit === undefined ? {} : { limit }),
+      })
+    );
     writes = saved.catch(() => undefined);
     try {
       await saved;

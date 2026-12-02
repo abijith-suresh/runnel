@@ -149,6 +149,11 @@ test("retention evicts oldest entries and never exceeds entry or byte limits", a
   assert.equal(records[0]?.durationMs, 2000);
   assert.equal(records.at(-1)?.durationMs, 1);
   assert((await stat(path)).size < historyMaximumBytes);
+  // The history size setting trims to the newest entries on the next write.
+  await appendHistory(home, entry(3000), { limit: 10 });
+  const trimmed = await readHistory(home);
+  assert.equal(trimmed.length, 10);
+  assert.equal(trimmed[0]?.durationMs, 3000);
 });
 test("history refuses malformed records and retains corrupt files without exposing their contents", async (t) => {
   const { home, path } = await fixture(t);

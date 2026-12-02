@@ -115,6 +115,12 @@ export async function startInstalledFixture(options = {}) {
     secrets,
     execute: async (directory, operation, signal) => {
       stats.inspections++;
+      // A synthetic unreachable server, so the browser check can see a failed test.
+      if (operation.operation === "inspectConnection" && operation.connection === "unreachable")
+        return {
+          ok: false,
+          error: { code: "DatabaseUnavailable", message: "Synthetic unreachable server." },
+        };
       const currentStatus = await daemonCommand(directory, "status");
       if (!currentStatus.ok || !currentStatus.data.running) {
         if (daemon && daemon.exitCode === null && daemon.signalCode === null)
@@ -341,7 +347,13 @@ export async function installedHttpSmoke() {
         },
       });
     const uri = "mongodb://synthetic:never-echo-this@owned.invalid/accounts?authSource=auth";
-    const saved = await operation({ action: "registerEnvironment", env: "local", uri, revision });
+    const saved = await operation({
+      action: "registerConnection",
+      env: "local",
+      connection: "primary",
+      uri,
+      revision,
+    });
     assert.equal(saved.status, 200, saved.text);
     assert.equal(saved.json.ok, true, saved.text);
     assert.doesNotMatch(saved.text, /never-echo|secretRef|keyring:/);
@@ -393,6 +405,28 @@ export async function installedHttpSmoke() {
   );
 }
 
+/** Synthetic agent operations for the Activity screen; names only, as real history records. */
+async function syntheticHistory() {
+  const { appendHistory } = await module("history");
+  const now = Date.now();
+  const rows = [
+    ["find", "work", "atlas-main", { status: "success" }, 3],
+    ["aggregate", "work", "atlas-main", { status: "success" }, 4],
+    ["count", "work", "atlas-main", { status: "success" }, 6],
+    ["describe", "work", "unreachable", { status: "error", code: "DatabaseUnavailable" }, 31],
+    ["list", "work", "atlas-main", { status: "success" }, 52],
+    ["export", "work", "atlas-main", { status: "success" }, 55],
+  ];
+  for (const [operation, env, connection, outcome, minutes] of rows.reverse())
+    await appendHistory(home, {
+      timestamp: new Date(now - minutes * 60000).toISOString(),
+      durationMs: 12,
+      operation,
+      targets: { env, connection },
+      outcome,
+    });
+}
+
 if (process.env.RUNNEL_UI_FIXTURE_WORKER === "1") await fakeWorker();
 else if (process.argv[2] === "--daemon") await fakeDaemon();
 else if (process.argv[2] === "--serve") {
@@ -408,6 +442,8 @@ else if (process.argv[2] === "--serve") {
       process.send({ type: "stats", id: message.id, stats: manager.stats() });
     if (message.type === "pair")
       process.send({ type: "pair", id: message.id, url: manager.pairingUrl() });
+    if (message.type === "history")
+      void syntheticHistory().then(() => process.send({ type: "history", id: message.id }));
     if (message.type === "stop") void manager.cleanup().then(() => process.disconnect());
   });
   process.on("disconnect", () => void manager.cleanup());

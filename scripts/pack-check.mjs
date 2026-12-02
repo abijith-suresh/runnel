@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { installLocal, packageDirectory, packageName, readManifest } from "./local-install.mjs";
 import { runNpm as invokeNpm, parseNpmPackOutput } from "./npm-command.mjs";
 
@@ -80,6 +81,24 @@ try {
     [...files].some((file) => /^dist\/ui\/assets\/.+\.woff2$/.test(file)),
     "CLI manager fonts must be bundled offline"
   );
+  // The private UI kit is compiled into dist/ui; nothing in the package may import it.
+  for (const field of ["dependencies", "peerDependencies", "optionalDependencies"])
+    assert(
+      !Object.keys(manifest[field] ?? {}).some((name) => name.startsWith("@runnel/")),
+      `The CLI must not list a private @runnel package in ${field}`
+    );
+  const uiScripts = [...files].filter((file) => /^dist\/ui\/assets\/.+\.js$/.test(file));
+  for (const file of [...files].filter((name) => /\.(?:js|mjs|cjs|d\.ts)$/.test(name)))
+    assert(
+      !/["'`]@runnel\//.test(readFileSync(resolve(packageDirectory, file), "utf8")),
+      `${file} imports a private @runnel package`
+    );
+  const uiGzipBytes = uiScripts.reduce(
+    (total, file) => total + gzipSync(readFileSync(resolve(packageDirectory, file))).length,
+    0
+  );
+  process.stdout.write(`UI JavaScript: ${(uiGzipBytes / 1024).toFixed(1)} KiB gzipped\n`);
+  assert(uiGzipBytes < 120 * 1024, "The UI's gzipped JavaScript must stay near 100 KiB");
   assert(
     readFileSync(resolve(packageDirectory, manifest.bin.runnel), "utf8").startsWith(
       "#!/usr/bin/env node\n"
