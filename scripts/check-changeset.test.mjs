@@ -54,6 +54,14 @@ test("docs and site changes pass without a CLI changeset", (t) => {
   assert.equal(check(commit()).status, 0);
 });
 
+test("CLI test-only changes pass without a changeset", (t) => {
+  const { write, commit, check } = fixture(t);
+  write("apps/cli/test/server-operations.test.mts", "export {};\n");
+  assert.equal(check(commit()).status, 0);
+  write("apps/cli/src/server-operations.ts", "export {};\n");
+  assert.equal(check(commit()).status, 1);
+});
+
 test("bundled UI changes require a valid CLI note in the PR diff", (t) => {
   const { write, commit, check } = fixture(t);
   write("packages/ui/src/theme.css", "html { color: red; }\n");

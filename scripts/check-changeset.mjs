@@ -50,7 +50,9 @@ for (let index = 0; index < fields.length; index += 2) {
   changes.push({ status: fields[index], path: fields[index + 1] });
 }
 
-const cliChanges = changes.filter(({ path }) => cliPaths.test(path));
+const cliChanges = changes.filter(
+  ({ path }) => cliPaths.test(path) && !path.startsWith("apps/cli/test/")
+);
 const isVersionPr =
   HEAD_REF === "changeset-release/main" &&
   HEAD_REPO &&

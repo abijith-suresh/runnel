@@ -124,10 +124,11 @@ Choose patch for a compatible fix, minor for a compatible feature, or major
 for a breaking change. Write a short note for CLI users and commit the
 generated file under `.changeset/` with your change.
 
-PRs touching `apps/cli/`, the UI kit bundled with the CLI, or shared build and
-dependency inputs need a CLI changeset. Site-only and docs-only PRs outside the
-published package are exempt. Changesets consumes the notes and updates the
-CLI version, lockfile and changelog in its generated Version Packages PR.
+PRs touching `apps/cli/` outside `apps/cli/test/`, the UI kit bundled with the
+CLI, or shared build and dependency inputs need a CLI changeset. Site-only and
+docs-only PRs outside the published package are exempt. Changesets consumes
+the notes and updates the CLI version, lockfile and changelog in its generated
+Version Packages PR.
 
 The `Publish` workflow runs on pushes to `main`. Both channels use npm trusted
 publishing through GitHub OIDC. See the [npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers/).
