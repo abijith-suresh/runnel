@@ -1,0 +1,259 @@
+---
+import addDark from "../assets/screens/add-connection-dark.webp";
+import addLight from "../assets/screens/add-connection-light.webp";
+import connectionDark from "../assets/screens/connection-dark.webp";
+import connectionLight from "../assets/screens/connection-light.webp";
+import connectionsDark from "../assets/screens/connections-dark.webp";
+import connectionsLight from "../assets/screens/connections-light.webp";
+import CopyCommand from "../components/CopyCommand.astro";
+import Screen from "../components/Screen.astro";
+import "../styles/site.css";
+
+const install = "npm i -g @abijith-suresh/runnel@dev";
+const repo = "https://github.com/abijith-suresh/runnel";
+const description =
+  "A local CLI that gives coding agents named access to your databases. Connection strings stay in your OS credential store.";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0b" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <title>Runnel: database access for coding agents</title>
+    <meta name="description" content={description} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body class="antialiased">
+    <header class="border-b border-line">
+      <div class="shell flex h-14 items-center justify-between">
+        <a href="/" class="inline-flex items-center gap-2 font-mono text-md font-semibold tracking-tight" translate="no">
+          <svg viewBox="0 0 24 16" width="22" height="14" fill="none" stroke="var(--rn-accent)" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M1.5 4.5h6c3 0 3 7 6 7h9"></path></svg>
+          runnel
+        </a>
+        <a href={repo} class="inline-flex items-center gap-2 text-base text-fg-muted transition-colors hover:text-fg">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"></path></svg>
+          GitHub
+        </a>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero relative overflow-hidden border-b border-line">
+        <div class="shell flex flex-col gap-14 pt-20 pb-16 md:pt-28 lg:pb-24">
+          <div class="reveal flex max-w-[44rem] flex-col gap-6">
+            <p class="font-mono text-sm tracking-wide text-accent">MongoDB · local · open source</p>
+            <h1 class="text-[2.5rem] leading-[1.05] font-semibold tracking-[-0.035em] text-balance md:text-[3.5rem]">
+              Database access for coding agents, without the connection string.
+            </h1>
+            <p class="max-w-[46ch] text-lg leading-relaxed text-pretty text-fg-muted">
+              Register a connection once. Agents find it by name and query with native MongoDB filters and pipelines.
+            </p>
+            <div class="flex max-w-[28rem] flex-col gap-2">
+              <CopyCommand command={install} />
+              <p class="text-sm text-fg-subtle">Node 24.19 or newer. Linux, macOS and Windows.</p>
+            </div>
+          </div>
+          <div class="reveal reveal-late">
+            <Screen dark={connectionsDark} light={connectionsLight} alt="The Connections screen of the Runnel UI, listing two MongoDB connections in the work environment." eager />
+          </div>
+        </div>
+      </section>
+
+      <section class="border-b border-line" aria-labelledby="how">
+        <div class="shell py-20 md:py-24">
+          <h2 id="how" class="label">How it works</h2>
+          <ol class="mt-8 grid border-line md:grid-cols-3 md:divide-x md:divide-line md:border-y">
+            <li class="step">
+              <span class="step-n">01</span>
+              <h3 class="step-title">Install</h3>
+              <pre class="term"><span class="p">$</span> {install}</pre>
+            </li>
+            <li class="step">
+              <span class="step-n">02</span>
+              <h3 class="step-title">Add a connection</h3>
+              <pre class="term"><span class="p">$</span> runnel ui --open</pre>
+              <p class="step-note">Opens the local UI with a one-use pairing link. Paste the connection string once; it goes to OS credential storage.</p>
+            </li>
+            <li class="step">
+              <span class="step-n">03</span>
+              <h3 class="step-title">Your agent works by name</h3>
+              <pre class="term"><span class="p">$</span> runnel ls
+<span class="p">$</span> runnel find orders -d app \
+    --filter '&#123;"status":"open"&#125;' --limit 20</pre>
+              <p class="step-note">Every result is one JSON envelope. <code>runnel guide</code> teaches the rest offline.</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="border-b border-line" aria-labelledby="secrets">
+        <div class="shell grid gap-12 py-20 md:py-24 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:items-start lg:gap-16">
+          <div class="flex flex-col gap-6">
+            <h2 id="secrets" class="label">Credentials</h2>
+            <p class="text-[1.75rem] leading-tight font-semibold tracking-[-0.025em] text-balance">
+              The agent gets a name. The connection string stays with you.
+            </p>
+            <ul class="facts">
+              <li>Stored in the OS credential store: Keychain, Windows Credential Manager or Secret Service.</li>
+              <li>Never in output, errors, history, process arguments or script handles.</li>
+              <li>One background server holds every client. The CLI talks to it over local IPC.</li>
+              <li>The database user decides what can be read or written. Runnel adds no modes on top.</li>
+            </ul>
+          </div>
+          <Screen dark={addDark} light={addLight} alt="Adding a connection in the Runnel UI: the connection string field is masked." />
+          <div class="lg:col-span-2">
+            <Screen dark={connectionDark} light={connectionLight} alt="A saved connection in the Runnel UI shows its status and databases, never its connection string." />
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="shell flex flex-col gap-3 py-10 text-base text-fg-subtle sm:flex-row sm:items-center sm:justify-between">
+        <span class="font-mono" translate="no">runnel</span>
+        <div class="flex gap-6">
+          <a href={repo} class="hover:text-fg">GitHub</a>
+          <a href={`${repo}/issues`} class="hover:text-fg">Issues</a>
+          <a href={`${repo}/blob/main/LICENSE`} class="hover:text-fg">MIT License</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
+
+<style>
+  .shell {
+    width: 100%;
+    max-width: 88rem;
+    margin-inline: auto;
+    padding-inline: clamp(1rem, 4vw, 3rem);
+  }
+
+  /* A faint grid behind the hero, fading out toward the content. */
+  .hero::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background-image:
+      linear-gradient(var(--rn-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--rn-line) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 70% 60% at 70% 0%, black, transparent 75%);
+    opacity: 0.55;
+  }
+  .hero::after {
+    content: "";
+    position: absolute;
+    top: -20rem;
+    right: -10rem;
+    z-index: -1;
+    width: 48rem;
+    height: 36rem;
+    background: radial-gradient(closest-side, var(--rn-accent-soft), transparent);
+  }
+
+  .label {
+    font-family: var(--rn-font-mono);
+    font-size: var(--rn-text-sm);
+    font-weight: 400;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--rn-fg-subtle);
+  }
+
+  .step {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--rn-space-4);
+    padding-block: var(--rn-space-8);
+    border-top: 1px solid var(--rn-line);
+  }
+  @media (min-width: 48rem) {
+    .step {
+      border-top: 0;
+      padding-inline: var(--rn-space-8);
+    }
+    .step:first-child {
+      padding-left: 0;
+    }
+    .step:last-child {
+      padding-right: 0;
+    }
+  }
+  .step-n {
+    font-family: var(--rn-font-mono);
+    font-size: var(--rn-text-sm);
+    color: var(--rn-accent);
+  }
+  .step-title {
+    font-size: var(--rn-text-lg);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .step-note {
+    color: var(--rn-fg-muted);
+    text-wrap: pretty;
+  }
+  .step-note code {
+    font-size: 0.92em;
+    color: var(--rn-fg);
+  }
+
+  .term {
+    overflow-x: auto;
+    padding: var(--rn-space-4);
+    border: 1px solid var(--rn-line);
+    border-radius: var(--rn-radius);
+    background: var(--rn-surface);
+    font-size: var(--rn-text-base);
+    line-height: 1.7;
+  }
+  .term .p {
+    color: var(--rn-fg-subtle);
+    user-select: none;
+  }
+  .term .c {
+    color: var(--rn-fg-muted);
+  }
+
+  .facts {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--rn-line);
+  }
+  .facts li {
+    display: grid;
+    grid-template-columns: 1.25rem 1fr;
+    padding-block: var(--rn-space-3);
+    border-bottom: 1px solid var(--rn-line);
+    color: var(--rn-fg-muted);
+    text-wrap: pretty;
+  }
+  .facts li::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    margin-top: 0.55em;
+    border-radius: 1px;
+    background: var(--rn-accent);
+  }
+
+  .reveal {
+    animation: rise 600ms var(--rn-ease) both;
+  }
+  .reveal-late {
+    animation-delay: 120ms;
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+</style>

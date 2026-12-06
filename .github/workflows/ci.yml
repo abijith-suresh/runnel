@@ -19,8 +19,9 @@ jobs:
       pull-requests: read
     outputs:
       cli: ${{ steps.filter.outputs.cli }}
+      site: ${{ steps.filter.outputs.site }}
     steps:
-      - name: Detect CLI changes
+      - name: Detect CLI and site changes
         id: filter
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,6 +37,13 @@ jobs:
             echo "cli=true" >> "$GITHUB_OUTPUT"
           else
             echo "cli=false" >> "$GITHUB_OUTPUT"
+          fi
+          # The site, the UI kit it styles itself with, the lock, and the config that checks it.
+          site_pattern='^(apps/site/|packages/ui/|package-lock\.json$|biome\.json$|mise\.toml$|\.github/workflows/ci\.yml$)'
+          if grep -Eq "$site_pattern" <<< "$files"; then
+            echo "site=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "site=false" >> "$GITHUB_OUTPUT"
           fi
 
   dependency-review:
@@ -261,10 +269,77 @@ jobs:
             fi
           done
 
+  site-quality:
+    name: site-quality
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read versions from mise.toml
+        run: |
+          set -euo pipefail
+          for tool in node npm; do
+            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
+            test -n "$version"
+            echo "${tool}_version=$version" >> "$GITHUB_ENV"
+          done
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.node_version }}
+          cache: npm
+      - name: Install pinned npm and dependencies
+        run: |
+          npm install --global "npm@${npm_version}"
+          npm ci --ignore-scripts
+      - name: Format and lint site files
+        run: npm exec -- biome check apps/site
+      - name: Check types
+        run: npm run check --workspace @runnel/site
+      - name: Build
+        run: npm run build --workspace @runnel/site
+      - name: Keep the built site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: apps/site/dist
+          if-no-files-found: error
+
+  # Same pattern as `cli`: skipped because the site did not change counts as success.
+  site:
+    name: site
+    if: ${{ !cancelled() }}
+    needs: [changes, site-quality]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require site jobs to succeed when the site changed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SITE_CHANGED: ${{ needs.changes.outputs.site }}
+          RESULT: ${{ needs.site-quality.result }}
+        run: |
+          set -euo pipefail
+          echo "changes=$CHANGES site=$SITE_CHANGED result=$RESULT"
+          test "$CHANGES" = success
+          if [[ "$SITE_CHANGED" == true ]]; then
+            test "$RESULT" = success
+          else
+            test "$RESULT" = skipped
+          fi
+
   gate:
     name: gate
     if: ${{ !cancelled() }}
-    needs: [changes, dependency-review, changeset-policy, cli]
+    needs: [changes, dependency-review, changeset-policy, cli, site]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
