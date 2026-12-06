@@ -1,431 +1,388 @@
-# Runnel CLI
+# Runnel CLI reference
 
-`@abijith-suresh/runnel` provides the `runnel` executable for named MongoDB access.
-A human registers credentials through `runnel add`. Agents select connections and databases by name.
-The CLI requires Node 24.19.0 or newer. Development builds are published from
-`main` under the `dev` tag once npm publishing is set up:
+Every `runnel` command, its flags, limits and output. To install Runnel and
+register a first connection, start with the
+[project README](https://github.com/abijith-suresh/runnel#readme). Agents
+should read the [bundled skill](skills/runnel/SKILL.md) first, which
+`runnel guide` prints offline. It covers the working loop, Extended JSON
+values and the script contract, and this page doesn't repeat them.
 
-```sh
-npm install --global @abijith-suresh/runnel@dev
+- [Output](#output)
+- [Choosing a target](#choosing-a-target)
+- [Reading data](#reading-data)
+- [Exporting](#exporting)
+- [Running scripts](#running-scripts)
+- [Setting up connections](#setting-up-connections)
+- [Settings](#settings)
+- [The background server](#the-background-server)
+- [History](#history)
+- [Error codes](#error-codes)
+
+## Output
+
+Commands that touch the catalog or a database print one JSON envelope on
+stdout and exit 0 on success, 1 on failure:
+
+```json
+{"ok":true,"data":{"env":"work","db":"app","collections":[{"name":"customers","type":"collection"},{"name":"orders","type":"collection"}],"truncated":false}}
+{"ok":false,"error":{"code":"EnvironmentNotFound","message":"The named environment is not configured. Environments: work."}}
 ```
 
-For a local build, follow the [local testing guide](../../CONTRIBUTING.md#local-testing).
+Usage mistakes (an unknown command or flag, a missing operand) print one line
+on stderr, leave stdout empty and exit 1. Runnel checks syntax before it reads
+the catalog, starts the server or reads stdin.
 
-```sh
-runnel add local
-runnel ls
-runnel list -e local -d accounts
-runnel find users -e local -d accounts --limit 10
-runnel guide
+```text
+Unknown option. Run runnel help find for usage.
 ```
 
-## Help and syntax
+`runnel help`, `--help`, `--version`, `runnel guide` and `runnel skill` print
+plain text and need no catalog, credentials or server. `runnel help connection
+remove` shows help for one action.
 
-`runnel help`, `--help`, `-h`, and no arguments show the available commands.
-Use `runnel help find` or `runnel find --help` for command options, and
-`runnel help connection remove` for a management action. Help needs no operands,
-catalog, or database access, but still checks supplied syntax. `--version` or
-`-v` prints the installed version.
+A value that starts with a dash needs `--flag=value`. Put `--` before an
+operand that starts with a dash. Short flags take `-e work` or `-ework`; `-e=work`
+means an environment literally named `=work`.
 
-Application commands write one JSON envelope to stdout. Success has `ok: true`
-and `data`; failure has `ok: false` and `error.code`/`error.message`, with exit
-status 1. Syntax errors instead leave stdout empty and write a usage diagnostic
-to stderr before catalog access, server activity, or input reads. Diagnostics
-omit private argument values. Help, version, guide, and skill output is plain text.
+Some successful results also carry `warning` (for example
+`HistoryUnavailable`) and print a line on stderr. The result itself still
+stands.
 
-For values starting with a dash, use `--option=<value>`. Use `--` before operands
-starting with a dash. Short options accept `-e local` or `-elocal`; use
-`--env=local` for an equals sign. `-e=local` selects the literal name `=local`.
-
-## Choosing a database
-
-`runnel ls` shows all environments, connections, providers, and
-cached known databases in one offline result. `runnel ls --refresh` contacts
-each registered connection and updates its cache. Each connection's `refreshedAt`
-is the last successful refresh time for the current credential. Credential replacement
-keeps cached database names and resets this timestamp unless inspection refreshed the list.
-If any refresh fails, the command exits nonzero and still returns the full tree. Failed connections keep their cache and get
-`refreshError.code`. Successful refreshes update their caches.
-
-Omit `-e`, `-c` or `-d` when there is exactly one choice at that level.
-Database choices come from the cache. Only inference excludes `admin`,
-`local` and `config`. Run `runnel ls --refresh` when the cache is empty or out of date.
+## Choosing a target
 
 ```sh
-runnel list -e local -d accounts
-runnel find users -e local -c reporting -d accounts --limit 10
+runnel ls            # offline, from the catalog
+runnel ls --refresh  # asks every connection for its databases first
 ```
 
-`list` queries the selected database for collection names and types, returning
-at most 1,000 collections with a `truncated` flag. Database operations start a
-local server on demand and reuse its connection pools.
+```json
+{"ok":true,"data":{"environments":[{"name":"work","connections":[{"name":"primary","provider":"mongodb","knownDatabases":["admin","app","config","identity","local"],"refreshedAt":"2026-12-06T16:35:35.738Z"}]}]}}
+```
 
-## Offline agent instructions
+`refreshedAt` is the last successful refresh with the current credential, or
+`null`. If a refresh fails, that connection keeps its old list and gains
+`refreshError.code`. The command still prints the whole tree and exits 1.
 
-`runnel guide` reads the bundled `skills/runnel/SKILL.md`. It needs no catalog,
-credential storage, database, or network access:
+Database commands select with `-e/--env`, `-c/--connection` and `-d/--db`.
+Each flag is optional only when its level has exactly one choice. For `-d`
+that means one cached database other than `admin`, `local` and `config`. An
+explicit `-d` must be one of the connection's `knownDatabases`, system
+databases included. Errors for a missing or unknown name list the valid ones.
+
+Environment and connection names are 1 to 64 ASCII letters, digits, `_` or
+`-`.
+
+The catalog is `catalog.json` in `$XDG_CONFIG_HOME/runnel`, which defaults to
+`~/.config/runnel`, on Linux and macOS, and in `%APPDATA%\runnel` on Windows. An absolute `RUNNEL_HOME` replaces that
+directory. It holds names and credential references; the credentials live in
+OS storage. A catalog from before schema version 3 fails with
+`CatalogSetupRequired`: move it aside and register again.
+
+## Reading data
+
+| Command | Returns | Caps |
+| --- | --- | --- |
+| `list` | collection names and types | 1,000 collections |
+| `describe <collection>` | `metadata` and `indexes` | 1,000 indexes, 512 KiB |
+| `find <collection>` | `documents` | `--limit` 1 to 1,000 (default 100), 512 KiB |
+| `count <collection>` | `count` | none |
+| `aggregate <collection>` | `documents` | `--limit` 1 to 1,000 (default 100), 512 KiB |
+
+`find` and `aggregate` are MongoDB-only. The others work for any provider.
 
 ```sh
-runnel guide
-runnel guide query
-runnel guide scripts
-runnel guide errors
-runnel guide management
-runnel guide all
-runnel skill path
+runnel find orders -d app --projection '{"total":1,"createdAt":1}' --limit 1 --format json
 ```
 
-`runnel skill` or `runnel skill print` prints the full file. `skill path` locates
-it for an agent's skill loader. Installation does not change agent configuration.
+```json
+{"ok":true,"data":{"env":"work","db":"app","collection":"orders","format":"json","truncated":true,"truncationReason":"documents","limits":{"documents":1,"bytes":524288},"documents":[{"_id":1,"total":{"$numberDecimal":"5.50"},"createdAt":{"$date":"2026-01-01T00:00:00Z"}}]}}
+```
 
-## Catalog
+| Flag | Commands | Notes |
+| --- | --- | --- |
+| `--filter`, `--filter-file` | find, count, export | default `{}` |
+| `--projection`, `--projection-file` | find, export | |
+| `--sort`, `--sort-file` | find, export | `1` or `-1` per field |
+| `--pipeline`, `--pipeline-file` | aggregate | required; an array of stages |
+| `--skip` | find, export | 0 to 2,147,483,647 |
+| `--limit` | find, aggregate, export | 1 to 1,000 |
+| `--format` | all | `ejson` (canonical, default) or `json` (relaxed) |
 
-The catalog is `catalog.json` under `$XDG_CONFIG_HOME/runnel` or
-`~/.config/runnel` on Linux, and `%APPDATA%/runnel` on Windows. An absolute
-`RUNNEL_HOME` overrides that directory for isolated testing. A missing catalog
-returns empty discovery results. Invalid or unreadable catalogs fail; they do
-not silently become empty. Registration and management commands update it atomically. It stores OS credential
-references. Move older version 1 or 2 catalogs aside and set up again.
-See [the architecture section](../../README.md#architecture) for its schema.
+Inputs are JSON or Extended JSON, up to 256 KiB each. Use either the inline
+flag or its `-file` twin, not both. A file name of `-` reads stdin, and only
+one input per command may do so. Files must be UTF-8. A `$regex` object keeps
+its sibling operators; use `$regularExpression` for a BSON regex value.
+
+`truncated: true` means a cap stopped the result; `truncationReason` is
+`documents` or `bytes`. A single document over 512 KiB gives an empty,
+truncated result. There is no cursor to continue from and no snapshot across
+pages.
+
+The driver gets 10 seconds per query, and the server stops a query after 15
+seconds of work. Time waiting in the queue is not counted.
+
+## Exporting
+
+`export` takes the `find` flags plus a required `--output`, and writes the
+documents to the file as one JSON array followed by a newline. Stdout carries
+only the summary:
+
+```json
+{"ok":true,"data":{"env":"work","db":"app","collection":"orders","format":"ejson","output":"/home/me/paid.ejson","documents":100,"bytes":24048,"truncated":true,"truncationReason":"documents","limits":{"documents":100,"bytes":524288}}}
+```
+
+- `--output` resolves from the current directory and must not exist. Runnel
+  refuses existing files, directories and links, including ones created while
+  the export runs.
+- Runnel writes a private temporary file next to the target and hard-links it
+  into place, so the file system must support hard links. A failed save leaves
+  nothing at the target. A killed process can leave a `.runnel-export-*.tmp`
+  file behind.
+- On Linux the file has mode 0600. On Windows it inherits the directory's
+  permissions.
+- The caps are the same as `find`: 1,000 documents and 512 KiB.
+
+## Running scripts
+
+```sh
+runnel run report.mjs -e work -d app --args-file args.json --timeout 2m
+runnel run report.mjs -d app -- 2026-01 eu
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--args <json>`, `--args-file <file>` | plain JSON passed as `args`, default `{}`, up to 256 KiB; `-` reads stdin |
+| `-- <words...>` | `args` becomes an array of strings instead |
+| `--timeout <duration>` | one integer and one unit: `ms`, `s`, `m` or `h`; `0` disables; at most 2,147,483,547 ms |
+| `--format` | encoding of the returned value |
+
+Without `--timeout` the deadline is the `scriptTimeoutMs` setting. The
+deadline covers queueing, loading, running and encoding the result. The
+returned value appears under `data.value`, up to 512 KiB.
+
+The CLI stays attached while the script runs. On Linux, Ctrl+C
+returns `OperationCancelled` and exits 130; SIGTERM exits 143. When a run ends
+for any reason, Runnel aborts its `signal`, kills the MongoDB sessions it
+opened, closes its clients and stops its thread. Native Windows Ctrl+C has not
+been tested.
+
+The script's own contract (`db`, `db.client`, `connect`, `signal`, `bson`,
+what to return) is in the [skill's Scripts section](skills/runnel/SKILL.md#scripts),
+or run `runnel guide scripts`.
+
+## Setting up connections
+
+### In the browser
+
+```sh
+runnel ui          # print a login link
+runnel ui --open   # print it and open the default browser
+```
+
+```text
+Runnel manager: http://127.0.0.1:42125/#pair=919e03cc...
+Pair within 60 seconds. Sessions last 15 minutes.
+```
+
+The command starts the server if it isn't running, prints the link and exits.
+Each link pairs one browser and stops working after 60 seconds or one use.
+Treat it as a temporary password. The session lives in that browser tab's
+memory for 15 minutes; run `runnel ui` again for a new link.
+
+The UI has three pages:
+
+- Connections, grouped by environment. Add a connection with an environment,
+  a connection string and a name. Saving stores the string in OS storage and
+  tests it. Each connection has Test, Replace credential, Rename and Remove,
+  and shows its known databases. Only the host of a saved string is ever
+  shown.
+- Activity, the operation history.
+- Settings, for idle timeouts, history size, theme, server memory and Stop
+  server.
+
+The UI listens on `127.0.0.1` only, checks `Host` and `Origin`, and requires
+the paired session on every API call. That keeps other browser tabs and other
+local users out. It does not protect against software already running as you.
+
+### In a terminal
+
+All of these print a JSON envelope. The ones that ask for a connection string
+need an interactive terminal.
+
+| Command | What it does |
+| --- | --- |
+| `runnel add <env> [-c <name>]` | asks for a connection string at a hidden prompt, then saves it as `primary` or `<name>` without contacting the server |
+| `runnel connection test <name> -e <env>` | pings the server and refreshes known databases |
+| `runnel connection databases <name> -e <env>` | refreshes known databases only |
+| `runnel connection rotate <name> -e <env>` | asks for a replacement string, pings it, then swaps it in |
+| `runnel connection remove <name> -e <env>` | removes the connection and its stored credential |
+| `runnel environment remove <name>` | removes an environment and its connections |
+
+```json
+{"ok":true,"data":{"databases":["admin","app","config","identity","local"],"truncated":false}}
+```
+
+The URI scheme picks the provider. Prompt input is capped at 16 KiB, and
+Ctrl+C or EOF cancels. On Linux, credential storage needs a session D-Bus and
+an unlocked Secret Service keyring such as GNOME Keyring.
+
+Rotation fails if someone changes the connection meanwhile. Work already
+running keeps the old credential until it finishes; the next operation uses
+the new one. If Runnel saves the change but can't delete the old credential,
+the result succeeds with a `SecretCleanupFailed` warning.
+
+Listing databases can fail with `PermissionDenied` even when the credential
+can use a database by name.
 
 ## Settings
 
-`runnel config` returns effective settings and whitelisted environment, connection,
-known database metadata. It omits stored URIs and secret
-references. It does not test credential availability. `runnel settings` and
-`runnel settings get` return settings, supported numeric limits and application
-timing. Reads do not create a missing catalog or start/connect to a server.
+```sh
+runnel config                    # catalog tree and settings, no credentials
+runnel settings                  # settings, allowed ranges, when each applies
+runnel settings set --script-timeout-ms 60000 --history-enabled false
+```
+
+| Setting | `settings set` flag | Default | Range | Applies |
+| --- | --- | --- | --- | --- |
+| `idleTimeoutMs` | `--idle-timeout-ms` | 1,800,000 (30 min) | 0 to 2,147,483,647; 0 never exits | next server start |
+| `poolIdleTimeoutMs` | `--pool-idle-timeout-ms` | 300,000 (5 min) | 0 to 2,147,483,647; 0 keeps pools | next server start |
+| `scriptTimeoutMs` | `--script-timeout-ms` | 300,000 (5 min) | 0 to 2,147,483,547; 0 no deadline | next `run` without `--timeout` |
+| `historyEnabled` | `--history-enabled` | `true` | `true` or `false` | next operation |
+| `historyLimit` | UI only | 1,000 | 10 to 1,000 | next operation |
+| `theme` | UI only | `system` | | UI |
+
+`settings set` needs at least one flag. It validates every value before it
+writes anything and works offline. Neither reading nor writing settings
+touches the server or credentials. To apply idle changes at once, run
+`runnel server stop`.
+
+## The background server
+
+| Command | What it does |
+| --- | --- |
+| `runnel server status` | PID, version, memory and worker queue |
+| `runnel server reset` | closes pools and drops cached scripts; interrupts running and queued work |
+| `runnel server stop` | shuts down the server and the UI |
+| `runnel server stop --force` | kills a server that doesn't respond |
+
+```json
+{"ok":true,"data":{"running":true,"pid":26286,"version":"0.0.0","protocol":2,"rssBytes":81526784,"worker":{"state":"running","active":false,"queued":0}}}
+```
+
+Database commands and `runnel ui` start the server. These three commands
+don't. It owns one client per connection, shared by that connection's
+databases, closes idle pools after `poolIdleTimeoutMs`, and exits after
+`idleTimeoutMs` with no commands and no UI session. The script process exits
+after 30 idle seconds. After a crash, a reboot or an upgrade, the next command
+starts a new server. A request cut off mid-flight is never replayed.
+
+## History
 
 ```sh
-runnel config
-runnel settings
-runnel settings set --idle-timeout-ms 1800000 --pool-idle-timeout-ms 300000 --script-timeout-ms 60000
-runnel settings set --history-enabled false
+runnel history
 ```
 
-Supply at least one field to `settings set`. Milliseconds must be decimal
-integers, and history must be exactly `true` or `false`. Unknown fields, fractions,
-negative values and values outside the supported bounds fail without a partial
-write. Unspecified fields and connections stay intact. Writes use the
-existing catalog lock and v1-to-v2 migration; they never read the vault or contact
-MongoDB. The server idle default is 30 minutes. The pool idle and script
-timeouts default to five minutes. History is enabled by default.
-
-| Setting | Supported values | Takes effect |
-| --- | --- | --- |
-| `idleTimeoutMs` | 0 to 2147483647 ms, 0 disables server idle exit | Next server start |
-| `poolIdleTimeoutMs` | 0 to 2147483647 ms, 0 disables idle pool closure | Next server start |
-| `scriptTimeoutMs` | 0 to 2147483547 ms; 0 disables the active deadline | Next script submission without an explicit `--timeout`; already queued/active requests retain their deadline |
-| `historyEnabled` | Boolean | Newly submitted operations; existing entries remain |
-
-Use `runnel server stop` when a new idle timeout needs
-to take effect before its normal idle exit. Settings/config/status inspection
-never resets the idle timer or keeps pools alive. Settings writes do not stop or
-restart an existing server and do not interrupt current work.
-
-The CLI and bundled human UI use these same validated application operations
-inside the installed package. Ordinary registration and credential replacement
-also have prompt-independent operations with redacted results. Terminal rotation
-uses the same replacement transaction and pins its connection snapshot before
-asking for input. No HTTP server or browser query/script editor is included.
-
-## Registering a connection
-
-Run `runnel add local` in an interactive terminal and enter the connection string
-at the hidden prompt. Runnel registers a connection named `primary` in `local`.
-It detects MongoDB from the URI scheme.
-Saving stores the credential in the OS vault and commits the catalog offline.
-
-Use `runnel add local -c reporting` for an additional connection. To replace
-credentials on an existing registration, use `runnel connection rotate`.
-
-The prompt goes to stderr and the JSON result to stdout. Ctrl+C and EOF cancel
-registration. Input is limited to 16 KiB and requires an interactive terminal.
-Linux requires an unlocked Secret Service store and a session D-Bus connection.
-
-## Managing registrations
-
-Change an existing connection's credentials with `runnel connection rotate primary
--e local`. A human enters the replacement URI in a hidden interactive terminal
-prompt. Runnel checks the connection with a bounded ping, commits a new credential
-reference, then removes the old credential when no registration references it.
-A concurrent connection change rejects the rotation instead of overwriting it.
-If old-credential cleanup fails after the commit, the result stays successful
-with a `SecretCleanupFailed` warning. A later operation reads the new credential;
-the worker replaces the old connection pool when the URI changes. Already active
-work keeps acquired handles and credentials until it finishes. Each operation
-uses one catalog snapshot, including connections first visited by a later
-`connect()`.
-Catalog edits become visible on the next operation. A concurrent mapping change
-during credential recovery can return `TargetChanged`; inspect possible writes
-before starting another operation. Runnel never replays database work.
-
-Explicit connection checks use the registered connection by name.
-
-```sh
-runnel connection test primary -e local
-runnel connection databases primary -e local
+```json
+{"ok":true,"data":{"entries":[{"timestamp":"2026-12-06T16:35:46.643Z","durationMs":345,"operation":"run","targets":{"env":"work","connection":"primary"},"outcome":{"status":"success"}}]}}
 ```
 
-`test` pings the connection and refreshes known databases. `databases` refreshes
-known databases without a separate ping. Discovery lists up to 1,000 authorized
-names and reports truncation. Listing can fail with `PermissionDenied` when the
-credential can still access a named database.
+Newest first, up to `historyLimit` entries in a private file next to the
+catalog, capped at 1 MiB. An entry has the environment and connection names,
+the operation, start time, duration including queueing, and the outcome code.
+It never has database or collection names, filters, arguments, results,
+file names or driver messages. Setup, discovery, server commands and requests
+rejected before they reach the server are not recorded. A killed server can
+lose the last entry, and an error entry doesn't prove a write didn't happen.
 
-```sh
-runnel connection remove primary -e local
-runnel environment remove local
-```
+If history can't be written, the result carries `warning: "HistoryUnavailable"`
+and keeps its own outcome. A corrupt history file is kept for inspection.
 
-Removal deletes registrations and credentials that the catalog no longer references.
+## Error codes
 
-## Querying a named database
+Every `error.code` and `warning` comes from this list. All errors exit 1. The
+message in an envelope may add detail, such as the valid names for a target.
+This table is generated from `apps/cli/src/error-codes.ts`; run
+`npm run docs:errors` after changing it.
 
-`find` and `count` accept `--filter` or `--filter-file`; omission uses `{}`. Find also
-accepts `--projection` or `--projection-file`, `--sort` or `--sort-file`, and
-`--skip`. Sort objects use 1/-1 directions. Aggregate requires `--pipeline` or
-`--pipeline-file` containing an array of stage objects. Inputs are JSON or MongoDB
-EJSON, limited to 256 KiB each. Use `-` as a filename to read stdin, once per command.
-Inline and file inputs for the same option cannot be combined.
-Invalid collection names, formats, limits, offsets, and conflicting input sources
-fail before Runnel reads query files or waits for stdin.
-Canonical and relaxed EJSON wrappers require valid keys, types, and values.
-Date inputs must fit JavaScript's Date range. Ordinary `$regex` query objects keep
-their sibling predicates; use `$regularExpression` for a BSON regex value.
+<!-- error-codes:start -->
 
-```sh
-runnel find users -e local --filter '{"active":true}' --limit 10
-runnel find users -e local --projection '{"name":1,"_id":0}' --sort '{"name":1}' --skip 10
-runnel count users -e local --filter-file filter.json
-runnel aggregate users -e local --pipeline-file pipeline.json --format json
-```
+| Code | Default message |
+| --- | --- |
+| `AuthenticationFailed` | The database rejected the configured credentials. |
+| `Busy` | The manager is busy. Refresh before making another change. |
+| `CatalogBusy` | Another process is updating the catalog. Refresh before trying again. |
+| `CatalogChanged` | The catalog changed. Refresh before making another change. |
+| `CatalogInvalid` | The catalog mapping or schema is invalid. |
+| `CatalogSetupRequired` | This catalog uses an older format. Move it aside and set up again with runnel add. |
+| `CatalogTooLarge` | The catalog exceeds the 1 MiB size limit. |
+| `CatalogUnavailable` | Cannot read the Runnel catalog. Check its path, permissions, and format. |
+| `CollectionNotFound` | The named collection does not exist. |
+| `ConnectionChanged` | The connection changed. Retry with its current registration. |
+| `ConnectionInvalid` | Enter a valid connection string. |
+| `ConnectionNameConflict` | That environment or connection already exists. Refresh its registration. |
+| `ConnectionNotFound` | The named connection is not configured. |
+| `ConnectionRequired` | Specify a connection with -c or --connection. |
+| `DaemonAuthenticationFailed` | Cannot authenticate with the Runnel server. |
+| `DaemonStateInvalid` | Runnel daemon metadata or permissions are invalid. Check the private runtime directory. |
+| `DaemonStopping` | The Runnel server is stopping. |
+| `DaemonUnavailable` | The Runnel server did not start. Check its runtime directory and retry. |
+| `DatabaseNotFound` | The named database is not known for this connection. |
+| `DatabaseOperationFailed` | The database could not complete the operation. |
+| `DatabaseRequired` | Specify a database with -d or --db. |
+| `DatabaseTimedOut` | The database exceeded its operation deadline. |
+| `DatabaseUnavailable` | Cannot reach the database server. |
+| `EnvironmentNotFound` | The named environment is not configured. |
+| `EnvironmentRequired` | Specify an environment with -e or --env. |
+| `Forbidden` | This request is not from the paired local manager. |
+| `HistoryUnavailable` | Cannot read or save private Runnel operation history. |
+| `InputInvalid` | The operation input is invalid. Check JSON values, names, and option shapes. |
+| `InputTooLarge` | The operation input exceeds its allowed size. |
+| `InputUnavailable` | Cannot read the input file or stream. |
+| `InspectionFailed` | Cannot check the replacement connection. The connection was not changed. |
+| `ManagementInvalid` | Use valid environment, connection and database names. |
+| `ManagementUnavailable` | Cannot complete the catalog operation. |
+| `NoDatabases` | No databases are available. |
+| `OperationCancelled` | The operation was cancelled. |
+| `OperationFailed` | The operation could not be completed. |
+| `OperationOutcomeUnknown` | The result was lost. Refresh before retrying. The request was not replayed. |
+| `OperationTimedOut` | The operation deadline expired. Database writes may already have occurred. |
+| `OutputExists` | The export destination already exists. Choose a new filename. |
+| `OutputUnavailable` | Cannot prepare or save the export file. Check the destination directory, permissions, and hard-link support. |
+| `PermissionDenied` | The database user does not have permission for this operation. |
+| `PromptCancelled` | The prompt was cancelled. |
+| `PromptInputTooLong` | The prompt input exceeds its size limit. |
+| `PromptTerminalRequired` | Use an interactive terminal. |
+| `ProviderOperationUnsupported` | This operation requires a connection of a compatible provider. |
+| `ProviderUnsupported` | This Runnel installation does not support the configured provider. |
+| `QueryInvalid` | MongoDB rejected the query or pipeline. Check its operators and values. |
+| `QueueFull` | The database operation queue is full. Retry later. |
+| `RegistrationInvalid` | Use valid environment and connection names. |
+| `RegistrationUnavailable` | Cannot register the connection. |
+| `RequestInvalid` | The request is invalid or exceeds its size limit. |
+| `ResultEncodingFailed` | Cannot encode the operation result. Use null for missing values or omit properties with nested undefined. |
+| `ResultPrecisionLoss` | Use --format ejson to preserve this BSON Int64 value. |
+| `ResultTooLarge` | The operation result exceeds its allowed size. Return a bounded result. |
+| `ScriptChanged` | The loaded entry script changed. Reset the worker before running it again. |
+| `ScriptFailed` | The script failed. Its error details were omitted; it was not retried. |
+| `ScriptInvalid` | Cannot load the JavaScript module and its imports. Default-export a function. |
+| `ScriptScopeEnded` | The script operation has already ended. |
+| `ScriptStopped` | The script runner was stopped. The script was not retried. |
+| `ScriptTimedOut` | The script exceeded its deadline. It was not retried. |
+| `ScriptUnavailable` | Cannot read the JavaScript entry script. Use a regular .mjs or .js file up to 1 MiB; CLI paths resolve from the current directory. |
+| `SecretCleanupFailed` | The catalog change was saved, but an obsolete credential could not be removed from OS storage. |
+| `SecretInvalid` | The connection string is empty or exceeds its size limit. |
+| `SecretNotFound` | The configured credential is missing. Run runnel ls, then have a human run runnel connection rotate NAME -e ENV in a terminal. |
+| `SecretReferenceInvalid` | The credential reference is invalid. |
+| `SecretUnavailable` | OS credential storage is unavailable or locked. Unlock it and retry. |
+| `SettingsInvalid` | Use supported timeout bounds and a boolean history setting. |
+| `TargetChanged` | The connection mappings changed while resolving credentials. Start a new operation to use the current catalog. |
+| `Unauthorized` | This browser session has expired. Use a fresh pairing link from the terminal. |
+| `WindowsCredentialTooLarge` | Windows Credential Manager accepts at most 2560 bytes per credential. |
+| `WorkerCrashed` | The database worker exited. Requests were not retried. Database writes may already have occurred. |
+| `WorkerProtocolError` | The database worker returned an invalid response. Requests were not retried. Database writes may already have occurred. |
+| `WorkerRestarted` | The worker stopped after an active deadline. Queued requests were not retried. |
+| `WorkerRestarting` | The database worker is restarting. Retry after it finishes. |
+| `WorkerStopped` | The database worker is stopped. |
+| `WorkerUnavailable` | Cannot run the database operation. |
 
-Find and aggregate default to 100 documents, with `--limit` ranging from 1 to 1,000.
-Their document array also has a 512 KiB budget. The JSON envelope includes the
-selected names, `documents`, `limits`, and `truncated`. Truncated results include
-`truncationReason`, either `documents` or `bytes`. A single oversized document can
-produce an empty truncated result; projection can reduce document size. Cursors
-close after completion, truncation, or failure. These are bounded results, with
-no continuation token or snapshot guarantee.
-
-Describe returns `metadata` and `indexes` under the same byte budget, with at most
-1,000 indexes. Views have no indexes. Count returns an exact safe integer, or an
-EJSON Int64 wrapper for a larger count. Driver work has a 10-second deadline, and
-the supervisor has a 15-second active deadline. Queue waiting is separate.
-
-Output defaults to canonical MongoDB EJSON with `--format ejson`, preserving BSON
-numeric widths and values. `--format json` selects relaxed Extended JSON. ObjectId,
-date, binary, and decimal values still use standard wrappers. Int64 values outside
-JavaScript's safe integer range require EJSON mode; relaxed output fails instead
-of rounding them. Use input EJSON wrappers such as `{"$numberLong":"9007199254740993"}`
-for large integers. Ordinary integral JSON numbers must be safe and finite.
-
-Aggregation pipelines run unchanged under the database user's permissions,
-including stages that write data. `--limit` bounds returned documents and does
-not bound pipeline side effects. Runnel adds no separate read/write approval gate.
-Errors are structured and exit nonzero without dumping query values or driver
-messages. Unreadable query or script argument files identify the failing option,
-such as `--filter-file` or `--args-file`, without revealing filenames or contents.
-Exports use the same query execution and encoding rules.
-
-## JavaScript scripts
-
-`run` executes a local `.mjs` or `.js` module. Entry paths resolve from the CLI's
-working directory. The default export receives `{ db, args, connect, signal, bson }`.
-The handle uses MongoDB database, collection, and cursor methods with native
-filters, documents, and BSON values. The script child owns its native clients.
-Handles wrap driver objects and hide connection internals such as client
-options and topology. Use `connect({ env, connection, db })` to get
-another handle, using the same target selection as the CLI.
-
-```js
-export default async function ({ db, args, signal }) {
-  return await db.collection("users").findOne({ name: args[0] }, { signal });
-}
-```
-
-```sh
-runnel run lookup.mjs -e dint -d accounts -- Ada
-```
-
-Arguments after `--` arrive as an array of strings. For structured arguments,
-choose `--args <json>` or `--args-file <file>`. A file of `-` reads stdin.
-Without these options, arguments default to `{}`. Arguments have a 256 KiB
-limit. EJSON-looking keys stay plain data. Construct native values with
-`bson`, for example `bson.Long.fromString(args.sequence)`.
-
-Output defaults to canonical EJSON; `--format json` chooses relaxed output and
-rejects unsafe Int64 conversion. Return bounded data, not handles or cursors.
-Results have a 512 KiB cap. A top-level `undefined` return becomes `null`.
-Nested `undefined` values are rejected with `ResultEncodingFailed`; use `null`
-for missing values or omit undefined object properties. Worker console output is
-discarded so stdout contains one result envelope.
-
-The deadline defaults to `settings.scriptTimeoutMs`, initially five minutes.
-`--timeout` accepts a nonnegative integer followed by one unit, `ms`, `s`, `m`
-or `h`, up to 2,147,483,547 ms. Examples are `1500ms`, `30s`, `5m` and `1h`.
-Composite values such as `2m30s` are rejected; use `150s` instead. Bare nonzero
-numbers need a unit, so use `1500ms` rather than `1500`. `0` disables the deadline.
-If the catalog setting exceeds this limit, lower it or supply `--timeout`.
-The deadline includes queue wait, target lookup, imports, execution, and result
-processing. Pass `signal` to driver calls and async work that accept it.
-When the operation ends, Runnel aborts the signal, kills the MongoDB sessions
-used by the script, closes its clients, and terminates its execution thread.
-Use `db.client.startSession()` for native sessions and transactions.
-
-Scripts stay attached. On Linux, Ctrl+C returns `OperationCancelled` and exit
-130; SIGTERM returns exit 143. Losing the CLI connection also cancels its script.
-Cancellation can leave database writes committed. Runnel does not replay them.
-Native Windows Ctrl+C behavior remains unvalidated.
-
-Scripts execute with the worker user's OS and database permissions. Each
-operation loads the entry and its imports fresh.
-
-## Server and recovery
-
-`runnel server status` reports the server PID and database activity. `reset`
-closes pools and interrupts active and queued work.
-`stop` shuts down the server and manager. `stop --force` can terminate a hung
-server. These lifecycle commands leave a missing server offline.
-
-The next database command recovers after a crash or version change. The server
-does not replay a request after an IPC disconnect. Interrupted writes can have an
-unknown outcome.
-
-The supervised script process exits after 30 seconds without script activity.
-
-## Local operation history
-
-`runnel history` reads the most recent entries first without starting a server or
-reading credentials. History is on by default for database operations submitted
-to the server. It retains the latest 1,000 entries in a private file below the
-catalog directory, with a 1 MiB file cap. Each entry contains configured environment
-and connection names when resolved, the operation, its UTC start
-time, elapsed milliseconds, and a sanitized success/error outcome. Duration includes
-queue waiting. It omits collection names, filters, arguments, scripts, returned
-documents, credentials, physical database names, and driver error messages.
-
-Use `runnel settings set --history-enabled false` to disable recording
-for newly submitted operations. An absent setting means enabled. Existing entries
-remain available. Registration, discovery, lifecycle commands, and
-requests rejected before submission do not add entries.
-
-History failures produce `warning: "HistoryUnavailable"` and a diagnostic on
-stderr. The database result and exit status stay intact. A corrupt history file
-is preserved for inspection. This is lightweight local history; a hard server
-kill or machine failure can leave an operation unrecorded, and an error outcome
-does not establish whether a writing pipeline completed before interruption.
-
-## Exports
-
-```sh
-runnel export users -e local -d accounts --output users.ejson
-runnel export users -e local --filter-file filter.json --sort '{"_id":1}' --limit 500 --output selected.ejson
-runnel export users -e local --format json --output users.json
-```
-
-`export` accepts the same filter, projection, sort, skip, limit, and format options
-as `find`. The filename extension does not choose the format.
-
-The file contains one JSON/EJSON array with a trailing newline. Stdout contains a
-JSON envelope with the resolved path, document count, file bytes, limits and
-truncation status, without returned documents. Default and maximum document caps
-are 100 and 1,000. The array is bounded to 512 KiB, plus one byte for its newline.
-Truncation is a successful bounded export; check `truncated` and `truncationReason`
-before treating the file as complete. Exports do not promise a full database
-backup or stable pagination while documents change.
-
-`--output` is required and must name a new file in an existing directory. Relative
-paths resolve from the CLI working directory. Existing files, directories and
-links are refused, including files created concurrently. Saving requires
-filesystem hard-link support. A failed save leaves no partial destination.
-Abrupt process termination can leave a private `.runnel-export-*.tmp` file beside
-the destination. Linux files use mode 0600;
-Windows relies on directory ACLs and has not yet been validated natively.
-
-History records one `export` database operation without the filename, filter or
-returned documents. Its outcome describes worker execution. A subsequent local
-file-save failure is reported by the CLI and does not rewrite that history entry.
-
-## Development
-
-Build at the repository root and invoke the compiled CLI:
-
-```sh
-npm run build
-node apps/cli/dist/cli.js --help
-node apps/cli/dist/cli.js server stop
-node apps/cli/dist/cli.js envs
-```
-
-Run CLI tests with `npm test` after `npm run build`. The package's library entry
-point is empty; it has no public composition API.
-
-The [local testing guide](../../CONTRIBUTING.md#local-testing) covers local
-tarball installation, manual setup, and optional MongoDB integration checks.
-`npm run pack:check` validates a tarball install in a temporary consumer without
-global installation or publication.
-
-## Local human manager
-
-```sh
-runnel ui
-runnel ui --open
-```
-
-`runnel ui` starts the local background server if needed, prints a one-time link,
-and exits. The server hosts the manager on an OS-assigned IPv4 loopback port. All
-Solid/Vite JavaScript, CSS and fonts ship inside the CLI tarball.
-
-A link pairs one browser within 60 seconds. Its random code is in the URL
-fragment, which the page removes before making requests. Pairing creates a
-15-minute session held only in browser memory. Run `runnel ui` again for a fresh
-link. The manager keeps up to eight unused links. Sessions do not renew on
-polling. Treat the pairing link as a temporary secret.
-
-The HTTP listener accepts only its exact `127.0.0.1:port` Host and matching Origin.
-Authenticated reads can omit Origin for local HTTP clients; mutations require it.
-Every API operation requires the paired bearer session. Requests have strict
-method/path/schema/body/header/concurrency bounds. There is no CORS allowance;
-the page uses a restrictive content security policy. This is local-user session
-isolation, not protection against malware already running as your OS user.
-
-The UI has three pages: Connections, Activity and Settings.
-
-**Connections** is one table grouped by environment, with each connection's
-provider, host and test status. Add connection takes an environment (an existing
-one or a new name), a masked connection string and a name suggested from the
-host. Saving stores the string in the OS vault through the same transaction as
-`runnel add`, opens the connection and tests it. A connection's page shows its
-status with Test, its known databases and Replace credential; Rename and Remove
-sit in its header and in each row's menu. Environments can be renamed or removed
-from their row's menu. Removing deletes the stored credentials after one
-confirmation. There is no default database or default connection.
-
-The host is the only part of a connection string the UI shows. The server reads
-it from the vault once per credential and keeps it in memory. Stored strings and
-secret references never appear in responses. A typed string is sent only in the
-bounded loopback request that saves it and is cleared from the page afterwards.
-
-Test uses the registered target with the usual deadlines and database-user
-permissions, and updates the known databases. The last result is kept in memory
-by credential, so a rename keeps it and a replaced credential starts untested.
-Replace credential checks the new string with a live ping before the atomic
-replacement; authentication failures keep the old credential. Runnel adds no
-read/write approval gate.
-
-**Activity** lists recent agent operations by name and result. **Settings**
-covers closing idle pools, stopping the idle server, history size and theme, and
-shows the server's memory. Stop server ends the server and every session.
-
-Client disconnects cancel pre-commit validation; atomic credential/catalog commits
-can complete after a response is lost. The page never retries a change and
-reloads the list after every attempt. Changes are checked against an opaque
-catalog revision inside the existing write lock, so a stale page is refused
-rather than overwriting newer state. Refreshed known databases do not count as
-a change.
-
-On stop or reset, the server closes its MongoDB clients and asks the script
-process to close any native clients it holds. Script shutdown has a two-second
-grace period before forced termination. The server waits for the script process
-to exit. Stop acknowledges after cleanup and pending history writes.
+<!-- error-codes:end -->
