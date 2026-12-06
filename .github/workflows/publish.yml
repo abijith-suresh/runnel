@@ -1,0 +1,131 @@
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Stable release
+    if: github.repository == 'abijith-suresh/runnel' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read versions from mise.toml
+        run: |
+          set -euo pipefail
+          for tool in node npm; do
+            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
+            test -n "$version"
+            echo "${tool}_version=$version" >> "$GITHUB_ENV"
+          done
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.node_version }}
+      - name: Install pinned npm and dependencies
+        run: |
+          npm install --global "npm@${npm_version}"
+          npm ci --ignore-scripts
+      - name: Update the version PR or publish to npm
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NPM_CONFIG_PROVENANCE: "true"
+        with:
+          version-script: npm run version:packages
+          publish-script: bash scripts/publish-release.sh
+          pr-title: "chore(release): version packages"
+          commit-message: "chore(release): version packages"
+
+  dev:
+    name: Dev build
+    if: github.repository == 'abijith-suresh/runnel' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read versions from mise.toml
+        run: |
+          set -euo pipefail
+          for tool in node npm; do
+            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
+            test -n "$version"
+            echo "${tool}_version=$version" >> "$GITHUB_ENV"
+          done
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.node_version }}
+      - name: Install pinned npm and dependencies
+        run: |
+          npm install --global "npm@${npm_version}"
+          npm ci --ignore-scripts
+      - name: Resolve dev version
+        id: version
+        run: |
+          set -euo pipefail
+          status_file="$RUNNER_TEMP/changeset-status.json"
+          npm exec -- changeset status --output "$status_file"
+          pending="$(jq -r '.releases[] | select(.name == "@abijith-suresh/runnel") | .newVersion' "$status_file")"
+          if [[ -z "$pending" ]]; then
+            echo "No pending changesets. Skipped dev build." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "version=$pending-dev.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+      - name: Stamp dev version
+        if: steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: npm pkg set version="$VERSION" --workspace @abijith-suresh/runnel
+      - name: Build and test
+        if: steps.version.outputs.version != ''
+        run: |
+          npm run build
+          npm test
+      - name: Check installed tarball
+        if: steps.version.outputs.version != ''
+        run: |
+          set -euo pipefail
+          tarball="$(npm pack --ignore-scripts --workspace @abijith-suresh/runnel --pack-destination "$RUNNER_TEMP")"
+          npm run pack:check -- --tarball "$RUNNER_TEMP/$tarball"
+          echo "RUNNEL_TARBALL=$RUNNER_TEMP/$tarball" >> "$GITHUB_ENV"
+      - name: Publish to npm
+        id: publish
+        if: steps.version.outputs.version != '' && vars.NPM_PUBLISH_DEV == 'true'
+        run: npm publish "$RUNNEL_TARBALL" --tag dev --provenance --access public --ignore-scripts
+      - name: Summary
+        if: steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PUBLISHED: ${{ steps.publish.outcome == 'success' }}
+        run: |
+          if [[ "$PUBLISHED" == true ]]; then
+            echo "Published \`@abijith-suresh/runnel@$VERSION\` under \`dev\`." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Built and tested \`$VERSION\`. Set \`NPM_PUBLISH_DEV=true\` to publish dev builds." >> "$GITHUB_STEP_SUMMARY"
+          fi
