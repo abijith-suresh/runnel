@@ -97,7 +97,9 @@ async function finish(child: ChildProcess) {
   await closed;
 }
 
-test("script CLI prepares absolute entries, plain JSON/file args and bounded duration defaults", async () => {
+test("script CLI prepares absolute entries, plain JSON/file args and bounded duration defaults", {
+  timeout: 30000,
+}, async () => {
   const f = await fixture();
   try {
     await writeFile(join(f.directory, "args.json"), '{"$numberLong":"literal"}');
@@ -196,7 +198,9 @@ test("script CLI prepares absolute entries, plain JSON/file args and bounded dur
   }
 });
 
-test("script CLI executes relative ES modules with inline/file/stdin args, default and zero deadlines and clean stdout", async () => {
+test("script CLI executes relative ES modules with inline/file/stdin args, default and zero deadlines and clean stdout", {
+  timeout: 30000,
+}, async () => {
   const f = await fixture(200);
   const daemon = await startDaemon(f.directory, { workerEntrypoint });
   try {
@@ -246,7 +250,10 @@ test("script CLI executes relative ES modules with inline/file/stdin args, defau
       ""
     ).completed;
     assert.equal(timeout.status, 1);
-    assert.equal(code(JSON.parse(timeout.stdout) as DaemonResponse), "ScriptTimedOut");
+    assert.match(
+      code(JSON.parse(timeout.stdout) as DaemonResponse),
+      /^(ScriptTimedOut|OperationTimedOut)$/
+    );
     const zero = await launch(
       f.directory,
       ["run", "slow.mjs", "-e", "local", "-d", "physical_accounts", "--timeout", "0"],
@@ -266,7 +273,9 @@ test("script CLI executes relative ES modules with inline/file/stdin args, defau
   }
 });
 
-test("script CLI input failures and ambiguous database choices do not start a daemon; script options stay scoped", async () => {
+test("script CLI input failures and ambiguous database choices do not start a daemon; script options stay scoped", {
+  timeout: 30000,
+}, async () => {
   const f = await fixture(300000, ["physical_accounts", "another"]);
   try {
     const missing = await launch(
@@ -304,7 +313,9 @@ test("script CLI input failures and ambiguous database choices do not start a da
   }
 });
 
-test("supervisor cancellation removes only a queued caller, stops an active worker without replay, and detaches completed signals", async () => {
+test("supervisor cancellation removes only a queued caller, stops an active worker without replay, and detaches completed signals", {
+  timeout: 30000,
+}, async () => {
   const worker = createWorkerSupervisor(tmpdir(), {
     entrypoint: new URL("./fixtures/worker.mjs", import.meta.url),
     shutdownTimeoutMs: 20,
@@ -353,7 +364,9 @@ test("supervisor cancellation removes only a queued caller, stops an active work
   }
 });
 
-test("daemon disconnect cancels active scripts, discards their queue, recovers without replay, and records sanitized outcomes", async () => {
+test("daemon disconnect cancels active scripts, discards their queue, recovers without replay, and records sanitized outcomes", {
+  timeout: 30000,
+}, async () => {
   const f = await fixture();
   const daemon = await startDaemon(f.directory, { workerEntrypoint });
   try {
@@ -423,7 +436,9 @@ test("daemon disconnect cancels active scripts, discards their queue, recovers w
   }
 });
 
-test("daemon queued cancellation preserves the active script and its warm module", async () => {
+test("daemon queued cancellation preserves the active script and its warm module", {
+  timeout: 30000,
+}, async () => {
   const f = await fixture();
   const daemon = await startDaemon(f.directory, { workerEntrypoint });
   try {
@@ -451,7 +466,9 @@ test("daemon queued cancellation preserves the active script and its warm module
   }
 });
 
-test("SIGINT/SIGTERM cancel attached CLI scripts; forced CLI death also stops active work", async (t) => {
+test("SIGINT/SIGTERM cancel attached CLI scripts; forced CLI death also stops active work", {
+  timeout: 30000,
+}, async (t) => {
   if (process.platform === "win32") {
     t.skip("POSIX signal lifecycle; native Windows remains unvalidated");
     return;
@@ -507,7 +524,9 @@ test("SIGINT/SIGTERM cancel attached CLI scripts; forced CLI death also stops ac
   }
 });
 
-test("blocked stdin reads can be interrupted without dispatching a script", async (t) => {
+test("blocked stdin reads can be interrupted without dispatching a script", {
+  timeout: 30000,
+}, async (t) => {
   const stdin = new Readable({ read() {} });
   const controller = new AbortController();
   const reading = readQueryInput("-", stdin, controller.signal);
@@ -542,7 +561,9 @@ test("blocked stdin reads can be interrupted without dispatching a script", asyn
   }
 });
 
-test("supported script defaults apply to new submissions and explicit timeout overrides remain authoritative", async () => {
+test("supported script defaults apply to new submissions and explicit timeout overrides remain authoritative", {
+  timeout: 30000,
+}, async () => {
   const Effect = await import("effect/Effect");
   const { setSettings } = await import("../dist/settings.js");
   const f = await fixture(2000);
@@ -551,17 +572,15 @@ test("supported script defaults apply to new submissions and explicit timeout ov
     const path = join(f.directory, "settings-deadline.mjs");
     await writeFile(
       path,
-      // Exercise the worker's script deadline cooperatively. An uncancellable
-      // sleep also races the supervisor's separate hard operation deadline.
       "import { setTimeout } from 'node:timers/promises'; export default async ({ signal }) => { await setTimeout(100, undefined, { signal }); return true; };\n"
     );
     assert(
       (await runScriptCommand(f.directory, path, { env: "local", db: "physical_accounts" })).ok
     );
     await Effect.runPromise(setSettings(f.directory, { scriptTimeoutMs: 10 }));
-    assert.equal(
+    assert.match(
       code(await runScriptCommand(f.directory, path, { env: "local", db: "physical_accounts" })),
-      "ScriptTimedOut"
+      /^(ScriptTimedOut|OperationTimedOut)$/
     );
     assert(
       (

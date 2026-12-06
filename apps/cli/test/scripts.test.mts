@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { BSON, MongoClient } from "mongodb";
@@ -112,7 +113,9 @@ function code(result: WorkerResult) {
   return result.error.code;
 }
 
-test("scripts receive real native handles and BSON without driver imports, reuse modules and pools, and connect across environments", async (t) => {
+test("scripts receive real native handles and BSON without driver imports, reuse modules and pools, and connect across environments", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(
     t,
     `import assert from "node:assert/strict";
@@ -163,7 +166,9 @@ export default async ({db,args,connect,signal,bson}) => {
     new Set(['["local","primary"]', '["other","primary"]'])
   );
 });
-test("argument preflight rejects malformed, oversized and unsafe input before any pool or secret use", async (t) => {
+test("argument preflight rejects malformed, oversized and unsafe input before any pool or secret use", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(t, "export default async ({args})=>args;");
   for (const args of ["{", "1e999", "9007199254740993", '{"n":-9007199254740993}'])
     assert.equal(code(await f.operations.execute({ ...f.request, args })), "InputInvalid");
@@ -184,7 +189,9 @@ test("argument preflight rejects malformed, oversized and unsafe input before an
     assert.throws(() => decodeOperation({ ...f.request, timeoutMs }));
   assert.throws(() => decodeOperation({ ...f.request, unexpected: true }));
 });
-test("script connect and thrown errors return sanitized failure categories", async (t) => {
+test("script connect and thrown errors return sanitized failure categories", {
+  timeout: 30000,
+}, async (t) => {
   for (const [body, expected] of [
     ["export default async ({connect})=>connect({env:'unknown'});", "EnvironmentNotFound"],
     [
@@ -202,7 +209,9 @@ test("script connect and thrown errors return sanitized failure categories", asy
     assert(!JSON.stringify(result).includes("synthetic-secret"));
   }
 });
-test("module loading rejects invalid exports, syntax errors and missing imports", async (t) => {
+test("module loading rejects invalid exports, syntax errors and missing imports", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(t, "export default async ()=>({original:true});");
   for (const [name, body] of [
     ["invalid.mjs", "export default 12;"],
@@ -218,7 +227,9 @@ test("module loading rejects invalid exports, syntax errors and missing imports"
     "ScriptUnavailable"
   );
 });
-test("entry reads are regular and bounded, including nonblocking POSIX FIFOs", async (t) => {
+test("entry reads are regular and bounded, including nonblocking POSIX FIFOs", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(t, "export default async()=>1;");
   await writeFile(f.path, "x".repeat(1024 * 1024 + 1));
   assert.equal(code(await f.operations.execute(f.request)), "ScriptUnavailable");
@@ -228,7 +239,9 @@ test("entry reads are regular and bounded, including nonblocking POSIX FIFOs", a
     assert.equal(code(await f.operations.execute({ ...f.request, path })), "ScriptUnavailable");
   }
 });
-test("script results reject native handles, cycles, functions and oversized data while retaining BSON precision", async (t) => {
+test("script results reject native handles, cycles, functions and oversized data while retaining BSON precision", {
+  timeout: 30000,
+}, async (t) => {
   for (const [body, expected] of [
     ["export default async ({db})=>db;", "ResultEncodingFailed"],
     ["export default async ({db})=>db.collection('users').find({});", "ResultEncodingFailed"],
@@ -248,7 +261,9 @@ test("script results reject native handles, cycles, functions and oversized data
   const result = await f.operations.execute(f.request);
   assert.equal(value(result), null);
 });
-test("nested undefined results explain how to return missing values without exposing data", async (t) => {
+test("nested undefined results explain how to return missing values without exposing data", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(
     t,
     "export default async ()=>({privateField:'private-content', optional:undefined});"
@@ -262,7 +277,9 @@ test("nested undefined results explain how to return missing values without expo
   assert(!JSON.stringify(result).includes("privateField"));
 });
 
-test("cooperative deadlines abort the signal and classify awaited rejections without returning before the script settles", async (t) => {
+test("cooperative deadlines abort the signal and classify awaited rejections without returning before the script settles", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(
     t,
     `export default async ({signal}) => new Promise((resolve,reject)=>{
@@ -275,7 +292,9 @@ test("cooperative deadlines abort the signal and classify awaited rejections wit
   assert(performance.now() - start >= 45);
   assert(!JSON.stringify(result).includes("private abort"));
 });
-test("deadline zero allows completion and runner shutdown signals in-progress scripts", async (t) => {
+test("deadline zero allows completion and runner shutdown signals in-progress scripts", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(
     t,
     "export default async ()=>{await new Promise(r=>setTimeout(r,80));return true;};"
@@ -302,7 +321,9 @@ test("deadline zero allows completion and runner shutdown signals in-progress sc
     (e: unknown) => typeof e === "object" && e !== null && "code" in e && e.code === "ScriptStopped"
   );
 });
-test("supervisor script deadlines start on dispatch, allow zero, and discard uncooperative work without replay", async (t) => {
+test("supervisor script deadlines start on dispatch, allow zero, and discard uncooperative work without replay", {
+  timeout: 30000,
+}, async (t) => {
   const worker = createWorkerSupervisor(tmpdir(), {
     entrypoint: new URL("./fixtures/worker.mjs", import.meta.url),
     shutdownTimeoutMs: 20,
@@ -319,7 +340,9 @@ test("supervisor script deadlines start on dispatch, allow zero, and discard unc
   assert((await second).ok);
   assert.equal(worker.status().queued, 0);
 });
-test("history records one script operation and excludes paths, args, script bodies, secondary targets and returned data", async (t) => {
+test("history records one script operation and excludes paths, args, script bodies, secondary targets and returned data", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(
     t,
     "export default async({connect,args})=>{await connect({env:'other',db:'physical_analytics'});return {private:args};};"
@@ -354,7 +377,9 @@ test("history records one script operation and excludes paths, args, script bodi
   }
 });
 
-test("real worker reset clears ESM entry and imported modules without replaying changed or queued scripts", async (t) => {
+test("real worker reset clears ESM entry and imported modules without replaying changed or queued scripts", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(
     t,
     "import {name} from './dependency.mjs'; let calls=0; export default async()=>({name,calls:++calls,pid:process.pid});"
@@ -384,7 +409,9 @@ test("real worker reset clears ESM entry and imported modules without replaying 
   assert.equal(third["changed"], true);
   assert.notEqual(third["pid"], first["pid"]);
 });
-test("an uncooperative real script and its queue are terminated once; startup imports also obey the active deadline", async (t) => {
+test("an uncooperative real script and its queue are terminated once; startup imports also obey the active deadline", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(
     t,
     "import {appendFileSync} from 'node:fs';export default async({args})=>{appendFileSync(args.path,'once\\n');while(true){}};",
@@ -417,15 +444,28 @@ test("an uncooperative real script and its queue are terminated once; startup im
   assert.equal(await readFile(marker, "utf8"), "once\n");
 });
 
-test("finite CPU work cannot succeed after the deadline before timers run", async (t) => {
+test("a script cannot return a successful result past the deadline before timers run", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(
     t,
-    "export default async()=>{const end=performance.now()+150;while(performance.now()<end){}return true;};"
+    `let elapsed = 0;
+    export const now = () => elapsed;
+    export default () => { elapsed = 100; return true; };`
   );
-  assert.equal(code(await f.worker.execute({ ...f.request, timeoutMs: 100 })), "ScriptTimedOut");
+  const entry = pathToFileURL(await realpath(f.path)).href;
+  const { now } = (await import(entry)) as { now: () => number };
+  t.mock.method(performance, "now", now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.equal(
+    code(await f.operations.execute({ ...f.request, timeoutMs: 100 })),
+    "ScriptTimedOut"
+  );
 });
 
-test("script results preserve signed Int64 edges and refuse inexact relaxed JSON", async (t) => {
+test("script results preserve signed Int64 edges and refuse inexact relaxed JSON", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(
     t,
     "export default async({bson})=>({min:bson.Long.MIN_VALUE,max:bson.Long.MAX_VALUE});"
@@ -440,7 +480,7 @@ test("script results preserve signed Int64 edges and refuse inexact relaxed JSON
   );
 });
 
-test("script results preserve native BSON values", async (t) => {
+test("script results preserve native BSON values", { timeout: 30000 }, async (t) => {
   const f = await fixture(
     t,
     "export default async({bson})=>({int:new bson.Int32(7),double:new bson.Double(1.25),regex:/^a/im,decimal:bson.Decimal128.fromString('1.25'),binary:new bson.Binary(new Uint8Array([1,2,3])),buffer:Buffer.from([1,2,3]),code:new bson.Code('return n',{n:1}),ref:new bson.DBRef('users',new bson.ObjectId('000000000000000000000001'),'db'),timestamp:new bson.Timestamp({t:1,i:2}),uuid:new bson.UUID('00000000-0000-0000-0000-000000000001'),date:new Date(0)});"
@@ -460,7 +500,9 @@ test("script results preserve native BSON values", async (t) => {
   });
 });
 
-test("large JavaScript numbers round-trip as doubles rather than inexact Int64", async (t) => {
+test("large JavaScript numbers round-trip as doubles rather than inexact Int64", {
+  timeout: 30000,
+}, async (t) => {
   const f = await fixture(t, "export default async()=>({nested:[2**63]});");
   const encoded = value(await f.operations.execute(f.request));
   const decoded = BSON.EJSON.deserialize({ value: encoded }, { relaxed: false })["value"];
