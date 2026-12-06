@@ -101,33 +101,50 @@ layout, pinned to a release commit:
 - `cli` passes when those jobs succeeded, or were skipped because the CLI did not
   change. The shared gate action treats any skipped job as a failure, so the
   gate depends on `cli` rather than on the skippable jobs directly.
-- `dependency-review` runs on every PR. `gate` uses the shared gate action over
-  `changes`, `dependency-review` and `cli`.
+- `changeset-policy` checks the PR diff for a CLI changeset when one is required.
+  `dependency-review` runs on every PR. The shared `gate` requires these checks,
+  `changes` and `cli` to pass.
 
 `pr-title.yml` calls the shared title check. Dependabot proposes weekly npm and
 GitHub Actions updates; review action pin changes by hand.
 
 ## Releases
 
-There is one package and no changelog or Changesets. The source version stays
-`0.0.0`.
+Run `mise exec -- npm run changeset` and select `@abijith-suresh/runnel`.
+Choose patch for a compatible fix, minor for a compatible feature, or major
+for a breaking change. Write a short note for CLI users and commit the
+generated file under `.changeset/` with your change.
 
-Every push to `main` that touches the CLI runs `.github/workflows/publish-dev.yml`.
-It builds, tests and runs the installed-tarball check, then sets the version to
-`0.0.0-dev.<YYYYMMDD>.<run number>` in the runner's copy of the manifest and
-publishes under the `dev` tag with npm trusted publishing (GitHub OIDC, no token):
+PRs touching `apps/cli/`, the UI kit bundled with the CLI, or shared build and
+dependency inputs need a CLI changeset. Site-only and docs-only PRs outside the
+published package are exempt. Changesets consumes the notes and updates the
+CLI version, lockfile and changelog in its generated Version Packages PR.
+
+The `Publish` workflow runs on pushes to `main`. Both channels use npm trusted
+publishing through GitHub OIDC. See the [npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers/).
+
+- **Dev.** When changesets are pending, the workflow builds and tests
+  `<pending version>-dev.<YYYYMMDD>.<run number>`. Set `NPM_PUBLISH_DEV=true`
+  to publish that tarball under the `dev` tag. You can also run the dev build
+  from the Actions tab on `main`.
+- **Stable.** Changesets opens or updates `chore(release): version packages`.
+  Merge that PR to publish the new version under `latest` and create a GitHub
+  Release tagged `v<version>`. The first Version Packages PR targets `1.0.0`.
 
 ```sh
+npm install --global @abijith-suresh/runnel
 npm install --global @abijith-suresh/runnel@dev
 ```
 
-It can also be run by hand from the Actions tab on `main`. `0.0.1` will be the
-first stable release, cut with release-please when the owner decides.
+Before opening the first Version Packages PR, enable **Allow GitHub Actions to
+create and approve pull requests** under Settings → Actions → General →
+Workflow permissions. If the generated PR shows **Approve workflows to run**,
+click it to start the required checks.
 
-### One-time npm setup (owner)
+### One-time npm setup
 
-Tracked in [#52](https://github.com/abijith-suresh/runnel/issues/52). Until it is
-done the workflow builds and tests but skips the publish step.
+The owner completes [#52](https://github.com/abijith-suresh/runnel/issues/52)
+before merging the first Version Packages PR.
 
 1. Make sure you own the `@abijith-suresh` scope on npmjs.com.
 2. npm configures trusted publishers on an existing package's settings page, so
@@ -142,16 +159,15 @@ done the workflow builds and tests but skips the publish step.
    git checkout -- package.json
    ```
 
-3. On npmjs.com open the package, then Settings → Trusted publishing → GitHub
-   Actions, and enter: owner `abijith-suresh`, repository `runnel`, workflow
-   filename `publish-dev.yml`, no environment. Allow `npm publish`; npm
-   configurations created after September 2026 allow only `npm stage publish`
-   unless you tick it.
+3. On npmjs.com, open the package, then Settings → Trusted publishing → GitHub
+   Actions. Enter `abijith-suresh` for the owner, `runnel` for the repository,
+   and `publish.yml` for the workflow filename. Leave Environment blank and
+   select **Allow npm publish**.
 4. In the GitHub repository, add the Actions variable `NPM_PUBLISH_DEV` with the
    value `true` (Settings → Secrets and variables → Actions → Variables).
-5. Run `Publish dev` from the Actions tab and check that
-   `npm view @abijith-suresh/runnel dist-tags` shows the new `dev` version with
-   provenance.
+5. Run `Publish` from the Actions tab on `main` while changesets are pending.
+   Check that `npm view @abijith-suresh/runnel dist-tags` shows the new `dev`
+   version and that npmjs.com shows provenance for it.
 6. Then, under the package's Settings → Publishing access, choose
    "Require two-factor authentication and disallow tokens". Trusted publishing
    keeps working.

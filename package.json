@@ -28,13 +28,17 @@
     "check:mongodb": "npm run build && node scripts/pack-check.mjs --mongodb",
     "check:mongodb-auth": "npm run build && node scripts/check-auth-mongodb.mjs",
     "test:ui": "node scripts/check-lock.mjs npm run test:ui:steps",
-    "test:ui:steps": "npm run build && node scripts/ui-browser-check.mjs"
+    "test:ui:steps": "npm run build && node scripts/ui-browser-check.mjs",
+    "changeset": "changeset",
+    "version:packages": "changeset version && npm install --package-lock-only --ignore-scripts"
   },
   "lint-staged": {
     "*.{js,mjs,cjs,ts,tsx,css,html,json,jsonc}": "biome check --write --no-errors-on-unmatched"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
+    "@changesets/cli": "3.1.0",
+    "@changesets/parse": "1.1.0",
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
     "@playwright/test": "1.65.2",
