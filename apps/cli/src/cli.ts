@@ -34,7 +34,12 @@ Usage:
   runnel count <collection> [-e <environment>] [-c <connection>] [-d <database>] [--filter <json> | --filter-file <file>]
   runnel aggregate <collection> [-e <environment>] [-c <connection>] [-d <database>] (--pipeline <json> | --pipeline-file <file>) [options]
   runnel run <script.mjs> [-e <environment>] [-c <connection>] [-d <database>] [options] [-- <args...>]
-  runnel export <collection> [-e <environment>] [-c <connection>] [-d <database>] --output <file> [--format ejson] [--limit <n>]
+  runnel export <collection> --output <file> [-h | --help]
+    [-e <environment> | --env <environment>] [-d <database> | --db <database>]
+    [-c <connection> | --connection <connection>]
+    [--filter <json> | --filter-file <file>] [--sort <json> | --sort-file <file>]
+    [--projection <json> | --projection-file <file>]
+    [--limit <n>] [--skip <n>] [--format <ejson|json>]
   runnel server status | reset | stop [--force]
 
 Options:
@@ -620,6 +625,15 @@ async function main(): Promise<number> {
     return 1;
   }
 }
+
+function handleOutputError(error: NodeJS.ErrnoException): never {
+  // Exiting the CLI closes its request socket, which the detached server already handles.
+  if (error.code === "EPIPE") process.exit(0);
+  throw error;
+}
+
+process.stdout.on("error", handleOutputError);
+process.stderr.on("error", handleOutputError);
 
 main()
   .then((status) => {

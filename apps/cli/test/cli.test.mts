@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +32,40 @@ test("no arguments print available options on stdout", () => {
   assert.match(result.stdout, /runnel find <collection>/);
   assert.match(result.stdout, /Exports save bounded JSON\/EJSON arrays/);
 });
+
+test("top-level help includes every export option in its synopsis", () => {
+  const result = run(["--help"]);
+  assert.equal(result.status, 0, result.stderr);
+  const synopsis = result.stdout.match(/^ {2}runnel export .+(?:\n {4}.+)*/m)?.[0];
+  assert(synopsis);
+
+  const exportHelp = run(["export", "--help"]);
+  assert.equal(exportHelp.status, 0, exportHelp.stderr);
+  const options = exportHelp.stdout.split("\nOptions:\n")[1]?.split("\n\n")[0];
+  assert(options);
+  const flags = (value: string) => new Set(value.match(/--[\w-]+/g));
+  assert.deepEqual(flags(synopsis), flags(options));
+});
+
+for (const stream of ["stdout", "stderr"] as const) {
+  test(`a closed ${stream} pipe exits quietly`, async () => {
+    const arg = stream === "stdout" ? "--help" : "unknown-command";
+    const child = spawn(process.execPath, [executable, arg], {
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 5000,
+    });
+    child[stream].destroy();
+    const openStream = stream === "stdout" ? child.stderr : child.stdout;
+    let output = "";
+    openStream.setEncoding("utf8").on("data", (chunk: string) => {
+      output += chunk;
+    });
+    const [status, signal] = await once(child, "close");
+    assert.equal(output, "");
+    assert.equal(signal, null);
+    assert.equal(status, 0);
+  });
+}
 
 test("command help works without operands or catalog access and lists only supported options", () => {
   const helpByCommand = new Map<string, string>();
