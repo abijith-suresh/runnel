@@ -909,7 +909,7 @@ test("the browser lists, finds, pages and counts through MongoDB and a fake prov
             },
           };
     },
-    async runScript() {
+    async scriptDatabase() {
       throw new Error("Not used");
     },
     mapError: () => ({ ok: false, error: { code: "DatabaseOperationFailed", message: "x" } }),
