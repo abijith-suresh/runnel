@@ -11,10 +11,16 @@ const repo = "abijith-suresh/runnel";
 const pending = ".changeset/first-stable-release.md";
 const versionPr = { HEAD_REF: "changeset-release/main", HEAD_REPO: repo, BASE_REPO: repo };
 
+// Git hooks export repository-local variables that override a fixture's cwd.
+const fixtureEnv = { ...process.env };
+const gitLocalEnv = execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" });
+for (const key of gitLocalEnv.trim().split("\n")) delete fixtureEnv[key];
+
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), "runnel-changeset-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const git = (...args) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", env: fixtureEnv }).trim();
   const write = (path, content) => {
     const file = join(cwd, path);
     mkdirSync(dirname(file), { recursive: true });
@@ -34,7 +40,7 @@ function fixture(t) {
     const result = spawnSync(process.execPath, [policy], {
       cwd,
       encoding: "utf8",
-      env: { ...process.env, BASE_SHA: base, HEAD_SHA: head, ...env },
+      env: { ...fixtureEnv, BASE_SHA: base, HEAD_SHA: head, ...env },
     });
     return { status: result.status, output: result.stderr || result.stdout };
   }
