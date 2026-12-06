@@ -1,98 +1,52 @@
 # Runnel
 
-Runnel gives agents named access to MongoDB. A human registers an environment and a hidden
-connection string once. Credentials stay in OS storage. Agents discover
-connections and select databases by name.
+Runnel lets coding agents work with your MongoDB databases by name. You
+register each connection once. The connection string goes into your OS
+keychain, and agents never see it. They list what's registered with one
+command, then query, aggregate, export and run scripts against any of it.
 
-```sh
-runnel add local                  # one hidden connection string prompt
-runnel ls
-runnel find users -e local -d accounts --limit 10
-runnel guide                       # offline agent instructions
-```
+Your database user's permissions decide what an agent can read or write.
+Runnel adds no gates of its own, so give it a credential with the access you
+mean to grant.
 
-The CLI supports discovery, collection metadata, bounded JSON/EJSON queries and
-exports, JavaScript scripts with native database handles, registration management,
-and local operation history. A local background server keeps MongoDB pools warm
-between commands and hosts the management UI on loopback. Database credentials
-govern read and write access. `runnel ui` prints a one-time browser link, and
-`--open` opens it.
-
-See [CLI usage](apps/cli/README.md) for commands and limits,
-[contributing](CONTRIBUTING.md) for local installation and development, and
-[agent trials](AGENT_TRIALS.md) for observed usability and remaining limitations.
+Everything runs on your machine. One small background server holds the
+database connections and serves a local setup page.
 
 ## Install
 
-Development builds are published from `main` under the npm `dev` tag, once npm
-publishing is set up ([#52](https://github.com/abijith-suresh/runnel/issues/52)).
-Runnel needs Node 24.19.0 or newer.
+Runnel needs Node 24.19 or newer. Until `1.0.0` ships, install the latest
+build from `main`:
 
 ```sh
-npm install --global @abijith-suresh/runnel@dev
+npm i -g @abijith-suresh/runnel@dev
 ```
 
-There is no stable release yet. `0.0.1` will be the first.
-
-## Development
-
-Use the Node and npm versions pinned in `mise.toml`, then run:
+## Set up
 
 ```sh
-npm ci
-npm run verify
+runnel ui
 ```
 
-`verify` checks formatting and lint, builds once, typechecks, runs the tests,
-and installs the packed tarball in a temporary directory to check the installed
-CLI. It needs no database or credentials. See [contributing](CONTRIBUTING.md)
-for the workflow and how dev builds are published.
+This prints a one-time link to a local page. Open it, add a connection with an
+environment name (say `work`), paste the connection string and save. Runnel
+tests the connection and lists the databases it can reach. Run `runnel ui`
+again whenever you want to change something.
 
-## Architecture
+## Hand it to an agent
 
-The repository is an npm workspace. `apps/cli` is the only published package,
-`@abijith-suresh/runnel` (bare `runnel` is taken on npm). Inside it,
-`src/core` holds provider-independent target selection and
-`src/providers/mongodb` holds the MongoDB connection parsing and pools. Biome
-rejects provider imports in core.
+Tell your agent to run `runnel guide`, or load the bundled skill from the path
+that `runnel skill path` prints. Then it can work on its own:
 
-MongoDB pools use one client per registered connection, shared by its databases. Native driver handles stay inside the worker.
-Only JSON application values cross IPC.
+```sh
+runnel ls                                    # everything registered, in one call
+runnel list -e work -d app                   # collections in a database
+runnel find orders -e work -d app --limit 5
+runnel run report.mjs -e work -d app         # a script with a native driver handle
+```
 
-The CLI uses a user-wide `catalog.json` (`$XDG_CONFIG_HOME/runnel` or
-`~/.config/runnel` on Linux; `%APPDATA%/runnel` on Windows; an absolute
-`RUNNEL_HOME` overrides it). Schema version 3 stores settings and named
-environments. Each environment contains named connections. Each connection records
-its provider, a credential reference, cached known databases, and the last
-successful refresh time. Environment and
-connection names use 1–64 ASCII letters, digits, underscores, or hyphens,
-excluding `__proto__`, `constructor`, and `prototype`.
-
-If you have a version 1 or 2 catalog, move it aside and set up again with
-`runnel add`. The background server restarts when the CLI version changes.
-
-`runnel config` returns redacted environment and connection metadata and effective settings,
-without credentials or secret references. `runnel settings` reads settings;
-`runnel settings set` updates validated timeouts/history under the catalog lock.
-These reads/writes are offline and never start database work. See the
-[settings behavior](apps/cli/README.md#settings) for bounds and application timing.
-The background server starts on the first database operation or `runnel ui`.
-Pools close after five minutes idle. The server exits after 30 minutes without
-work or a browser session by default. Operation
-history is on by default in a private file below the catalog directory.
+The [CLI reference](apps/cli/README.md) documents every command, flag and
+error code. [CONTRIBUTING.md](CONTRIBUTING.md) covers development.
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-## Local human manager
-
-Run `runnel ui`, then use the terminal's one-use pairing link within 60 seconds.
-`runnel ui --open` explicitly opens it in the default browser. The installed CLI
-ships the static assets and fonts; no Vite server or frontend build runs at startup.
-Add a connection with an environment, a hidden connection string and a name;
-saving tests it. Each connection shows its host, status and known databases, with
-Test, Replace credential, Rename and Remove. Activity lists recent agent
-operations. Settings covers idle timeouts, history size, theme and Stop server.
-See [CLI usage](apps/cli/README.md#local-human-manager) for pairing
-and recovery details.

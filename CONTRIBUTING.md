@@ -39,6 +39,14 @@ build from. It is never published on its own:
 | `src/components/` | Solid 2 components on Kobalte 2. |
 | `gallery/` | Every component in both themes: `npm run gallery -w packages/ui`. |
 
+One background server process owns every database client and serves both the
+CLI (over local IPC) and the UI (over loopback HTTP). Scripts run in a separate
+supervised process. MongoDB gets one client per registered connection, shared
+by its databases, and native driver objects never leave the server side; only
+JSON crosses IPC. The catalog (schema version 3) holds environments,
+connections, credential references and cached database lists, never
+credentials.
+
 Use `.js` import specifiers for relative ESM imports. Effect v4 is the effect
 system: model fallible work with typed Effects and resource scopes. The official
 MongoDB driver stays inside the provider and the worker.
@@ -55,6 +63,7 @@ MongoDB driver stays inside the provider and the worker.
 | `npm run pack:check` | Packs the CLI, installs the tarball in a temporary consumer and runs installed checks; build first |
 | `npm run lint`, `format`, `format:check` | Biome |
 | `npm run clean` | Removes build output and TypeScript caches |
+| `npm run docs:errors` | Regenerates the error table in the CLI reference from `apps/cli/src/error-codes.ts`; build first. `test:scripts` fails while it is stale |
 | `npm run test:ui` | Installed manager in Chromium; run `npm exec -- playwright install chromium` once |
 | `npm run install:local -- /absolute/new-directory` | Builds and installs the CLI tarball into a new directory |
 | `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry |
@@ -131,11 +140,6 @@ publishing through GitHub OIDC. See the [npm trusted publishing docs](https://do
   Merge that PR to publish the new version under `latest` and create a GitHub
   Release tagged `v<version>`. The first Version Packages PR targets `1.0.0`.
 
-```sh
-npm install --global @abijith-suresh/runnel
-npm install --global @abijith-suresh/runnel@dev
-```
-
 Before opening the first Version Packages PR, enable **Allow GitHub Actions to
 create and approve pull requests** under Settings → Actions → General →
 Workflow permissions. If the generated PR shows **Approve workflows to run**,
@@ -196,17 +200,10 @@ To use the compiled CLI directly, run `npm run build` and then
 `node apps/cli/dist/cli.js`. After rebuilding, run `runnel server stop` so the
 server reloads.
 
-Setup needs an interactive terminal and native credential storage: a session
-D-Bus and an unlocked Secret Service store such as GNOME Keyring on Linux, or
-Windows credential storage. Set an absolute private `RUNNEL_HOME` for an
-isolated catalog, and stop the test server before changing it.
-
-```sh
-runnel add local
-runnel ls
-runnel find users -e local -d sandbox --limit 10
-runnel server stop
-```
+Registering a connection needs native credential storage (see the
+[CLI reference](apps/cli/README.md#setting-up-connections)). Set an absolute
+private `RUNNEL_HOME` for an isolated catalog, and run `runnel server stop`
+before changing it.
 
 `RUNNEL_TEST_MONGODB_PORT=<port> npm run check:mongodb` installs the tarball in a
 temporary consumer and runs it against a local test MongoDB that allows synthetic
@@ -233,8 +230,19 @@ real vault availability or interactive Ctrl+C behavior on a managed laptop.
 
 ## Documentation
 
-The product direction lives in issue
-[#43](https://github.com/abijith-suresh/runnel/issues/43). [README.md](README.md)
-covers status and architecture, [apps/cli/README.md](apps/cli/README.md) the
-commands, and this file the development workflow and releases. Update the
-document that owns a fact when you change it, and keep prose short and plain.
+Each fact has one home. Link to it instead of restating it.
+
+| Document | Reader | Owns |
+| --- | --- | --- |
+| [README.md](README.md) | someone deciding to try Runnel | what it is, install, first setup, first agent commands |
+| [apps/cli/README.md](apps/cli/README.md) | users looking something up; ships in the npm package | every command, flag, limit, output shape and error code |
+| [apps/cli/skills/runnel/SKILL.md](apps/cli/skills/runnel/SKILL.md) | agents, offline | how to work: discovery, targeting, Extended JSON, export, the script contract, recovering from errors |
+| this file | contributors | development, CI and releases |
+
+`runnel guide <topic>` prints one `##` section of the skill, so keep its
+headings (`Overview`, `Query`, `Scripts`, `Errors`, `Management`) and make
+each section make sense alone. The skill must be enough for an agent that has
+only the installed package: test changes to it with a fresh agent on a clean
+install. The error table in the CLI reference is generated; never edit it by
+hand. Product direction lives in issue
+[#43](https://github.com/abijith-suresh/runnel/issues/43).
