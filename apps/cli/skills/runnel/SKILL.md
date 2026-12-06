@@ -24,8 +24,8 @@ runnel ls
 
 Every database command takes `-e <environment>`, `-c <connection>` and
 `-d <database>`. Leave a flag off only when there is exactly one choice at
-that level. For `-d`, the choices are the connection's `knownDatabases` minus
-`admin`, `local` and `config`. When a flag is missing or wrong, the error
+that level. For `-d` that count ignores `admin`, `local` and `config`, but
+you can still name any of them explicitly. When a flag is missing or wrong, the error
 lists the valid names, so you can fix the command without another `ls`:
 
 ```json
@@ -105,7 +105,7 @@ writing pipeline does.
 documents to a new file as one array instead of printing them:
 
 ```sh
-runnel export orders -d app --filter '{"status":"paid"}' --sort '{"_id":1}' --limit 1000 --output paid-orders.ejson
+runnel export orders -d app --filter '{"status":"paid"}' --sort '{"_id":1}' --output paid-orders.ejson
 ```
 
 ```json
@@ -114,8 +114,9 @@ runnel export orders -d app --filter '{"status":"paid"}' --sort '{"_id":1}' --li
 
 `--output` must name a file that doesn't exist yet, in a directory that
 does. The extension doesn't pick the format; `--format` does. The same caps
-apply, so check `truncated`. In the example above the default limit of 100 cut
-the export short. An export is a bounded sample, not a backup.
+apply, so check `truncated`. Above, the default limit of 100 cut the export
+short; rerun with `--limit 1000` and a new file name. Past 1000 documents,
+export in pages with `--skip`. An export is a bounded sample, not a backup.
 
 ## Scripts
 
