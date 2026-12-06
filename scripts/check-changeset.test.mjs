@@ -16,7 +16,7 @@ const fixtureEnv = { ...process.env };
 const gitLocalEnv = execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" });
 for (const key of gitLocalEnv.trim().split("\n")) delete fixtureEnv[key];
 
-function fixture(t) {
+function fixture(t, setup = () => {}) {
   const cwd = mkdtempSync(join(tmpdir(), "runnel-changeset-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args) =>
@@ -34,6 +34,7 @@ function fixture(t) {
   git("init", "-q");
   write(pending, '---\n"@abijith-suresh/runnel": major\n---\n\nFirst stable release.\n');
   write("apps/cli/package.json", '{"version":"0.0.0"}\n');
+  setup(write);
   const base = commit();
 
   function check(head, env = {}) {
@@ -60,6 +61,48 @@ test("CLI test-only changes pass without a changeset", (t) => {
   assert.equal(check(commit()).status, 0);
   write("apps/cli/src/server-operations.ts", "export {};\n");
   assert.equal(check(commit()).status, 1);
+});
+
+function lock(packages) {
+  return `${JSON.stringify({ lockfileVersion: 3, packages }, null, 2)}\n`;
+}
+
+const baseLock = {
+  "": { workspaces: ["apps/*"], devDependencies: { tool: "1.0.0" } },
+  "apps/cli": { dependencies: { driver: "1.0.0" }, devDependencies: { bundler: "1.0.0" } },
+  "node_modules/driver": { version: "1.0.0", dependencies: { shared: "^1.0.0" } },
+  "node_modules/shared": { version: "1.0.0" },
+  "node_modules/bundler": { version: "1.0.0", dev: true },
+  "node_modules/tool": { version: "1.0.0", dev: true },
+};
+
+test("lock changes outside the CLI's runtime packages pass without a changeset", (t) => {
+  const { write, commit, check } = fixture(t, (write) =>
+    write("package-lock.json", lock(baseLock))
+  );
+  write("apps/site/package.json", '{"dependencies":{"framework":"1.0.0","bundler":"2.0.0"}}\n');
+  write(
+    "package-lock.json",
+    lock({
+      ...baseLock,
+      "apps/site": { dependencies: { framework: "1.0.0", bundler: "2.0.0" } },
+      "node_modules/framework": { version: "1.0.0", dependencies: { shared: "^1.0.0" } },
+      // The site's need moves a CLI build tool; the published CLI does not install it.
+      "node_modules/bundler": { version: "2.0.0" },
+      "node_modules/@runnel/site": { resolved: "apps/site", link: true },
+    })
+  );
+  assert.equal(check(commit()).status, 0);
+});
+
+test("lock changes to the CLI's runtime packages require a changeset", (t) => {
+  const { write, commit, check } = fixture(t, (write) =>
+    write("package-lock.json", lock(baseLock))
+  );
+  write("package-lock.json", lock({ ...baseLock, "node_modules/shared": { version: "1.1.0" } }));
+  const bumped = check(commit());
+  assert.equal(bumped.status, 1);
+  assert.match(bumped.output, /package-lock\.json/);
 });
 
 test("bundled UI changes require a valid CLI note in the PR diff", (t) => {

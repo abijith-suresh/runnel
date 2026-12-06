@@ -22,6 +22,63 @@ function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" });
 }
 
+// The lock entries a user gets when installing the published CLI: its runtime
+// dependencies and everything they reach. npm resolves a name from the requiring
+// package's location up through its parents' node_modules. Build and test tooling is
+// left out; changing it in a manifest is still a CLI path above.
+function runtimeEntries(lock) {
+  const packages = lock?.packages;
+  if (!packages || typeof packages !== "object") return undefined;
+  const resolve = (from, name) => {
+    let dir = from;
+    for (;;) {
+      const key = `${dir ? `${dir}/` : ""}node_modules/${name}`;
+      if (packages[key]) return key;
+      if (!dir) return undefined;
+      const parent = dir.lastIndexOf("/node_modules/");
+      dir = parent >= 0 ? dir.slice(0, parent) : "";
+    }
+  };
+  const seen = new Map();
+  const visit = (key) => {
+    const entry = packages[key];
+    if (seen.has(key) || !entry) return;
+    // npm rewrites dev/optional/peer flags when another workspace starts depending on a
+    // package; that does not change what the CLI installs.
+    const { dev, optional, devOptional, peer, ...installed } = entry;
+    seen.set(key, JSON.stringify(installed));
+    if (entry.link) return visit(entry.resolved);
+    const names = Object.keys({
+      ...entry.dependencies,
+      ...entry.optionalDependencies,
+      ...entry.peerDependencies,
+    });
+    for (const name of names) {
+      const found = resolve(key, name);
+      if (found) visit(found);
+    }
+  };
+  visit("apps/cli");
+  return seen;
+}
+
+// A lock change that leaves the CLI's runtime packages alone, such as adding the site's
+// dependencies, does not change the release.
+function lockChangesCli(base, head) {
+  const read = (sha) => {
+    try {
+      return runtimeEntries(JSON.parse(git("show", `${sha}:package-lock.json`)));
+    } catch {
+      return undefined;
+    }
+  };
+  const before = read(base);
+  const after = read(head);
+  if (!before || !after || before.size !== after.size) return true;
+  for (const [key, entry] of before) if (after.get(key) !== entry) return true;
+  return false;
+}
+
 function isValidChangeset(head, path) {
   const content = git("show", `${head}:${path}`);
   try {
@@ -51,7 +108,10 @@ for (let index = 0; index < fields.length; index += 2) {
 }
 
 const cliChanges = changes.filter(
-  ({ path }) => cliPaths.test(path) && !path.startsWith("apps/cli/test/")
+  ({ path }) =>
+    cliPaths.test(path) &&
+    !path.startsWith("apps/cli/test/") &&
+    (path !== "package-lock.json" || lockChangesCli(BASE_SHA, HEAD_SHA))
 );
 const isVersionPr =
   HEAD_REF === "changeset-release/main" &&
