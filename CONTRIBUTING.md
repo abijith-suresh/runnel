@@ -73,6 +73,7 @@ MongoDB driver stays inside the provider and the worker.
 | `npm run install:local -- /absolute/new-directory` | Builds and installs the CLI tarball into a new directory |
 | `npm run dev -w @runnel/site` | Serves the site locally with reload |
 | `npm run build -w @runnel/site`, `check -w @runnel/site` | Builds the site into `apps/site/dist`; `astro check` for types |
+| `npm run page-check -w @runnel/site` | After a site build: loads it in Chromium, fails on off-site requests or overflow, writes screenshots |
 | `npm run screenshots -w @runnel/site` | Runs `test:ui` and refreshes the site's UI screenshots (WebP) from its captures |
 | `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry |
 | `npm run check:mongodb` | Optional installed check against a loopback test MongoDB (`RUNNEL_TEST_MONGODB_PORT`) |
@@ -120,8 +121,10 @@ layout, pinned to a release commit:
   gate depends on `cli` rather than on the skippable jobs directly.
 - `changes` also decides whether the site changed (`apps/site/`, `packages/ui/`,
   the lock, Biome and mise config, or `ci.yml`). When it did, `site-quality` runs
-  Biome over `apps/site`, `astro check` and the site build, and uploads the built
-  site as the `site` artifact. `site` turns a skip into success the same way `cli`
+  Biome over `apps/site`, `astro check`, the site build and `page-check`, which
+  loads the page in Chromium in both themes, fails on any off-site request or
+  horizontal overflow, and screenshots it. The build and screenshots are uploaded
+  as the `site` artifact. `site` turns a skip into success the same way `cli`
   does. CLI jobs never build the site.
 - `changeset-policy` checks the PR diff for a CLI changeset when one is required.
   `dependency-review` runs on every PR. The shared `gate` requires these checks,

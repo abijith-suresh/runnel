@@ -10,7 +10,8 @@
     "build": "astro build",
     "preview": "astro preview",
     "check": "astro check",
-    "screenshots": "node scripts/screenshots.mjs"
+    "screenshots": "node scripts/screenshots.mjs",
+    "page-check": "node scripts/page-check.mjs"
   },
   "dependencies": {
     "@runnel/ui": "0.0.0",
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
+    "@playwright/test": "1.65.2",
     "sharp": "0.35.6",
     "typescript": "6.0.3"
   }
