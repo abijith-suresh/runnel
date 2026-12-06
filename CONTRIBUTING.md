@@ -73,8 +73,8 @@ MongoDB driver stays inside the provider and the worker.
 | `npm run install:local -- /absolute/new-directory` | Builds and installs the CLI tarball into a new directory |
 | `npm run dev -w @runnel/site` | Serves the site locally with reload |
 | `npm run build -w @runnel/site`, `check -w @runnel/site` | Builds the site into `apps/site/dist`; `astro check` for types |
-| `npm run page-check -w @runnel/site` | After a site build: loads it in Chromium, fails on off-site requests or overflow, writes screenshots |
-| `npm run screenshots -w @runnel/site` | Runs `test:ui` and refreshes the site's UI screenshots (WebP) from its captures |
+| `npm run page-check -w @runnel/site` | After a site build: loads it in Chromium, fails on off-site requests, overflow or clipped commands, writes screenshots |
+| `npm run screenshots -w @runnel/site` | Builds and installs the CLI, drives its manager with synthetic data and refreshes the site's UI screenshots (WebP) |
 | `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry |
 | `npm run check:mongodb` | Optional installed check against a loopback test MongoDB (`RUNNEL_TEST_MONGODB_PORT`) |
 | `npm run check:mongodb-auth` | Optional authenticated MongoDB check using rootless Podman |
@@ -123,7 +123,7 @@ layout, pinned to a release commit:
   the lock, Biome and mise config, or `ci.yml`). When it did, `site-quality` runs
   Biome over `apps/site`, `astro check`, the site build and `page-check`, which
   loads the page in Chromium in both themes, fails on any off-site request or
-  horizontal overflow, and screenshots it. The build and screenshots are uploaded
+  horizontal overflow or a clipped command, and screenshots it. The build and screenshots are uploaded
   as the `site` artifact. `site` turns a skip into success the same way `cli`
   does. CLI jobs never build the site.
 - `changeset-policy` checks the PR diff for a CLI changeset when one is required.
@@ -166,9 +166,11 @@ generated file under `.changeset/` with your change.
 
 PRs touching `apps/cli/` outside `apps/cli/test/`, the UI kit bundled with the
 CLI, or shared build and dependency inputs need a CLI changeset. Site-only and
-docs-only PRs outside the published package are exempt. Changesets consumes
-the notes and updates the CLI version, lockfile and changelog in its generated
-Version Packages PR.
+docs-only PRs outside the published package are exempt. A `package-lock.json`
+change counts only when it changes a package the published CLI installs, so
+adding site dependencies needs no changeset. Changesets consumes the notes and
+updates the CLI version, lockfile and changelog in its generated Version
+Packages PR.
 
 The `Publish` workflow runs on pushes to `main`. Both channels use npm trusted
 publishing through GitHub OIDC. See the [npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers/).

@@ -58,7 +58,7 @@ const description =
             </div>
           </div>
           <div class="reveal reveal-late">
-            <Screen dark={connectionsDark} light={connectionsLight} alt="The Connections screen of the Runnel UI, listing two MongoDB connections in the work environment." eager />
+            <Screen dark={connectionsDark} light={connectionsLight} alt="The Connections screen of the Runnel UI, listing three MongoDB connections across the personal and work environments, all OK." eager />
           </div>
         </div>
       </section>
@@ -83,7 +83,8 @@ const description =
               <h3 class="step-title">Your agent works by name</h3>
               <pre class="term"><span class="p">$</span> runnel ls
 <span class="p">$</span> runnel find orders -d app \
-    --filter '&#123;"status":"open"&#125;' --limit 20</pre>
+    --filter '&#123;"status":"open"&#125;' \
+    --limit 20</pre>
               <p class="step-note">Every result is one JSON envelope. <code>runnel guide</code> teaches the rest offline.</p>
             </li>
           </ol>
@@ -106,7 +107,7 @@ const description =
           </div>
           <Screen dark={addDark} light={addLight} alt="Adding a connection in the Runnel UI: the connection string field is masked." />
           <div class="lg:col-span-2">
-            <Screen dark={connectionDark} light={connectionLight} alt="A saved connection in the Runnel UI shows its status and databases, never its connection string." />
+            <Screen dark={connectionDark} light={connectionLight} alt="The app connection in the Runnel UI shows its host, status and databases, never its connection string." />
           </div>
         </div>
       </section>
@@ -213,6 +214,9 @@ const description =
     background: var(--rn-surface);
     font-size: var(--rn-text-base);
     line-height: 1.7;
+    /* Wrap rather than clip if a line is still too long for a phone. */
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .term .p {
     color: var(--rn-fg-subtle);

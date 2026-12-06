@@ -1,6 +1,7 @@
 // Serves the built site and loads it in Chromium in both themes at desktop and phone
-// width. Fails on any request that leaves the local server or on horizontal overflow, and
-// writes full-page screenshots to the directory given (default: dist-screenshots).
+// width. Fails on any request that leaves the local server, horizontal overflow or a
+// command clipped inside its box, and writes full-page screenshots to the directory
+// given (default: dist-screenshots).
 //
 //   npm run build -w @runnel/site && npm run page-check -w @runnel/site
 import assert from "node:assert/strict";
@@ -56,6 +57,13 @@ try {
         () => document.documentElement.scrollWidth > window.innerWidth
       );
       assert.equal(overflow, false, `${colorScheme} ${width}: horizontal overflow`);
+      // Commands must wrap or fit, never clip or scroll inside their boxes.
+      const clipped = await page.evaluate(() =>
+        [...document.querySelectorAll("pre, code")]
+          .filter((element) => element.scrollWidth > element.clientWidth + 1)
+          .map((element) => element.textContent?.trim().slice(0, 40))
+      );
+      assert.deepEqual(clipped, [], `${colorScheme} ${width}: clipped commands`);
       const path = join(out, `site-${colorScheme}-${width}.png`);
       await page.screenshot({ path, fullPage: true });
       process.stdout.write(`${path}\n`);

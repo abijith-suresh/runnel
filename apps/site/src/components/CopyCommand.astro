@@ -3,17 +3,33 @@ interface Props {
   command: string;
 }
 const { command } = Astro.props;
+// Break only between words or after a slash, never inside a hyphenated scope name.
+const words = command.split(" ").map((word) => word.split(/(?<=\/)/));
 ---
 
 <div
-  class="flex h-11 items-center gap-3 rounded-md border border-line-strong bg-surface pr-1.5 pl-4 font-mono text-base"
+  class="flex min-h-11 items-center gap-3 rounded-md border border-line-strong bg-surface py-1.5 pr-1.5 pl-4 font-mono text-base"
 >
-  <span class="text-fg-subtle select-none" aria-hidden="true">$</span>
-  <code class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap">{command}</code>
+  <span class="self-start py-1.5 text-fg-subtle select-none" aria-hidden="true">$</span>
+  <code class="min-w-0 flex-1 py-1.5">
+    {
+      words.map((parts, index) => (
+        <>
+          {index > 0 && " "}
+          {parts.map((part, at) => (
+            <>
+              {at > 0 && <wbr />}
+              <span class="whitespace-nowrap">{part}</span>
+            </>
+          ))}
+        </>
+      ))
+    }
+  </code>
   <button
     type="button"
     data-copy={command}
-    class="relative grid size-8 shrink-0 place-items-center rounded-sm text-fg-muted transition-colors duration-[var(--rn-duration)] hover:bg-hover hover:text-fg"
+    class="relative grid size-8 shrink-0 self-start place-items-center rounded-sm text-fg-muted transition-colors duration-[var(--rn-duration)] hover:bg-hover hover:text-fg"
     aria-label="Copy install command"
   >
     <svg data-icon="copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
