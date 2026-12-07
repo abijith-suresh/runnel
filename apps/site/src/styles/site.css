@@ -1,0 +1,11 @@
+@import "@runnel/ui/theme.css";
+
+/* The kit's theme scans its Solid components; the site uses none of them. */
+@source not "../../../../packages/ui/src";
+@source "../";
+
+@layer base {
+  body {
+    font-size: var(--rn-text-md);
+  }
+}

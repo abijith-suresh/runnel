@@ -1,0 +1,28 @@
+{
+  "name": "@runnel/site",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runnel's marketing site: a static Astro build deployed by Vercel.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "astro check",
+    "screenshots": "node scripts/screenshots.mjs",
+    "page-check": "node scripts/page-check.mjs"
+  },
+  "dependencies": {
+    "@runnel/ui": "0.0.0",
+    "@tailwindcss/vite": "4.3.5",
+    "astro": "7.4.14",
+    "tailwindcss": "4.3.5"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@playwright/test": "1.65.2",
+    "sharp": "0.35.6",
+    "typescript": "6.0.3"
+  }
+}

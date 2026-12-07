@@ -28,6 +28,11 @@ only published package, `@abijith-suresh/runnel`. Its internal modules live unde
 | `src/` | Catalog, background server, script worker, manager and the `runnel` executable. |
 | `ui/` | The browser UI, built on `@runnel/ui` and bundled by Vite into `dist/ui`. The kit is compiled in; the package never imports it. |
 
+`apps/site` is `@runnel/site`, the private marketing site: one static Astro page with
+no client framework, styled with the kit's tokens, Tailwind v4 and Geist. The root
+`build`, `typecheck` and `test` scripts never touch it, and it is never packed with
+the CLI.
+
 `packages/ui` is `@runnel/ui`, the private UI kit that the local UI and the site
 build from. It is never published on its own:
 
@@ -66,6 +71,10 @@ MongoDB driver stays inside the provider and the worker.
 | `npm run docs:errors` | Regenerates the error table in the CLI reference from `apps/cli/src/error-codes.ts`; build first. `test:scripts` fails while it is stale |
 | `npm run test:ui` | Installed manager in Chromium; run `npm exec -- playwright install chromium` once |
 | `npm run install:local -- /absolute/new-directory` | Builds and installs the CLI tarball into a new directory |
+| `npm run dev -w @runnel/site` | Serves the site locally with reload |
+| `npm run build -w @runnel/site`, `check -w @runnel/site` | Builds the site into `apps/site/dist`; `astro check` for types |
+| `npm run page-check -w @runnel/site` | After a site build: loads it in Chromium, fails on off-site requests, overflow or clipped commands, writes screenshots |
+| `npm run screenshots -w @runnel/site` | Builds and installs the CLI, drives its manager with synthetic data and refreshes the site's UI screenshots (WebP) |
 | `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry |
 | `npm run check:mongodb` | Optional installed check against a loopback test MongoDB (`RUNNEL_TEST_MONGODB_PORT`) |
 | `npm run check:mongodb-auth` | Optional authenticated MongoDB check using rootless Podman |
@@ -110,12 +119,43 @@ layout, pinned to a release commit:
 - `cli` passes when those jobs succeeded, or were skipped because the CLI did not
   change. The shared gate action treats any skipped job as a failure, so the
   gate depends on `cli` rather than on the skippable jobs directly.
+- `changes` also decides whether the site changed (`apps/site/`, `packages/ui/`,
+  the lock, Biome and mise config, or `ci.yml`). When it did, `site-quality` runs
+  Biome over `apps/site`, `astro check`, the site build and `page-check`, which
+  loads the page in Chromium in both themes, fails on any off-site request or
+  horizontal overflow or a clipped command, and screenshots it. The build and screenshots are uploaded
+  as the `site` artifact. `site` turns a skip into success the same way `cli`
+  does. CLI jobs never build the site.
 - `changeset-policy` checks the PR diff for a CLI changeset when one is required.
   `dependency-review` runs on every PR. The shared `gate` requires these checks,
-  `changes` and `cli` to pass.
+  `changes`, `cli` and `site` to pass.
 
 `pr-title.yml` calls the shared title check. Dependabot proposes weekly npm and
 GitHub Actions updates; review action pin changes by hand.
+
+## Site on Vercel
+
+The owner creates one Vercel project for the site. The settings live in the
+dashboard, so there is no `vercel.json`:
+
+| Setting | Value |
+| --- | --- |
+| Framework preset | Astro |
+| Root directory | `apps/site`, with "Include files outside the root directory" on |
+| Install command | `cd ../.. && npm ci --ignore-scripts` |
+| Build command | `npm run build` |
+| Output directory | `dist` |
+| Node.js version | 24.x |
+| Ignored build step | `git diff --quiet HEAD^ HEAD -- . ../../packages/ui ../../package-lock.json` |
+
+The ignored build step exits 0, and so skips the deployment, when a commit
+touches neither the site, the UI kit nor the lock. The site makes no network
+requests for fonts or assets and has no analytics.
+
+To refresh the screenshots after a UI change, install Chromium once
+(`npm exec -- playwright install chromium`), run
+`npm run screenshots -w @runnel/site`, and commit the changed files in
+`apps/site/src/assets/screens`.
 
 ## Releases
 
@@ -126,9 +166,11 @@ generated file under `.changeset/` with your change.
 
 PRs touching `apps/cli/` outside `apps/cli/test/`, the UI kit bundled with the
 CLI, or shared build and dependency inputs need a CLI changeset. Site-only and
-docs-only PRs outside the published package are exempt. Changesets consumes
-the notes and updates the CLI version, lockfile and changelog in its generated
-Version Packages PR.
+docs-only PRs outside the published package are exempt. A `package-lock.json`
+change counts only when it changes a package the published CLI installs, so
+adding site dependencies needs no changeset. Changesets consumes the notes and
+updates the CLI version, lockfile and changelog in its generated Version
+Packages PR.
 
 The `Publish` workflow runs on pushes to `main`. Both channels use npm trusted
 publishing through GitHub OIDC. See the [npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers/).

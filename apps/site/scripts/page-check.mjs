@@ -1,0 +1,75 @@
+// Serves the built site and loads it in Chromium in both themes at desktop and phone
+// width. Fails on any request that leaves the local server, horizontal overflow or a
+// command clipped inside its box, and writes full-page screenshots to the directory
+// given (default: dist-screenshots).
+//
+//   npm run build -w @runnel/site && npm run page-check -w @runnel/site
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { extname, join, normalize, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "@playwright/test";
+
+const site = resolve(fileURLToPath(import.meta.url), "../..");
+const dist = join(site, "dist");
+const out = resolve(site, process.argv[2] ?? "dist-screenshots");
+mkdirSync(out, { recursive: true });
+
+const types = {
+  ".html": "text/html",
+  ".css": "text/css",
+  ".js": "text/javascript",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
+  ".svg": "image/svg+xml",
+};
+const server = createServer(async (request, response) => {
+  const path = normalize(new URL(request.url ?? "/", "http://x").pathname);
+  const file = join(dist, path === "/" ? "index.html" : path);
+  try {
+    const body = await readFile(file);
+    response.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" });
+    response.end(body);
+  } catch {
+    response.writeHead(404).end();
+  }
+}).listen(0, "127.0.0.1");
+await new Promise((ready) => server.once("listening", ready));
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+const browser = await chromium.launch();
+try {
+  for (const colorScheme of ["dark", "light"])
+    for (const width of [1440, 390]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
+      const outside = [];
+      const missing = [];
+      page.on("request", (r) => !r.url().startsWith(origin) && outside.push(r.url()));
+      page.on("response", (r) => r.status() >= 400 && missing.push(r.url()));
+      await page.goto(`${origin}/`, { waitUntil: "networkidle" });
+      await page.evaluate(() => document.fonts.ready);
+      await page.waitForTimeout(700); // let the entrance animation settle
+      assert.deepEqual(outside, [], `${colorScheme} ${width}: requests left the site`);
+      assert.deepEqual(missing, [], `${colorScheme} ${width}: missing assets`);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      );
+      assert.equal(overflow, false, `${colorScheme} ${width}: horizontal overflow`);
+      // Commands must wrap or fit, never clip or scroll inside their boxes.
+      const clipped = await page.evaluate(() =>
+        [...document.querySelectorAll("pre, code")]
+          .filter((element) => element.scrollWidth > element.clientWidth + 1)
+          .map((element) => element.textContent?.trim().slice(0, 40))
+      );
+      assert.deepEqual(clipped, [], `${colorScheme} ${width}: clipped commands`);
+      const path = join(out, `site-${colorScheme}-${width}.png`);
+      await page.screenshot({ path, fullPage: true });
+      process.stdout.write(`${path}\n`);
+      await page.close();
+    }
+} finally {
+  await browser.close();
+  server.close();
+}

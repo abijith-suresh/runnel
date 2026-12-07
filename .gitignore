@@ -10,3 +10,5 @@ coverage/
 Thumbs.db
 *.log
 .cache/
+.astro/
+dist-screenshots/
