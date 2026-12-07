@@ -500,7 +500,34 @@ try {
   assert.equal(await documentsList.count(), 0);
   await page.getByRole("button", { name: "Next page", exact: true }).click();
   await page.getByText("2–2", { exact: true }).waitFor();
-  assert.match(await documentsList.getByRole("listitem").first().innerText(), /"small"/);
+  const longDocument = documentsList.locator("pre");
+  const longDocumentText = await longDocument.textContent();
+  assert.match(longDocumentText, /"_id": "small"/);
+  assert.match(longDocumentText, /(?:abcdefghij){20}-body-end/);
+  assert.match(longDocumentText, /^ {52}"leaf": "deep-end"$/m);
+  await capture("browse-long-document");
+  await page.setViewportSize(sizes[1]);
+  await page.evaluate(() => document.fonts.ready);
+  const narrowLayout = {};
+  for (const colorScheme of ["dark", "light"]) {
+    await page.emulateMedia({ colorScheme });
+    narrowLayout[colorScheme] = await longDocument.evaluate((pre) => {
+      const box = pre.getBoundingClientRect();
+      const panel = pre.closest("section").getBoundingClientRect();
+      return {
+        textOverflow: pre.scrollWidth - pre.clientWidth,
+        panelOverflow: Math.max(0, panel.left - box.left, box.right - panel.right),
+        pageOverflow: document.documentElement.scrollWidth - innerWidth,
+      };
+    });
+  }
+  const noOverflow = { textOverflow: 0, panelOverflow: 0, pageOverflow: 0 };
+  assert.deepEqual(
+    narrowLayout,
+    { dark: noOverflow, light: noOverflow },
+    "Browse document or page overflows at 390 px"
+  );
+  await page.setViewportSize(sizes[0]);
   await page.getByRole("button", { name: "Previous page", exact: true }).click();
   await page.getByText("Truncated at 512 KiB", { exact: true }).waitFor();
   assert.equal(

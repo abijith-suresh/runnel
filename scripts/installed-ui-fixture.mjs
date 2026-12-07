@@ -33,10 +33,12 @@ function syntheticCollections() {
     seats: new BSON.Int32((index % 7) + 1),
     createdAt: new Date(Date.UTC(2026, 0, 1 + index)),
   }));
+  let nested = { leaf: "deep-end" };
+  for (let depth = 0; depth < 24; depth++) nested = { nested };
   // The first attachment alone exceeds the 512 KiB page budget.
   const attachments = [
     { _id: "oversized", body: "x".repeat(600 * 1024) },
-    { _id: "small", body: "fits" },
+    { _id: "small", body: `${"abcdefghij".repeat(20)}-body-end`, nested },
   ];
   const documents = (name) =>
     name === "customers" ? customers : name === "attachments" ? attachments : [];
