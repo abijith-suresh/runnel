@@ -88,7 +88,7 @@ OS storage. A catalog from before schema version 3 fails with
 | `count <collection>` | `count` | none |
 | `aggregate <collection>` | `documents` | `--limit` 1 to 1,000 (default 100), 512 KiB |
 
-`find` and `aggregate` are MongoDB-only. The others work for any provider.
+`aggregate` is MongoDB-only. The others work for any provider.
 
 ```sh
 runnel find orders -d app --projection '{"total":1,"createdAt":1}' --limit 1 --format json
@@ -189,13 +189,18 @@ Each link pairs one browser and stops working after 60 seconds or one use.
 Treat it as a temporary password. The session lives in that browser tab's
 memory for 15 minutes; run `runnel ui` again for a new link.
 
-The UI has three pages:
+The UI has four pages:
 
 - Connections, grouped by environment. Add a connection with an environment,
   a connection string and a name. Saving stores the string in OS storage and
   tests it. Each connection has Test, Replace credential, Rename and Remove,
   and shows its known databases. Only the host of a saved string is ever
   shown.
+- Browse. Pick a connection and database, list collections, and run a
+  read-only find (filter, sort, limit) or count. It uses the same operations
+  and limits as the CLI, pages with Previous and Next, says when a page is
+  truncated, and shows documents as relaxed EJSON. Browsing isn't recorded in
+  history.
 - Activity, the operation history.
 - Settings, for idle timeouts, history size, theme, server memory and Stop
   server.

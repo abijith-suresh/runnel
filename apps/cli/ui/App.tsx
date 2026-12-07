@@ -5,6 +5,7 @@ import { Dialogs } from "./dialogs";
 import { href, route, syncRoute } from "./router";
 import { Activity } from "./screens/Activity";
 import { AddConnection } from "./screens/AddConnection";
+import { Browse } from "./screens/Browse";
 import { ConnectionView } from "./screens/ConnectionView";
 import { Overview } from "./screens/Overview";
 import { Settings } from "./screens/Settings";
@@ -50,7 +51,7 @@ export function App() {
   });
   const section = () => {
     const name = route().name;
-    return name === "activity" || name === "settings" ? name : "connections";
+    return name === "browse" || name === "activity" || name === "settings" ? name : "connections";
   };
   return (
     <>
@@ -64,6 +65,12 @@ export function App() {
                 label: "Connections",
                 icon: "database",
                 current: section() === "connections",
+              },
+              {
+                href: href.browse(),
+                label: "Browse",
+                icon: "search",
+                current: section() === "browse",
               },
               {
                 href: href.activity(),
@@ -98,6 +105,9 @@ export function App() {
                 })()}
               >
                 {(r) => <AddConnection env={r().env} />}
+              </Match>
+              <Match when={route().name === "browse"}>
+                <Browse />
               </Match>
               <Match when={route().name === "activity"}>
                 <Activity />
