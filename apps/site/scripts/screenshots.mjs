@@ -4,8 +4,8 @@
 //
 // Builds the CLI, installs its tarball in a temporary directory and starts the installed
 // manager with the synthetic fixture the browser check uses (no vault, no database). Adds
-// a few realistic connections through the UI, captures the Connections, connection and
-// Add connection screens in both themes, then crops them and writes WebP files to
+// a few realistic connections through the UI, captures Connections, Add connection and
+// a filtered find in Browse in both themes, then crops them and writes WebP files to
 // src/assets/screens. Needs Chromium: `npm exec -- playwright install chromium`.
 import assert from "node:assert/strict";
 import { fork, spawnSync } from "node:child_process";
@@ -35,11 +35,11 @@ const connections = [
   },
   { env: "personal", name: "local", uri: "mongodb://localhost:27017/sandbox" },
 ];
-// The region of each 1280x800 capture that the site shows.
+// The region of each capture that the site shows.
 const regions = {
   connections: { width: 1280, height: 324 },
-  connection: { width: 1280, height: 312 },
   "add-connection": { width: 940, height: 412 },
+  browse: { width: 1280, height: 800 },
 };
 
 const build = spawnSync("npm", ["run", "build"], {
@@ -126,9 +126,30 @@ try {
       .waitFor();
   await capture("connections");
 
-  await page.getByRole("link", { name: "app", exact: true }).click();
-  await page.getByRole("heading", { name: "app", exact: true }).waitFor();
-  await capture("connection");
+  await page.getByRole("link", { name: "Browse", exact: true }).first().click();
+  await page.getByRole("heading", { name: "Browse", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Connection" }).click();
+  await page.getByRole("option", { name: "work / app", exact: true }).click();
+  const database = page.getByRole("button", { name: "Database", disabled: false });
+  // Select accounts with the picker's keyboard type-ahead.
+  await database.press("a");
+  await database.getByText("accounts", { exact: true }).waitFor();
+  await page
+    .getByRole("navigation", { name: "Collections" })
+    .getByRole("button", { name: "customers", exact: true })
+    .click();
+  const query = page.getByRole("form", { name: "Query" });
+  await query.getByLabel("Filter", { exact: true }).fill('{ "plan": "pro" }');
+  await query.getByLabel("Limit", { exact: true }).fill("3");
+  await query.getByRole("button", { name: "Run", exact: true }).click();
+  await page.getByText("1–3", { exact: true }).waitFor();
+  const documents = await page
+    .getByRole("list", { name: "Documents" })
+    .getByRole("listitem")
+    .allInnerTexts();
+  assert.equal(documents.length, 3);
+  assert(documents.every((document) => document.includes('"plan": "pro"')));
+  await capture("browse");
 
   for (const [name, { width, height }] of Object.entries(regions))
     for (const theme of ["dark", "light"]) {

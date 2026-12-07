@@ -1,8 +1,8 @@
 ---
 import addDark from "../assets/screens/add-connection-dark.webp";
 import addLight from "../assets/screens/add-connection-light.webp";
-import connectionDark from "../assets/screens/connection-dark.webp";
-import connectionLight from "../assets/screens/connection-light.webp";
+import browseDark from "../assets/screens/browse-dark.webp";
+import browseLight from "../assets/screens/browse-light.webp";
 import connectionsDark from "../assets/screens/connections-dark.webp";
 import connectionsLight from "../assets/screens/connections-light.webp";
 import CopyCommand from "../components/CopyCommand.astro";
@@ -82,12 +82,17 @@ const description =
               <span class="step-n">03</span>
               <h3 class="step-title">Your agent works by name</h3>
               <pre class="term"><span class="p">$</span> runnel ls
-<span class="p">$</span> runnel find orders -d app \
-    --filter '&#123;"status":"open"&#125;' \
-    --limit 20</pre>
+<span class="p">$</span> runnel find customers \
+    -e work -c app -d accounts \
+    --filter '&#123;"plan":"pro"&#125;' \
+    --limit 3</pre>
               <p class="step-note">Every result is one JSON envelope. <code>runnel guide</code> teaches the rest offline.</p>
             </li>
           </ol>
+          <div class="mt-12 flex flex-col gap-4">
+            <h3 class="step-title">Run the same find in the local UI</h3>
+            <Screen dark={browseDark} light={browseLight} alt="The Browse screen shows three customers with the pro plan in the accounts database on the work / app connection." />
+          </div>
         </div>
       </section>
 
@@ -106,9 +111,6 @@ const description =
             </ul>
           </div>
           <Screen dark={addDark} light={addLight} alt="Adding a connection in the Runnel UI: the connection string field is masked." />
-          <div class="lg:col-span-2">
-            <Screen dark={connectionDark} light={connectionLight} alt="The app connection in the Runnel UI shows its host, status and databases, never its connection string." />
-          </div>
         </div>
       </section>
     </main>
