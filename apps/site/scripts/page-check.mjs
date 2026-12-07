@@ -64,6 +64,15 @@ try {
           .map((element) => element.textContent?.trim().slice(0, 40))
       );
       assert.deepEqual(clipped, [], `${colorScheme} ${width}: clipped commands`);
+      // Load the lazy screenshots below the fold so the full-page capture shows them.
+      await page.evaluate(() =>
+        Promise.all(
+          [...document.images].map((image) => {
+            image.loading = "eager";
+            return image.decode().catch(() => {});
+          })
+        )
+      );
       const path = join(out, `site-${colorScheme}-${width}.png`);
       await page.screenshot({ path, fullPage: true });
       process.stdout.write(`${path}\n`);
