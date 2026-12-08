@@ -285,7 +285,7 @@ function Documents(props: { result: Extract<Result, { kind: "find" }> }) {
           <For each={documents()}>
             {(document) => (
               <li class="border-b border-line last:border-b-0">
-                <pre class="overflow-x-auto px-4 py-3 font-mono text-[0.8rem] leading-5 text-fg">
+                <pre class="overflow-x-auto px-4 py-3 font-mono text-[0.8rem] leading-5 text-fg max-md:wrap-anywhere max-md:whitespace-pre-wrap">
                   {ejson(relaxed(document))}
                 </pre>
               </li>
