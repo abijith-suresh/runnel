@@ -1,7 +1,7 @@
 import "./gallery.css";
 import type { JSX } from "@solidjs/web";
 import { render } from "@solidjs/web";
-import { createSignal, For } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import {
   AppShell,
   Badge,
@@ -109,6 +109,7 @@ function Gallery() {
   const [renameOpen, setRenameOpen] = createSignal(false);
   const [removeOpen, setRemoveOpen] = createSignal(false);
   const [rename, setRename] = createSignal("atlas-main");
+  const [replay, setReplay] = createSignal(1);
 
   return (
     <AppShell
@@ -369,6 +370,30 @@ function Gallery() {
               </Button>
               <Button onClick={() => toast("AUTH_FAILED", { tone: "danger" })}>Error toast</Button>
             </Row>
+          </Section>
+
+          <Section title="Motion" id="s-motion">
+            <Row>
+              <Button size="sm" onClick={() => setReplay((n) => n + 1)}>
+                Replay
+              </Button>
+              <span class="text-sm text-fg-subtle">rn-enter with --rn-i, then rn-skeleton</span>
+            </Row>
+            <Show when={replay()} keyed>
+              <ul class="flex flex-col gap-1 font-mono text-[0.8rem] text-fg">
+                <For each={["app", "identity", "billing", "events"]}>
+                  {(name, i) => (
+                    <li class="rn-enter" style={{ "--rn-i": i() }}>
+                      {name}
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+            <div class="flex flex-col gap-2" aria-hidden="true">
+              <div class="rn-skeleton h-4 w-2/3" />
+              <div class="rn-skeleton h-4 w-1/2" />
+            </div>
           </Section>
 
           <Section title="Panel" id="s-panel">

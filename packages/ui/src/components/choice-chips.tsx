@@ -41,7 +41,7 @@ export function ChoiceChips(props: ChoiceChipsProps) {
               <K.ItemInput class="peer sr-only" />
               <K.ItemLabel
                 class={cn(
-                  "inline-flex h-control-sm cursor-pointer items-center gap-1 rounded-md border border-line-strong px-2.5 text-base text-fg-muted transition-colors select-none hover:bg-hover hover:text-fg peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent data-checked:border-fg data-checked:bg-active data-checked:text-fg",
+                  "inline-flex h-control-sm cursor-pointer items-center gap-1 rounded-md border border-line-strong px-2.5 text-base text-fg-muted rn-press select-none hover:bg-hover hover:text-fg peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent data-checked:border-fg data-checked:bg-active data-checked:text-fg",
                   option.mono && "font-mono text-[0.8rem]"
                 )}
               >

@@ -103,6 +103,128 @@
   --rn-radius-lg: 8px;
   --rn-radius-full: 9999px;
 
-  --rn-ease: cubic-bezier(0.2, 0, 0, 1);
-  --rn-duration: 120ms;
+  /* Focus ring: drawn by :focus-visible in theme.css. It appears at once and never animates. */
+  --rn-focus-width: 2px;
+  --rn-focus-offset: 2px;
+
+  /*
+   * Motion. Rules and values: MOTION.md.
+   *
+   * Durations. Springs carry their own duration: the time they take to settle.
+   */
+  --rn-duration-fast: 120ms; /* hover and colour, press-in, every exit */
+  --rn-duration-base: 180ms; /* fades: popovers, menus, overlays, inline content */
+  --rn-duration-slow: 280ms; /* drawers and other edge-anchored slides */
+
+  /* Easing. Never ease-in: it starts slow and reads as lag. */
+  --rn-ease-out: cubic-bezier(0.23, 1, 0.32, 1); /* enter, exit, fades */
+  --rn-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1); /* something moving across the screen */
+  --rn-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1); /* edge-anchored surfaces: no overshoot */
+
+  /*
+   * Springs, for transform only. Opacity and colour never overshoot, so they use the eases.
+   * Stiffness follows Material 3's expressive spatial springs (mass 1); damping stays at or
+   * above 0.7 so the bounce reads as weight, not wobble. The cubic-bezier values are the
+   * fallback for browsers without linear(); @supports below swaps in the real curve.
+   * Regenerate with https://linear-easing-generator.netlify.app/ from the parameters.
+   */
+  --rn-spring-fast: cubic-bezier(0.3, 1.35, 0.55, 1); /* stiffness 800, damping 0.7 */
+  --rn-spring-fast-duration: 330ms; /* 95% there at ~100ms, 4.6% overshoot */
+  --rn-spring: cubic-bezier(0.3, 1.15, 0.55, 1); /* stiffness 380, damping 0.8 */
+  --rn-spring-duration: 420ms; /* 95% there at ~170ms, 1.5% overshoot */
+  --rn-spring-slow: cubic-bezier(0.3, 1.15, 0.55, 1); /* stiffness 200, damping 0.8 */
+  --rn-spring-slow-duration: 570ms; /* 95% there at ~240ms, 1.5% overshoot */
+
+  /* Distances and limits. */
+  --rn-press-scale: 0.97; /* :active scale for buttons and chips */
+  --rn-stagger: 40ms; /* between list items; utilities cap it at 6 steps */
+
+  /* Multiplies every distance and scale offset. Reduced motion sets it to 0, leaving fades. */
+  --rn-motion: 1;
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --rn-spring-fast: linear(
+      0,
+      0.006 1.25%,
+      0.029 2.75%,
+      0.065 4.25%,
+      0.111 5.75%,
+      0.165 7.25%,
+      0.224 8.75%,
+      0.477 14.75%,
+      0.587 17.5%,
+      0.695 20.5%,
+      0.781 23.25%,
+      0.853 26%,
+      0.911 28.75%,
+      0.96 31.75%,
+      0.996 34.75%,
+      1.018 37.5%,
+      1.033 40.25%,
+      1.043 43.5%,
+      1.046 47%,
+      1.042 52.25%,
+      1.015 67%,
+      1.004 75.75%,
+      0.998 87.75%,
+      1
+    );
+    --rn-spring: linear(
+      0,
+      0.005 1.25%,
+      0.022 2.75%,
+      0.056 4.5%,
+      0.099 6.25%,
+      0.199 9.5%,
+      0.43 16.25%,
+      0.536 19.5%,
+      0.631 22.75%,
+      0.715 26%,
+      0.781 29%,
+      0.84 32.25%,
+      0.888 35.5%,
+      0.929 39%,
+      0.961 42.75%,
+      0.986 47%,
+      1.002 51.5%,
+      1.012 56.75%,
+      1.015 67.25%,
+      1
+    );
+    --rn-spring-slow: linear(
+      0,
+      0.007 1.5%,
+      0.026 3%,
+      0.06 4.75%,
+      0.104 6.5%,
+      0.202 9.75%,
+      0.43 16.5%,
+      0.534 19.75%,
+      0.628 23%,
+      0.711 26.25%,
+      0.782 29.5%,
+      0.84 32.75%,
+      0.888 36%,
+      0.928 39.5%,
+      0.96 43.25%,
+      0.984 47.5%,
+      1.001 52%,
+      1.011 57.25%,
+      1.015 68.25%,
+      1
+    );
+  }
+}
+
+/* Reduced motion keeps fades and drops movement: no distance, no scale, no spring travel. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --rn-motion: 0;
+    --rn-spring-fast-duration: 0ms;
+    --rn-spring-duration: 0ms;
+    --rn-spring-slow-duration: 0ms;
+    --rn-stagger: 0ms;
+  }
 }

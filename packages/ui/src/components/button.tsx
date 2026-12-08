@@ -6,7 +6,7 @@ export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md" | "icon" | "icon-sm";
 
 const base =
-  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium text-base select-none transition-[background-color,border-color,color] duration-100 ease-out disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-default aria-disabled:opacity-50";
+  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium text-base select-none rn-press disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-default aria-disabled:opacity-50";
 
 const variants: Record<ButtonVariant, string> = {
   primary: "bg-primary text-primary-fg not-disabled:hover:bg-primary-hover",
@@ -19,8 +19,9 @@ const variants: Record<ButtonVariant, string> = {
 const sizes: Record<ButtonSize, string> = {
   sm: "h-control-sm px-2.5",
   md: "h-control px-3",
-  icon: "size-control",
-  "icon-sm": "size-control-sm",
+  // Small targets press deeper so the feedback stays visible.
+  icon: "size-control [--rn-press-scale:0.92]",
+  "icon-sm": "size-control-sm [--rn-press-scale:0.92]",
 };
 
 /** Class names for a button look, for elements that are not <button> (links, triggers). */

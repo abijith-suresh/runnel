@@ -41,7 +41,7 @@ export function Tabs(props: TabsProps) {
             </K.Trigger>
           )}
         </For>
-        <K.Indicator class="absolute -bottom-px h-px bg-fg transition-[left,width] duration-150 ease-out" />
+        <K.Indicator class="absolute -bottom-px h-px bg-fg transition-[transform,width] duration-(--rn-spring-fast-duration) ease-spring-fast" />
       </K.List>
       <For each={props.items}>
         {(item) => (
@@ -90,7 +90,7 @@ export function SegmentedControl(props: SegmentedControlProps) {
         class="inline-flex h-control w-fit items-center rounded-md border border-line bg-surface p-0.5"
       >
         {/* Kobalte positions the indicator with a transform from the root's top-left. */}
-        <KSeg.Indicator class="absolute top-0 left-0 rounded-[5px] bg-active shadow-[inset_0_0_0_1px_var(--rn-line-strong)] transition-[transform,width] duration-150 ease-out data-resizing:transition-none" />
+        <KSeg.Indicator class="absolute top-0 left-0 rounded-[5px] bg-active shadow-[inset_0_0_0_1px_var(--rn-line-strong)] transition-[transform,width] duration-(--rn-spring-fast-duration) ease-spring-fast data-resizing:transition-none" />
         <For each={props.options}>
           {(option) => (
             <KSeg.Item value={option.value} class="relative">

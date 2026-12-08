@@ -20,7 +20,7 @@ export function toast(message: string, options: ToastOptions = {}) {
       <K
         toastId={props.toastId}
         duration={options.duration}
-        class="flex w-full items-center gap-2.5 rounded-lg bg-raised py-2.5 pr-2 pl-3 text-base text-fg shadow-popover data-closed:animate-[rn-toast-out_150ms_var(--rn-ease)_forwards] data-opened:animate-[rn-toast-in_180ms_var(--rn-ease)] data-swipe-move:translate-x-(--kb-toast-swipe-move-x) data-swipe-end:animate-[rn-toast-out_150ms_var(--rn-ease)_forwards]"
+        class="flex w-full items-center gap-2.5 rounded-lg bg-raised py-2.5 pr-2 pl-3 text-base text-fg shadow-popover rn-toast"
       >
         <Show when={tone !== "neutral"}>
           <span class={cn("inline-flex", tone === "success" ? "text-success" : "text-danger")}>
@@ -32,7 +32,7 @@ export function toast(message: string, options: ToastOptions = {}) {
           {(action) => (
             <button
               type="button"
-              class="inline-flex h-6 cursor-pointer items-center rounded-sm px-2 text-sm font-medium text-fg hover:bg-hover"
+              class="inline-flex h-6 cursor-pointer items-center rounded-sm px-2 text-sm font-medium text-fg rn-press hover:bg-hover"
               onClick={() => {
                 action().onClick();
                 toaster.dismiss(props.toastId);
@@ -44,7 +44,7 @@ export function toast(message: string, options: ToastOptions = {}) {
         </Show>
         <K.CloseButton
           aria-label="Dismiss"
-          class="inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-fg-subtle hover:bg-hover hover:text-fg"
+          class="inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-fg-subtle rn-press [--rn-press-scale:0.92] hover:bg-hover hover:text-fg"
         >
           <Icon name="x" size={14} />
         </K.CloseButton>
