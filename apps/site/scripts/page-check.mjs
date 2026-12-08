@@ -1,7 +1,8 @@
 // Serves the built site and loads it in Chromium in both themes at desktop and phone
-// width. Fails on any request that leaves the local server, horizontal overflow or a
-// command clipped inside its box, and writes full-page screenshots to the directory
-// given (default: dist-screenshots).
+// width. Fails on any request that leaves the local server, horizontal overflow, a
+// command clipped inside its box, or content the scroll reveals leave hidden, and writes
+// full-page screenshots to the directory given (default: dist-screenshots). It also
+// checks that reduced motion and a browser without JavaScript show every section at once.
 //
 //   npm run build -w @runnel/site && npm run page-check -w @runnel/site
 import assert from "node:assert/strict";
@@ -39,8 +40,29 @@ const server = createServer(async (request, response) => {
 await new Promise((ready) => server.once("listening", ready));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
+// Opacity of every scroll-reveal and hero-entrance element, for the ones not fully shown.
+const hidden = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll("[data-reveal], .enter")]
+      .filter((element) => getComputedStyle(element).opacity !== "1")
+      .map((element) => element.textContent?.trim().slice(0, 40) || element.tagName)
+  );
+
 const browser = await chromium.launch();
 try {
+  // Reduced motion and no JavaScript: everything is visible on the first frame, no scrolling.
+  for (const [name, options] of [
+    ["reduced motion", { reducedMotion: "reduce" }],
+    ["no JavaScript", { javaScriptEnabled: false }],
+  ]) {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...options });
+    await page.goto(`${origin}/`, { waitUntil: "load" });
+    // Only the CSS hero entrance may still be playing; let it finish.
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+    assert.deepEqual(await hidden(page), [], `${name}: content hidden`);
+    await page.close();
+  }
+
   for (const colorScheme of ["dark", "light"])
     for (const width of [1440, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme });
@@ -50,7 +72,7 @@ try {
       page.on("response", (r) => r.status() >= 400 && missing.push(r.url()));
       await page.goto(`${origin}/`, { waitUntil: "networkidle" });
       await page.evaluate(() => document.fonts.ready);
-      await page.waitForTimeout(700); // let the entrance animation settle
+      await page.waitForTimeout(700); // let the hero entrance settle
       assert.deepEqual(outside, [], `${colorScheme} ${width}: requests left the site`);
       assert.deepEqual(missing, [], `${colorScheme} ${width}: missing assets`);
       const overflow = await page.evaluate(
@@ -64,6 +86,23 @@ try {
           .map((element) => element.textContent?.trim().slice(0, 40))
       );
       assert.deepEqual(clipped, [], `${colorScheme} ${width}: clipped commands`);
+      // Scroll the whole page so every section reveals the way a reader would see it, wait
+      // for the reveals to finish, and fail if any content is still hidden.
+      await page.evaluate(async () => {
+        const frame = () => new Promise((done) => requestAnimationFrame(() => done()));
+        for (let y = 0; y < document.documentElement.scrollHeight; y += innerHeight / 2) {
+          scrollTo(0, y);
+          await frame();
+          await frame();
+        }
+        scrollTo(0, 0);
+        await Promise.all(document.getAnimations().map((animation) => animation.finished));
+      });
+      assert.deepEqual(
+        await hidden(page),
+        [],
+        `${colorScheme} ${width}: reveals left content hidden`
+      );
       // Load the lazy screenshots below the fold so the full-page capture shows them.
       await page.evaluate(() =>
         Promise.all(
