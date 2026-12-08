@@ -12,7 +12,7 @@ import "../styles/site.css";
 const install = "npm i -g @abijith-suresh/runnel@dev";
 const repo = "https://github.com/abijith-suresh/runnel";
 const description =
-  "A local CLI that gives coding agents named access to your databases. Connection strings stay in your OS credential store.";
+  "A local CLI that lets coding agents query your MongoDB databases by name. Connection strings stay in your OS credential store.";
 ---
 
 <!doctype html>
@@ -47,18 +47,18 @@ const description =
           <div class="reveal flex max-w-[44rem] flex-col gap-6">
             <p class="font-mono text-sm tracking-wide text-accent">MongoDB · local · open source</p>
             <h1 class="text-[2.5rem] leading-[1.05] font-semibold tracking-[-0.035em] text-balance md:text-[3.5rem]">
-              Database access for coding agents, without the connection string.
+              Agents query MongoDB by name and never see the connection string.
             </h1>
             <p class="max-w-[46ch] text-lg leading-relaxed text-pretty text-fg-muted">
-              Register a connection once. Agents find it by name and query with native MongoDB filters and pipelines.
+              Add a connection once in the local web UI. Agents then find it by name and query it with ordinary MongoDB filters and aggregation pipelines.
             </p>
             <div class="flex max-w-[28rem] flex-col gap-2">
               <CopyCommand command={install} />
-              <p class="text-sm text-fg-subtle">Node 24.19 or newer. Linux, macOS and Windows.</p>
+              <p class="text-sm text-fg-subtle">Needs Node 24.19 or newer. Runs on Linux, macOS and Windows.</p>
             </div>
           </div>
           <div class="reveal reveal-late">
-            <Screen dark={connectionsDark} light={connectionsLight} alt="The Connections screen of the Runnel UI, listing three MongoDB connections across the personal and work environments, all OK." eager />
+            <Screen dark={connectionsDark} light={connectionsLight} alt="The Runnel UI's Connections screen, with three MongoDB connections in the personal and work environments, all showing OK." eager />
           </div>
         </div>
       </section>
@@ -76,17 +76,17 @@ const description =
               <span class="step-n">02</span>
               <h3 class="step-title">Add a connection</h3>
               <pre class="term"><span class="p">$</span> runnel ui --open</pre>
-              <p class="step-note">Opens the local UI with a one-use pairing link. Paste the connection string once; it goes to OS credential storage.</p>
+              <p class="step-note">This opens the local UI through a one-use pairing link. Paste the connection string there and Runnel saves it to your OS credential store.</p>
             </li>
             <li class="step">
               <span class="step-n">03</span>
-              <h3 class="step-title">Your agent works by name</h3>
+              <h3 class="step-title">Your agent queries by name</h3>
               <pre class="term"><span class="p">$</span> runnel ls
 <span class="p">$</span> runnel find customers \
     -e work -c app -d accounts \
     --filter '&#123;"plan":"pro"&#125;' \
     --limit 3</pre>
-              <p class="step-note">Every result is one JSON envelope. <code>runnel guide</code> teaches the rest offline.</p>
+              <p class="step-note">Each result comes back as one JSON envelope. <code>runnel guide</code> explains everything else and works offline.</p>
             </li>
           </ol>
           <div class="mt-12 flex flex-col gap-4">
@@ -101,16 +101,16 @@ const description =
           <div class="flex flex-col gap-6">
             <h2 id="secrets" class="label">Credentials</h2>
             <p class="text-[1.75rem] leading-tight font-semibold tracking-[-0.025em] text-balance">
-              The agent gets a name. The connection string stays with you.
+              Agents work with names. The connection string stays in your OS credential store.
             </p>
             <ul class="facts">
-              <li>Stored in the OS credential store: Keychain, Windows Credential Manager or Secret Service.</li>
-              <li>Never in output, errors, history, process arguments or script handles.</li>
-              <li>One background server holds every client. The CLI talks to it over local IPC.</li>
-              <li>The database user decides what can be read or written. Runnel adds no modes on top.</li>
+              <li>Runnel uses Keychain on macOS, Credential Manager on Windows and Secret Service on Linux.</li>
+              <li>The string never shows up in command output, errors, history, process arguments or script handles.</li>
+              <li>One background server holds every database client, and the CLI talks to it over local IPC.</li>
+              <li>The database user's own permissions decide what an agent can read or write. Runnel adds no access modes of its own.</li>
             </ul>
           </div>
-          <Screen dark={addDark} light={addLight} alt="Adding a connection in the Runnel UI: the connection string field is masked." />
+          <Screen dark={addDark} light={addLight} alt="The form for adding a connection in the Runnel UI, with the connection string masked." />
         </div>
       </section>
     </main>
