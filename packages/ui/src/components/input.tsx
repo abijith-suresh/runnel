@@ -6,7 +6,7 @@ import { Icon } from "./icon";
 
 /** Class names for a text input, for raw <input> elements. */
 export const inputClass =
-  "h-control w-full min-w-0 rounded-md border border-line-strong bg-bg px-2.5 text-base text-fg outline-none transition-[border-color,box-shadow] duration-100 ease-out placeholder:text-fg-subtle hover:border-fg-subtle focus-visible:border-accent focus-visible:shadow-[0_0_0_3px_var(--rn-accent-soft)] disabled:opacity-50 data-invalid:border-danger data-invalid:focus-visible:shadow-[0_0_0_3px_var(--rn-danger-soft)]";
+  "h-control w-full min-w-0 rounded-md border border-line-strong bg-bg px-2.5 text-base text-fg outline-none transition-[border-color] placeholder:text-fg-subtle hover:border-fg-subtle focus-visible:border-accent focus-visible:shadow-[0_0_0_3px_var(--rn-accent-soft)] disabled:opacity-50 data-invalid:border-danger data-invalid:focus-visible:shadow-[0_0_0_3px_var(--rn-danger-soft)]";
 
 export const labelClass = "text-sm font-medium text-fg-muted";
 export const errorClass = "flex items-center gap-1.5 text-sm text-danger";
@@ -172,7 +172,7 @@ export function SecretField(props: SecretFieldProps) {
           />
           <button
             type="button"
-            class="absolute right-1 inline-flex size-7 cursor-pointer items-center justify-center rounded-sm text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+            class="absolute right-1 inline-flex size-7 cursor-pointer items-center justify-center rounded-sm text-fg-subtle rn-press [--rn-press-scale:0.92] hover:bg-hover hover:text-fg"
             aria-label="Show value"
             aria-pressed={revealed() ? "true" : "false"}
             disabled={props.disabled}

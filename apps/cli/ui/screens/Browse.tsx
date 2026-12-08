@@ -78,7 +78,11 @@ function chooseConnection(value: string | null) {
     () => browse({ action: "databases", ...t }),
     (value) => {
       const names = userDatabases(value.databases);
-      setDatabases(names);
+      // A new list with the same names would re-render an open Database list and close it.
+      const current = databases();
+      if (current?.length !== names.length || current.some((name, i) => name !== names[i])) {
+        setDatabases(names);
+      }
       // The catalog now knows these databases; other screens read the shared copy.
       void refresh().catch(() => undefined);
       if (names.length === 1) chooseDatabase(names[0] ?? null);

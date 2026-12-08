@@ -1,0 +1,175 @@
+/*
+ * Motion utilities, imported by theme.css. The rules behind them are in MOTION.md.
+ *
+ * Every utility here:
+ * - animates transform and opacity only (toasts also animate translate for swipes);
+ * - uses transitions, not keyframes, so a reversal retargets from where it is;
+ * - enters through @starting-style, so it needs no JavaScript and no animation library;
+ * - scales every distance by --rn-motion, which reduced motion sets to 0, leaving a fade.
+ *
+ * Exits are written against [data-closed], which Kobalte sets on closing surfaces. Kobalte
+ * 2.0 unmounts a closed surface straight away, so on kit components the exit is instant;
+ * the styles take effect on any surface that stays mounted while it closes.
+ */
+
+/* Press feedback: a quick press-in, then a springy release. Buttons, chips, icon buttons. */
+@utility rn-press {
+  transition-property: transform, color, background-color, border-color, box-shadow;
+  transition-duration:
+    var(--rn-spring-fast-duration), var(--rn-duration-fast), var(--rn-duration-fast),
+    var(--rn-duration-fast), var(--rn-duration-fast);
+  transition-timing-function:
+    var(--rn-spring-fast), var(--rn-ease-out), var(--rn-ease-out), var(--rn-ease-out),
+    var(--rn-ease-out);
+
+  &:active:not(:disabled, [aria-disabled="true"], [data-disabled]) {
+    transform: scale(calc(1 - (1 - var(--rn-press-scale)) * var(--rn-motion)));
+    transition-duration: var(--rn-duration-fast);
+    transition-timing-function: var(--rn-ease-out);
+  }
+}
+
+/* Floating surfaces anchored to a trigger: menus, select lists, popovers. Grows from the trigger. */
+@utility rn-popover {
+  transform-origin: var(--kb-popper-content-transform-origin, top);
+  transition-property: opacity, transform;
+  transition-duration: var(--rn-duration-base), var(--rn-spring-fast-duration);
+  transition-timing-function: var(--rn-ease-out), var(--rn-spring-fast);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(calc(1 - 0.04 * var(--rn-motion)));
+  }
+
+  &[data-closed] {
+    opacity: 0;
+    transform: scale(calc(1 - 0.02 * var(--rn-motion)));
+    transition-duration: var(--rn-duration-fast);
+    transition-timing-function: var(--rn-ease-out);
+  }
+}
+
+/* Centred modal content. Not anchored to anything, so it scales from its centre. */
+@utility rn-dialog {
+  transform-origin: center;
+  transition-property: opacity, transform;
+  transition-duration: var(--rn-duration-base), var(--rn-spring-duration);
+  transition-timing-function: var(--rn-ease-out), var(--rn-spring);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(calc(8px * var(--rn-motion))) scale(calc(1 - 0.04 * var(--rn-motion)));
+  }
+
+  &[data-closed] {
+    opacity: 0;
+    transform: scale(calc(1 - 0.02 * var(--rn-motion)));
+    transition-duration: var(--rn-duration-fast);
+    transition-timing-function: var(--rn-ease-out);
+  }
+}
+
+/* Backdrops behind dialogs and drawers. */
+@utility rn-overlay {
+  transition: opacity var(--rn-duration-base) var(--rn-ease-out);
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  &[data-closed] {
+    opacity: 0;
+    transition-duration: var(--rn-duration-fast);
+  }
+}
+
+/*
+ * A surface that slides in from the inline-start edge. Edge-anchored, so no overshoot: a
+ * spring would open a gap at the edge. Set --rn-drawer-from: 100% for the other side.
+ * With reduced motion it fades instead.
+ */
+@utility rn-drawer {
+  transition-property: opacity, transform;
+  transition-duration: var(--rn-duration-base), var(--rn-duration-slow);
+  transition-timing-function: var(--rn-ease-out), var(--rn-ease-drawer);
+
+  @starting-style {
+    opacity: var(--rn-motion);
+    transform: translateX(calc(var(--rn-drawer-from, -100%) * var(--rn-motion)));
+  }
+
+  &[data-closed] {
+    opacity: var(--rn-motion);
+    transform: translateX(calc(var(--rn-drawer-from, -100%) * var(--rn-motion)));
+    transition-duration: var(--rn-duration-fast);
+  }
+}
+
+/*
+ * Toasts rise from below with a small bounce. A swipe follows the pointer with no
+ * transition, and a cancelled swipe springs back.
+ */
+@utility rn-toast {
+  transition-property: opacity, transform, translate;
+  transition-duration:
+    var(--rn-duration-base), var(--rn-spring-fast-duration), var(--rn-spring-fast-duration);
+  transition-timing-function: var(--rn-ease-out), var(--rn-spring-fast), var(--rn-spring-fast);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(calc(100% * var(--rn-motion))) scale(calc(1 - 0.04 * var(--rn-motion)));
+  }
+
+  &[data-swipe="move"] {
+    translate: var(--kb-toast-swipe-move-x, 0) 0;
+    transition-property: opacity, transform;
+  }
+
+  &[data-swipe="end"],
+  &[data-closed] {
+    opacity: 0;
+    translate: var(--kb-toast-swipe-end-x, 0) 0;
+    transition-duration: var(--rn-duration-fast);
+    transition-timing-function: var(--rn-ease-out);
+  }
+}
+
+/*
+ * Content that appears in place: a row added to a list, an inline error, data replacing a
+ * skeleton. Set --rn-i on list items to stagger them; the delay stops growing after 6 steps.
+ */
+@utility rn-enter {
+  transition-property: opacity, transform;
+  transition-duration: var(--rn-duration-base), var(--rn-spring-duration);
+  transition-timing-function: var(--rn-ease-out), var(--rn-spring);
+  transition-delay: calc(min(var(--rn-i, 0), 6) * var(--rn-stagger));
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(calc(4px * var(--rn-motion)));
+  }
+}
+
+/*
+ * A loading placeholder. It waits 200ms before showing, so fast loads never flash it, then
+ * pulses gently. Reduced motion stops the pulse. Keep it up for at least 300ms once shown.
+ */
+@utility rn-skeleton {
+  border-radius: var(--rn-radius);
+  background: var(--rn-active);
+  animation:
+    rn-fade-in var(--rn-duration-base) var(--rn-ease-out) 200ms both,
+    rn-skeleton-pulse 1.6s ease-in-out 400ms infinite;
+}
+
+@keyframes rn-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes rn-skeleton-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}

@@ -37,7 +37,11 @@ export function Select(props: SelectProps) {
       optionTextValue="label"
       optionDisabled="disabled"
       value={selected()}
-      onChange={(o: SelectOption | null) => props.onChange?.(o?.value ?? null)}
+      onChange={(o: SelectOption | null) => {
+        // Kobalte re-reports the current value when the options array is replaced.
+        const next = o?.value ?? null;
+        if (next !== (props.value ?? null)) props.onChange?.(next);
+      }}
       placeholder={props.placeholder}
       name={props.name}
       disabled={props.disabled}
@@ -60,7 +64,7 @@ export function Select(props: SelectProps) {
       </Show>
       <K.Trigger
         aria-label={props["aria-label"]}
-        class="flex h-control w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-line-strong bg-bg pr-2 pl-2.5 text-left text-base text-fg outline-none transition-[border-color,box-shadow] duration-100 hover:border-fg-subtle focus-visible:border-accent focus-visible:shadow-[0_0_0_3px_var(--rn-accent-soft)] disabled:opacity-50 data-invalid:border-danger"
+        class="flex h-control w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-line-strong bg-bg pr-2 pl-2.5 text-left text-base text-fg outline-none transition-[border-color] hover:border-fg-subtle focus-visible:border-accent focus-visible:shadow-[0_0_0_3px_var(--rn-accent-soft)] disabled:opacity-50 data-invalid:border-danger"
       >
         <K.Value<SelectOption>
           class={cn(

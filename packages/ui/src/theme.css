@@ -11,6 +11,7 @@
 @import "tailwindcss";
 @import "./tokens.css";
 @import "./fonts.css";
+@import "./motion.css";
 
 @source "./";
 
@@ -69,7 +70,15 @@
   --shadow-popover: var(--rn-shadow-popover);
   --shadow-dialog: var(--rn-shadow-dialog);
 
-  --ease-out: var(--rn-ease);
+  --ease-*: initial;
+  --ease-out: var(--rn-ease-out);
+  --ease-in-out: var(--rn-ease-in-out);
+  --ease-drawer: var(--rn-ease-drawer);
+  --ease-spring-fast: var(--rn-spring-fast);
+  --ease-spring: var(--rn-spring);
+  --ease-spring-slow: var(--rn-spring-slow);
+  --default-transition-duration: var(--rn-duration-fast);
+  --default-transition-timing-function: var(--rn-ease-out);
 
   --spacing-control-sm: var(--rn-control-sm);
   --spacing-control: var(--rn-control);
@@ -115,8 +124,8 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--rn-accent);
-    outline-offset: 2px;
+    outline: var(--rn-focus-width) solid var(--rn-accent);
+    outline-offset: var(--rn-focus-offset);
   }
 
   code,
@@ -126,6 +135,10 @@
     font-family: var(--rn-font-mono);
   }
 
+  /*
+   * Safety net for keyframe animations outside the motion utilities, which handle reduced
+   * motion themselves through --rn-motion. Transitions are left alone so fades survive.
+   */
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -133,53 +146,13 @@
       /* biome-ignore-start lint/complexity/noImportantStyles: reduced motion must beat component animations */
       animation-duration: 0.01ms !important;
       animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
       /* biome-ignore-end lint/complexity/noImportantStyles: reduced motion must beat component animations */
     }
-  }
-}
-
-@keyframes rn-fade-in {
-  from {
-    opacity: 0;
-  }
-}
-
-@keyframes rn-pop-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.98);
   }
 }
 
 @keyframes rn-pulse {
   50% {
     opacity: 0.35;
-  }
-}
-
-@keyframes rn-drawer-in {
-  from {
-    transform: translateX(-100%);
-  }
-}
-
-@keyframes rn-drawer-out {
-  to {
-    transform: translateX(-100%);
-  }
-}
-
-@keyframes rn-toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-}
-
-@keyframes rn-toast-out {
-  to {
-    opacity: 0;
-    transform: translateX(16px);
   }
 }

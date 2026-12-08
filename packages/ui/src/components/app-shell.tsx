@@ -108,13 +108,13 @@ export function AppShell(props: AppShellProps) {
         <K open={open()} onOpenChange={setOpen}>
           <K.Trigger
             aria-label="Open navigation"
-            class="inline-flex size-control cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+            class="inline-flex size-control cursor-pointer items-center justify-center rounded-md text-fg-muted rn-press [--rn-press-scale:0.92] hover:bg-hover hover:text-fg"
           >
             <Icon name="menu" />
           </K.Trigger>
           <K.Portal>
-            <K.Overlay class="fixed inset-0 z-50 bg-overlay data-closed:animate-[rn-fade-in_150ms_var(--rn-ease)_reverse] data-expanded:animate-[rn-fade-in_150ms_var(--rn-ease)]" />
-            <K.Content class="fixed inset-y-0 left-0 z-50 flex w-[min(var(--rn-sidebar),85vw)] flex-col overscroll-contain border-r border-line bg-surface shadow-dialog outline-none data-closed:animate-[rn-drawer-out_150ms_var(--rn-ease)_forwards] data-expanded:animate-[rn-drawer-in_180ms_var(--rn-ease)]">
+            <K.Overlay class="fixed inset-0 z-50 bg-overlay rn-overlay" />
+            <K.Content class="fixed inset-y-0 left-0 z-50 flex w-[min(var(--rn-sidebar),85vw)] flex-col overscroll-contain border-r border-line bg-surface shadow-dialog outline-none rn-drawer">
               <K.Title class="sr-only">Navigation</K.Title>
               <SidebarBody {...props} onNavigate={() => setOpen(false)} />
             </K.Content>

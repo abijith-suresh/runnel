@@ -40,7 +40,7 @@ export function Dialog(props: DialogProps) {
   return (
     <K open={props.open} onOpenChange={props.onOpenChange}>
       <K.Portal>
-        <K.Overlay class="fixed inset-0 z-50 bg-overlay animate-[rn-fade-in_120ms_var(--rn-ease)]" />
+        <K.Overlay class="fixed inset-0 z-50 bg-overlay rn-overlay" />
         <div class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain p-4 pt-[12vh]">
           <K.Content
             onOpenAutoFocus={() => {
@@ -55,7 +55,7 @@ export function Dialog(props: DialogProps) {
               returnTo = null;
             }}
             class={cn(
-              "relative w-full max-w-md overflow-hidden rounded-lg bg-raised shadow-dialog outline-none animate-[rn-pop-in_140ms_var(--rn-ease)]",
+              "relative w-full max-w-md overflow-hidden rounded-lg bg-raised shadow-dialog outline-none rn-dialog",
               props.class
             )}
           >
@@ -80,7 +80,7 @@ export function Dialog(props: DialogProps) {
             {/* Last in the DOM so that opening focuses the first field or action, not Close. */}
             <K.CloseButton
               aria-label="Close"
-              class="absolute top-3 right-3 inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+              class="absolute top-3 right-3 inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-fg-subtle rn-press [--rn-press-scale:0.92] hover:bg-hover hover:text-fg"
             >
               <Icon name="x" />
             </K.CloseButton>
