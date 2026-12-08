@@ -8,10 +8,10 @@ const words = command.split(" ").map((word) => word.split(/(?<=\/)/));
 ---
 
 <div
-  class="flex min-h-11 items-center gap-3 rounded-md border border-line-strong bg-surface py-1.5 pr-1.5 pl-4 font-mono text-base"
+  class="cmd flex min-h-11 items-center gap-3 rounded-md border border-line-strong bg-surface py-1.5 pr-1.5 pl-4 font-mono text-base"
 >
   <span class="self-start py-1.5 text-fg-subtle select-none" aria-hidden="true">$</span>
-  <code class="min-w-0 flex-1 py-1.5">
+  <code class="min-w-0 flex-1 py-1.5 select-all">
     {
       words.map((parts, index) => (
         <>
@@ -29,27 +29,81 @@ const words = command.split(" ").map((word) => word.split(/(?<=\/)/));
   <button
     type="button"
     data-copy={command}
-    class="relative grid size-8 shrink-0 self-start place-items-center rounded-sm text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+    class="copy grid size-8 shrink-0 cursor-pointer self-start place-items-center rounded-sm text-fg-muted rn-press [--rn-press-scale:0.92] hover:bg-hover hover:text-fg"
     aria-label="Copy install command"
   >
     <svg data-icon="copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-    <svg data-icon="done" class="hidden text-accent" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
+    <svg data-icon="done" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
   </button>
+  <span class="sr-only" role="status"></span>
 </div>
 
 <script>
+  // The copied state is one attribute; the CSS below morphs the icon, so nothing moves.
   for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-copy]")) {
+    const status = button.nextElementSibling;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     button.addEventListener("click", async () => {
-      await navigator.clipboard.writeText(button.dataset["copy"] ?? "");
-      const [copy, done] = button.querySelectorAll("svg");
-      copy?.classList.add("hidden");
-      done?.classList.remove("hidden");
+      try {
+        await navigator.clipboard.writeText(button.dataset["copy"] ?? "");
+      } catch {
+        return;
+      }
+      clearTimeout(timer);
+      button.dataset["copied"] = "";
       button.setAttribute("aria-label", "Copied");
-      setTimeout(() => {
-        copy?.classList.remove("hidden");
-        done?.classList.add("hidden");
+      if (status) status.textContent = "Copied";
+      timer = setTimeout(() => {
+        delete button.dataset["copied"];
         button.setAttribute("aria-label", "Copy install command");
-      }, 1500);
+        if (status) status.textContent = "";
+      }, 1600);
     });
   }
 </script>
+
+<style>
+  /* Hover and the copied state change colour only, per MOTION.md. */
+  .cmd {
+    transition: border-color var(--rn-duration-fast) var(--rn-ease-out);
+  }
+  @media (hover: hover) {
+    .cmd:hover {
+      border-color: color-mix(in oklab, var(--rn-line-strong), var(--rn-fg-subtle) 40%);
+    }
+  }
+  .cmd:has([data-copied]) {
+    border-color: color-mix(in oklab, var(--rn-line-strong), var(--rn-accent) 55%);
+  }
+
+  .copy[data-copied] {
+    background: var(--rn-accent-soft);
+    color: var(--rn-accent);
+  }
+
+  /*
+   * Both icons share one grid cell. Copied: the copy icon shrinks out quickly and the check
+   * springs in with a small bounce. Reverting: the check fades plainly and the copy icon
+   * springs back. With reduced motion, --rn-motion and the spring durations are 0, so the
+   * icons cross-fade without scaling.
+   */
+  .copy svg {
+    grid-area: 1 / 1;
+    transition-property: opacity, transform;
+    transition-duration: var(--rn-duration-fast), var(--rn-spring-fast-duration);
+    transition-timing-function: var(--rn-ease-out), var(--rn-spring-fast);
+  }
+  .copy [data-icon="done"],
+  .copy[data-copied] [data-icon="copy"] {
+    opacity: 0;
+    transform: scale(calc(1 - 0.5 * var(--rn-motion))) rotate(calc(-30deg * var(--rn-motion)));
+    transition-duration: var(--rn-duration-fast);
+    transition-timing-function: var(--rn-ease-out);
+  }
+  .copy[data-copied] [data-icon="done"] {
+    opacity: 1;
+    transform: none;
+    transition-duration: var(--rn-duration-fast), var(--rn-spring-fast-duration);
+    transition-timing-function: var(--rn-ease-out), var(--rn-spring-fast);
+  }
+</style>
