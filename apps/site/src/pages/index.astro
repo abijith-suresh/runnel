@@ -1,8 +1,8 @@
 ---
 import addDark from "../assets/screens/add-connection-dark.webp";
 import addLight from "../assets/screens/add-connection-light.webp";
-import connectionDark from "../assets/screens/connection-dark.webp";
-import connectionLight from "../assets/screens/connection-light.webp";
+import browseDark from "../assets/screens/browse-dark.webp";
+import browseLight from "../assets/screens/browse-light.webp";
 import connectionsDark from "../assets/screens/connections-dark.webp";
 import connectionsLight from "../assets/screens/connections-light.webp";
 import CopyCommand from "../components/CopyCommand.astro";
@@ -12,7 +12,7 @@ import "../styles/site.css";
 const install = "npm i -g @abijith-suresh/runnel@dev";
 const repo = "https://github.com/abijith-suresh/runnel";
 const description =
-  "A local CLI that gives coding agents named access to your databases. Connection strings stay in your OS credential store.";
+  "A local, open source CLI that hands coding agents your databases by name. Paste your connection once. The agent never holds the credentials. MongoDB today, more databases soon.";
 ---
 
 <!doctype html>
@@ -23,7 +23,7 @@ const description =
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0b" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
-    <title>Runnel: database access for coding agents</title>
+    <title>Runnel: your agent, meet your database</title>
     <meta name="description" content={description} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   </head>
@@ -45,69 +45,86 @@ const description =
       <section class="hero relative overflow-hidden border-b border-line">
         <div class="shell flex flex-col gap-14 pt-20 pb-16 md:pt-28 lg:pb-24">
           <div class="reveal flex max-w-[44rem] flex-col gap-6">
-            <p class="font-mono text-sm tracking-wide text-accent">MongoDB · local · open source</p>
             <h1 class="text-[2.5rem] leading-[1.05] font-semibold tracking-[-0.035em] text-balance md:text-[3.5rem]">
-              Database access for coding agents, without the connection string.
+              Your agent, meet your database.
             </h1>
             <p class="max-w-[46ch] text-lg leading-relaxed text-pretty text-fg-muted">
-              Register a connection once. Agents find it by name and query with native MongoDB filters and pipelines.
+              Paste your connection once. Your agent gets the database by name. You keep the credentials.
             </p>
             <div class="flex max-w-[28rem] flex-col gap-2">
               <CopyCommand command={install} />
-              <p class="text-sm text-fg-subtle">Node 24.19 or newer. Linux, macOS and Windows.</p>
+              <p class="text-sm text-fg-subtle">MongoDB today. More databases on the way. Node 24.19+ on Linux, macOS and Windows.</p>
             </div>
           </div>
           <div class="reveal reveal-late">
-            <Screen dark={connectionsDark} light={connectionsLight} alt="The Connections screen of the Runnel UI, listing three MongoDB connections across the personal and work environments, all OK." eager />
+            <Screen dark={connectionsDark} light={connectionsLight} alt="Runnel's Connections screen lists three MongoDB connections across the personal and work environments, all OK." eager />
           </div>
         </div>
       </section>
 
       <section class="border-b border-line" aria-labelledby="how">
         <div class="shell py-20 md:py-24">
-          <h2 id="how" class="label">How it works</h2>
+          <h2 id="how" class="label">Three steps, one paste</h2>
           <ol class="mt-8 grid border-line md:grid-cols-3 md:divide-x md:divide-line md:border-y">
             <li class="step">
               <span class="step-n">01</span>
-              <h3 class="step-title">Install</h3>
+              <h3 class="step-title">Install the CLI</h3>
               <pre class="term"><span class="p">$</span> {install}</pre>
             </li>
             <li class="step">
               <span class="step-n">02</span>
-              <h3 class="step-title">Add a connection</h3>
+              <h3 class="step-title">Make the introduction</h3>
               <pre class="term"><span class="p">$</span> runnel ui --open</pre>
-              <p class="step-note">Opens the local UI with a one-use pairing link. Paste the connection string once; it goes to OS credential storage.</p>
+              <p class="step-note">This opens the local UI with a one-use pairing link. Paste your connection string and you're done.</p>
             </li>
             <li class="step">
               <span class="step-n">03</span>
-              <h3 class="step-title">Your agent works by name</h3>
+              <h3 class="step-title">Your agent takes it from here</h3>
               <pre class="term"><span class="p">$</span> runnel ls
-<span class="p">$</span> runnel find orders -d app \
-    --filter '&#123;"status":"open"&#125;' \
-    --limit 20</pre>
-              <p class="step-note">Every result is one JSON envelope. <code>runnel guide</code> teaches the rest offline.</p>
+<span class="p">$</span> runnel find customers \
+    -e work -c app -d accounts \
+    --filter '&#123;"plan":"pro"&#125;' \
+    --limit 3</pre>
+              <p class="step-note">It can query, inspect, script and export by name, and every result is one JSON envelope. <code>runnel guide</code> teaches it the rest, offline.</p>
             </li>
           </ol>
+          <div class="mt-12 flex flex-col gap-4">
+            <h3 class="step-title">See what your agent sees</h3>
+            <Screen dark={browseDark} light={browseLight} alt="The Browse screen in the Runnel UI shows the same find: three pro-plan customers in the accounts database on work / app." />
+          </div>
         </div>
       </section>
 
       <section class="border-b border-line" aria-labelledby="secrets">
         <div class="shell grid gap-12 py-20 md:py-24 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:items-start lg:gap-16">
           <div class="flex flex-col gap-6">
-            <h2 id="secrets" class="label">Credentials</h2>
+            <h2 id="secrets" class="label">Who holds the keys</h2>
             <p class="text-[1.75rem] leading-tight font-semibold tracking-[-0.025em] text-balance">
-              The agent gets a name. The connection string stays with you.
+              You do. Your agent knows the name, not the password.
             </p>
             <ul class="facts">
-              <li>Stored in the OS credential store: Keychain, Windows Credential Manager or Secret Service.</li>
-              <li>Never in output, errors, history, process arguments or script handles.</li>
-              <li>One background server holds every client. The CLI talks to it over local IPC.</li>
-              <li>The database user decides what can be read or written. Runnel adds no modes on top.</li>
+              <li>Read-only database user? Read-only agent. Runnel adds no access modes of its own.</li>
+              <li>No connection string in output, errors, history, process arguments or script handles.</li>
+              <li>It lives in Keychain on macOS, Credential Manager on Windows or Secret Service on Linux.</li>
+              <li>Runnel runs on your machine. One background server holds every database client, and the CLI talks to it over local IPC.</li>
             </ul>
           </div>
-          <Screen dark={addDark} light={addLight} alt="Adding a connection in the Runnel UI: the connection string field is masked." />
-          <div class="lg:col-span-2">
-            <Screen dark={connectionDark} light={connectionLight} alt="The app connection in the Runnel UI shows its host, status and databases, never its connection string." />
+          <Screen dark={addDark} light={addLight} alt="Adding a connection in the Runnel UI. The connection string field is masked." />
+        </div>
+      </section>
+
+      <section class="border-b border-line" aria-labelledby="start">
+        <div class="shell flex flex-col gap-6 py-20 md:py-24">
+          <h2 id="start" class="label">Get started</h2>
+          <p class="max-w-[22ch] text-[1.75rem] leading-tight font-semibold tracking-[-0.025em] text-balance">
+            Stop pasting query results into the chat.
+          </p>
+          <p class="max-w-[46ch] text-lg leading-relaxed text-pretty text-fg-muted">
+            Give your agent the database and let it look for itself. One install, one paste.
+          </p>
+          <div class="flex max-w-[28rem] flex-col gap-2">
+            <CopyCommand command={install} />
+            <p class="text-sm text-fg-subtle">Free and MIT licensed. The source is on <a href={repo} class="underline hover:text-fg">GitHub</a>.</p>
           </div>
         </div>
       </section>
