@@ -1,6 +1,6 @@
 import { type StatusKind, toast } from "@runnel/ui";
-import { createStore } from "solid-js";
-import { type Connection, data, operate } from "./api";
+import { createSignal, createStore } from "solid-js";
+import { type Connection, data, operate, type Theme } from "./api";
 
 export const key = (env: string, conn: string) => `${env}\u0000${conn}`;
 
@@ -108,3 +108,38 @@ export function when(iso: string) {
 }
 
 export const megabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
+
+/** A theme picked in Settings, applied before the server confirms it. */
+export const [themeChoice, setThemeChoice] = createSignal<Theme | null>(null);
+
+/**
+ * A stagger step for `rn-enter`, as literal class names so Tailwind generates them. The delay
+ * stops growing after 6 steps (MOTION.md), so later items share the last step. `--rn-i`
+ * inherits, so a step on a row also times the cells inside it.
+ */
+const steps = [
+  "[--rn-i:0]",
+  "[--rn-i:1]",
+  "[--rn-i:2]",
+  "[--rn-i:3]",
+  "[--rn-i:4]",
+  "[--rn-i:5]",
+  "[--rn-i:6]",
+] as const;
+export const step = (index = 0) => steps[Math.min(Math.max(0, index), 6)];
+/** `rn-enter` at a stagger step. Step 0 also stops a parent's step from delaying it. */
+export const enter = (index = 0) => `rn-enter ${step(index)}`;
+
+/**
+ * When loaded content may replace its skeleton. `rn-skeleton` shows only after 200 ms, so a
+ * faster load replaces it at once; once it has shown, it stays up for at least 300 ms so it
+ * never flickers (MOTION.md, Loading and pending).
+ */
+export function settle(started: number) {
+  const elapsed = performance.now() - started;
+  const wait = elapsed < 200 ? 0 : 500 - elapsed;
+  return new Promise<void>((resolve) => {
+    if (wait > 0) setTimeout(resolve, wait);
+    else resolve();
+  });
+}

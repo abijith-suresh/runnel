@@ -192,6 +192,7 @@ try {
     launchOptions.executablePath = process.env.RUNNEL_BROWSER_EXECUTABLE_PATH;
   browser = await chromium.launch(launchOptions);
   const context = await browser.newContext();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
   page = await context.newPage();
   let expectedAbortedResponse = false;
   // A failed connection test answers 400, which Chromium logs as a failed resource.
@@ -286,11 +287,19 @@ try {
   const history = page.getByLabel("History size", { exact: true });
   await history.fill("200");
   await history.press("Enter");
+  // A committed value says so beside its field.
+  await page.getByRole("status").getByText("Saved", { exact: true }).first().waitFor();
   await page.getByText("Dark", { exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
   await page.getByText("System", { exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "system");
-  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
+  // Following a sidebar link from the keyboard keeps focus on that link.
+  const connectionsLink = page.getByRole("link", { name: "Connections", exact: true }).first();
+  await connectionsLink.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
+  assert.equal(await connectionsLink.evaluate((el) => el === document.activeElement), true);
+  assert.equal(await connectionsLink.getAttribute("aria-current"), "page");
   process.stdout.write("Settings passed\n");
 
   // Add: a new environment with its first connection. Saving opens it and tests it.
@@ -489,8 +498,17 @@ try {
   await page.getByText("Truncated at 20 documents", { exact: true }).waitFor({ state: "detached" });
   await capture("browse");
   await noSideScroll();
+  // A document copies as it reads.
+  const firstDocument = documentsList.getByRole("listitem").first();
+  await firstDocument.hover();
+  await firstDocument.getByRole("button", { name: "Copy document", exact: true }).click();
+  await firstDocument.getByRole("button", { name: "Copied", exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    await firstDocument.locator("pre").textContent()
+  );
+  // Switching to Count runs it with the same filter; Run is not needed.
   await page.getByRole("radio", { name: "Count", exact: true }).check({ force: true });
-  await page.getByRole("button", { name: "Run", exact: true }).click();
   await page.getByText("15", { exact: true }).waitFor();
   await capture("browse-count");
   // A document over the byte budget leaves an empty page; Next steps past it and Previous

@@ -4,6 +4,7 @@ import {
   cn,
   EmptyState,
   Icon,
+  ListIndicator,
   Page,
   PageHeader,
   Panel,
@@ -13,7 +14,8 @@ import {
 } from "@runnel/ui";
 import { createEffect, createMemo, createSignal, For, flush, Match, Show, Switch } from "solid-js";
 import { ApiError, type BrowseInput, browse, data, type FindResult, refresh } from "../api";
-import { findConnection, key, userDatabases } from "../model";
+import { CopyButton } from "../copy";
+import { enter, findConnection, key, settle, userDatabases } from "../model";
 import { href } from "../router";
 
 type Failure = { code: string; message: string };
@@ -47,15 +49,21 @@ const split = (value: string | null) => {
   return env && connection ? { env, connection } : null;
 };
 
-/** Each request supersedes the one before it; a late answer is dropped. */
+/**
+ * Each request supersedes the one before it; a late answer is dropped. An answer that took
+ * long enough to show a skeleton waits until the skeleton has been up for 300 ms.
+ */
 async function load<T>(work: () => Promise<T>, apply: (value: T) => void) {
   const id = ++sequence;
+  const started = performance.now();
   setBusy(true);
   setError(null);
   try {
     const value = await work();
+    await settle(started);
     if (id === sequence) apply(value);
   } catch (cause) {
+    await settle(started);
     if (id === sequence) setError(failure(cause));
   } finally {
     if (id === sequence) setBusy(false);
@@ -108,6 +116,8 @@ function chooseCollection(name: string) {
   setFilter("");
   setSort("");
   setMode("find");
+  // Another collection's documents must not stand in for this one's; a skeleton holds the place.
+  setResult(null);
   // Writes are batched; commit them so the query reads the new collection.
   flush();
   run();
@@ -283,17 +293,35 @@ function Documents(props: { result: Extract<Result, { kind: "find" }> }) {
       </div>
       <Show
         when={documents().length > 0}
-        fallback={<p class="px-4 py-10 text-center text-fg-muted">No documents</p>}
+        fallback={
+          <p class={`px-4 py-10 text-center text-fg-muted ${enter(0)}`}>
+            {props.result.value.truncated
+              ? "This document is over the page budget. Step past it with Next."
+              : props.result.query.filter !== "{}"
+                ? "No documents match this filter"
+                : skip() > 0
+                  ? "No more documents"
+                  : "This collection is empty"}
+          </p>
+        }
       >
         <ol aria-label="Documents" class="flex flex-col">
           <For each={documents()}>
-            {(document) => (
-              <li class="border-b border-line last:border-b-0">
-                <pre class="overflow-x-auto px-4 py-3 font-mono text-[0.8rem] leading-5 text-fg max-md:wrap-anywhere max-md:whitespace-pre-wrap">
-                  {ejson(relaxed(document))}
-                </pre>
-              </li>
-            )}
+            {(document, i) => {
+              const text = ejson(relaxed(document));
+              return (
+                <li class={`group relative border-b border-line last:border-b-0 ${enter(i())}`}>
+                  <pre class="overflow-x-auto py-3 pr-12 pl-4 font-mono text-[0.8rem] leading-5 text-fg max-md:wrap-anywhere max-md:whitespace-pre-wrap">
+                    {text}
+                  </pre>
+                  <CopyButton
+                    text={() => text}
+                    label="Copy document"
+                    class="absolute top-2 right-2 bg-surface opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+                  />
+                </li>
+              );
+            }}
           </For>
         </ol>
       </Show>
@@ -310,6 +338,43 @@ const counted = () => {
   return r?.kind === "count" ? r : false;
 };
 
+/** Placeholder for a result on its way. Invisible for the first 200 ms, so fast loads skip it. */
+function Loading() {
+  return (
+    <div aria-busy="true">
+      <span class="sr-only" role="status">
+        Loading
+      </span>
+      <Show
+        when={mode() === "find"}
+        fallback={
+          <div aria-hidden="true" class="flex flex-col gap-2 px-4 py-6">
+            <span class="rn-skeleton h-3.5 w-36" />
+            <span class="rn-skeleton h-7 w-20" />
+          </div>
+        }
+      >
+        <div aria-hidden="true">
+          <div class="flex min-h-11 items-center border-b border-line px-4">
+            <span class="rn-skeleton h-3.5 w-14" />
+          </div>
+          <For each={[0, 1, 2]}>
+            {() => (
+              <div class="flex flex-col gap-2 border-b border-line px-4 py-4 last:border-b-0">
+                <span class="rn-skeleton h-3 w-3" />
+                <span class="rn-skeleton ml-4 h-3 w-2/3" />
+                <span class="rn-skeleton ml-4 h-3 w-1/3" />
+                <span class="rn-skeleton ml-4 h-3 w-1/2" />
+                <span class="rn-skeleton h-3 w-3" />
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
 function Results() {
   return (
     <Show
@@ -319,7 +384,7 @@ function Results() {
           <Match when={found()}>{(r) => <Documents result={r()} />}</Match>
           <Match when={counted()}>
             {(r) => (
-              <div class="flex flex-col gap-1 px-4 py-6" aria-live="polite">
+              <div class={`flex flex-col gap-1 px-4 py-6 ${enter(0)}`} aria-live="polite">
                 <span class="text-sm text-fg-muted">Matching documents</span>
                 <span class="font-mono text-2xl tabular-nums text-fg">
                   {/^\d{1,15}$/.test(r().count) ? grouped.format(Number(r().count)) : r().count}
@@ -327,11 +392,17 @@ function Results() {
               </div>
             )}
           </Match>
+          <Match when={busy() && collection()}>
+            <Loading />
+          </Match>
         </Switch>
       }
     >
       {(e) => (
-        <p class="flex items-start gap-2 px-4 py-4 text-sm text-fg-muted" role="alert">
+        <p
+          class={`flex items-start gap-2 px-4 py-4 text-sm text-fg-muted ${enter(0)}`}
+          role="alert"
+        >
           <Icon name="alert" size={14} class="mt-0.5 text-danger" />
           <span>
             <span class="font-mono text-danger">{e().code}</span> {e().message}
@@ -363,6 +434,9 @@ function Query() {
             setMode(value === "count" ? "count" : "find");
             setResult(null);
             setError(null);
+            // Switching answers straight away with the same filter; Run is for edits.
+            flush();
+            run();
           }}
           options={[
             { value: "find", label: "Find" },
@@ -382,7 +456,7 @@ function Query() {
         />
         <Show when={mode() === "find"}>
           <TextField
-            class="min-w-0 flex-1"
+            class={`min-w-0 flex-1 ${enter(0)}`}
             aria-label="Sort"
             placeholder='{ "_id": -1 }'
             mono
@@ -391,7 +465,7 @@ function Query() {
             error={tried() && objectProblem(sort())}
           />
           <TextField
-            class="w-full lg:w-24"
+            class={`w-full lg:w-24 ${enter(1)}`}
             aria-label="Limit"
             type="number"
             min={1}
@@ -403,7 +477,7 @@ function Query() {
           />
         </Show>
         <Button variant="primary" type="submit" disabled={busy()}>
-          Run
+          {busy() ? "Running…" : "Run"}
         </Button>
       </div>
     </form>
@@ -442,7 +516,7 @@ export function Browse() {
           />
         }
       >
-        <div class="flex flex-col gap-3 sm:flex-row">
+        <div class={`flex flex-col gap-3 sm:flex-row ${enter(0)}`}>
           <Select
             class="sm:w-72"
             aria-label="Connection"
@@ -466,14 +540,23 @@ export function Browse() {
         <Show
           when={selected() && db()}
           fallback={
-            <Show when={error()}>
+            <Show
+              when={error()}
+              fallback={
+                <p class={`py-6 text-center text-fg-muted ${enter(1)}`}>
+                  {selected()
+                    ? "Choose a database to see its collections."
+                    : "Choose a connection, then a database."}
+                </p>
+              }
+            >
               <Panel>
                 <Results />
               </Panel>
             </Show>
           }
         >
-          <Panel class="grid md:grid-cols-[14rem_minmax(0,1fr)]">
+          <Panel class={`grid md:grid-cols-[14rem_minmax(0,1fr)] ${enter(1)}`}>
             <nav
               aria-label="Collections"
               class="max-h-64 overflow-y-auto border-b border-line py-1 md:max-h-[calc(100dvh-12rem)] md:border-r md:border-b-0"
@@ -481,19 +564,43 @@ export function Browse() {
               <Show
                 when={(collections() ?? []).length > 0}
                 fallback={
-                  <Show when={collections() !== null}>
-                    <p class="px-4 py-3 text-sm text-fg-subtle">No collections</p>
+                  <Show
+                    when={collections() !== null}
+                    fallback={
+                      <Show when={busy()}>
+                        <div aria-hidden="true" class="flex flex-col gap-px px-1">
+                          <For each={[0.7, 0.5, 0.6]}>
+                            {(width) => (
+                              <div class="flex h-8 items-center px-3">
+                                <span
+                                  class="rn-skeleton h-3"
+                                  style={{ width: `${width * 100}%` }}
+                                />
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    }
+                  >
+                    <p class={`px-4 py-3 text-sm text-fg-subtle ${enter(0)}`}>
+                      No collections in this database
+                    </p>
                   </Show>
                 }
               >
-                <ul class="flex flex-col gap-px px-1">
+                <ul class="relative flex flex-col gap-px px-1">
+                  <ListIndicator
+                    index={(collections() ?? []).indexOf(collection() ?? "")}
+                    class="inset-x-1"
+                  />
                   <For each={collections() ?? []}>
-                    {(name) => (
-                      <li>
+                    {(name, i) => (
+                      <li class={enter(i())}>
                         <button
                           type="button"
                           aria-current={collection() === name ? "true" : undefined}
-                          class="flex h-8 w-full cursor-pointer items-center rounded-md px-3 text-left font-mono text-[0.8rem] text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=true]:bg-active aria-[current=true]:text-fg"
+                          class="relative flex h-8 w-full cursor-pointer items-center rounded-md px-3 text-left font-mono text-[0.8rem] text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=true]:text-fg"
                           onClick={() => chooseCollection(name)}
                         >
                           <span class="truncate">{name}</span>
@@ -504,14 +611,22 @@ export function Browse() {
                 </ul>
               </Show>
             </nav>
-            <div class={cn("flex min-w-0 flex-col transition-opacity", busy() && "opacity-60")}>
+            {/* Dims stale results only once a load has taken 200 ms, like the skeleton. */}
+            <div
+              class={cn(
+                "flex min-w-0 flex-col transition-opacity duration-(--rn-duration-base)",
+                busy() && result() !== null && "opacity-60 delay-200"
+              )}
+            >
               <Show
                 when={collection()}
                 fallback={
                   <>
                     <Results />
                     <Show when={!error()}>
-                      <p class="px-4 py-10 text-center text-fg-muted">Choose a collection</p>
+                      <p class="px-4 py-10 text-center text-fg-muted">
+                        Choose a collection to read its documents.
+                      </p>
                     </Show>
                   </>
                 }

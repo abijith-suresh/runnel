@@ -1,7 +1,9 @@
-import { AppShell, Panel, Toaster, Wordmark } from "@runnel/ui";
+import { AppShell, Panel, StatusDot, Toaster, Wordmark } from "@runnel/ui";
 import { createEffect, Match, onCleanup, Switch } from "solid-js";
 import { data, lock, pair, phase, refresh } from "./api";
+import { CopyButton } from "./copy";
 import { Dialogs } from "./dialogs";
+import { themeChoice } from "./model";
 import { href, route, syncRoute } from "./router";
 import { Activity } from "./screens/Activity";
 import { AddConnection } from "./screens/AddConnection";
@@ -25,8 +27,18 @@ consumeLink();
 
 export function App() {
   createEffect(
-    () => data.config?.settings.theme ?? "system",
+    () => themeChoice() ?? data.config?.settings.theme ?? "system",
     (theme) => document.documentElement.setAttribute("data-theme", theme)
+  );
+  // The first screen appears without motion; anything after it may enter (see app.css).
+  createEffect(
+    () => phase() === "ready",
+    (ready) => {
+      if (ready)
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => document.documentElement.removeAttribute("data-booting"))
+        );
+    }
   );
   // Each screen starts from the current catalog; agents and the terminal change it too.
   createEffect(
@@ -119,8 +131,11 @@ export function App() {
           </AppShell>
           <Dialogs />
         </Match>
+        <Match when={phase() === "pairing"}>
+          <Pairing />
+        </Match>
         <Match when={phase() === "locked" || phase() === "stopped"}>
-          <Notice title={phase() === "stopped" ? "Server stopped" : "Open a new link"} />
+          <Notice stopped={phase() === "stopped"} />
         </Match>
       </Switch>
       <Toaster />
@@ -128,17 +143,42 @@ export function App() {
   );
 }
 
-function Notice(props: { title: string }) {
+/** Exchanging the link's code. Usually instant; shown only if it takes longer than 200 ms. */
+function Pairing() {
   return (
     <div class="flex min-h-dvh items-center justify-center p-4">
-      <Panel class="w-full max-w-sm" aria-labelledby="notice-title">
+      <p
+        role="status"
+        class="flex animate-[rn-fade-in_var(--rn-duration-base)_var(--rn-ease-out)_200ms_both] items-center gap-2 text-fg-muted"
+      >
+        <StatusDot status="pending" />
+        Opening Runnel…
+      </p>
+    </div>
+  );
+}
+
+function Notice(props: { stopped: boolean }) {
+  return (
+    <div class="flex min-h-dvh items-center justify-center p-4">
+      <Panel class="w-full max-w-sm rn-enter" aria-labelledby="notice-title">
         <div class="flex flex-col gap-3 p-4">
-          <h1 id="notice-title" class="text-md font-semibold">
-            {props.title}
-          </h1>
-          <pre class="rounded-md border border-line bg-bg px-3 py-2 font-mono text-[0.8rem] text-fg">
-            <span class="text-fg-subtle select-none">$ </span>runnel ui
-          </pre>
+          <div class="flex flex-col gap-1">
+            <h1 id="notice-title" class="text-md font-semibold">
+              {props.stopped ? "Server stopped" : "Open a new link"}
+            </h1>
+            <p class="text-sm text-fg-muted">
+              {props.stopped
+                ? "Start it again from a terminal. It prints a new link."
+                : "Runnel opens from a one-time link. Run this in a terminal for a new one."}
+            </p>
+          </div>
+          <div class="flex items-center gap-1 rounded-md border border-line bg-bg py-1 pr-1 pl-3">
+            <pre class="min-w-0 flex-1 font-mono text-[0.8rem] text-fg">
+              <span class="text-fg-subtle select-none">$ </span>runnel ui
+            </pre>
+            <CopyButton text={() => "runnel ui"} label="Copy command" />
+          </div>
         </div>
       </Panel>
     </div>
