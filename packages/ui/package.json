@@ -24,7 +24,7 @@
   "dependencies": {
     "@fontsource-variable/geist": "5.3.0",
     "@fontsource-variable/geist-mono": "5.3.0",
-    "@kobalte/core": "2.0.0",
+    "@kobalte/core": "2.1.0",
     "@solidjs/web": "2.0.4",
     "solid-js": "2.0.4"
   },
