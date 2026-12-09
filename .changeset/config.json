@@ -8,5 +8,13 @@
   "baseBranch": "main",
   "updateInternalDependencies": "patch",
   "ignore": [],
-  "privatePackages": false
+  "privatePackages": false,
+  "changedFilePatterns": [
+    "src/**",
+    "ui/**",
+    "skills/**",
+    "package.json",
+    "LICENSE",
+    "tsconfig.json"
+  ]
 }
