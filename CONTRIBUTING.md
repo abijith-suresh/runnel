@@ -171,7 +171,8 @@ A PR needs a CLI changeset when it changes a shipped file of
 `changedFilePatterns` in `.changeset/config.json`, relative to each package
 (source, `ui/`, `skills/`, the manifest, `LICENSE`, `tsconfig.json`). Tests,
 READMEs, root config and the lockfile do not count. Dependabot PRs need no
-changeset. If a change ships nothing to users, run `npx changeset --empty`.
+changeset. If a PR touches those files but ships nothing to users, run
+`mise exec -- npm run changeset -- --empty`.
 Changesets consumes the notes and updates the CLI version, lockfile and
 changelog in its generated Version Packages PR.
 
