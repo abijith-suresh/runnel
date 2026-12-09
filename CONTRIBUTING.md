@@ -127,7 +127,8 @@ layout, pinned to a release commit:
   horizontal overflow or a clipped command, and screenshots it. The build and screenshots are uploaded
   as the `site` artifact. `site` turns a skip into success the same way `cli`
   does. CLI jobs never build the site.
-- `changeset-policy` checks the PR diff for a CLI changeset when one is required.
+- `changeset` runs the shared changeset action, which fails a PR that changes
+  the published CLI without a changeset.
   `dependency-review` runs on every PR. The shared `gate` requires these checks,
   `changes`, `cli` and `site` to pass.
 
@@ -165,13 +166,14 @@ Choose patch for a compatible fix, minor for a compatible feature, or major
 for a breaking change. Write a short note for CLI users and commit the
 generated file under `.changeset/` with your change.
 
-PRs touching `apps/cli/` outside `apps/cli/test/`, the UI kit bundled with the
-CLI, or shared build and dependency inputs need a CLI changeset. Site-only and
-docs-only PRs outside the published package are exempt. A `package-lock.json`
-change counts only when it changes a package the published CLI installs, so
-adding site dependencies needs no changeset. Changesets consumes the notes and
-updates the CLI version, lockfile and changelog in its generated Version
-Packages PR.
+A PR needs a CLI changeset when it changes a shipped file of
+`@abijith-suresh/runnel` or of the UI kit it bundles: the patterns in
+`changedFilePatterns` in `.changeset/config.json`, relative to each package
+(source, `ui/`, `skills/`, the manifest, `LICENSE`, `tsconfig.json`). Tests,
+READMEs, root config and the lockfile do not count. Dependabot PRs need no
+changeset. If a change ships nothing to users, run `npx changeset --empty`.
+Changesets consumes the notes and updates the CLI version, lockfile and
+changelog in its generated Version Packages PR.
 
 The `Publish` workflow runs on pushes to `main`. Both channels use npm trusted
 publishing through GitHub OIDC. See the [npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers/).
