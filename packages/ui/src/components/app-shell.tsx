@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import { cn } from "./cn";
 import { Icon, type IconName } from "./icon";
+import { ListIndicator } from "./list-indicator";
 
 /** The Runnel mark and name. */
 export function Wordmark(props: { href?: string; class?: string }) {
@@ -48,19 +49,24 @@ export interface AppShellProps {
   children: JSX.Element;
 }
 
+/**
+ * Links are keyed by address, so a new nav array (the current page changed) updates them in
+ * place: keyboard focus stays on the link that was followed, and the indicator slides.
+ */
 function NavList(props: { items: NavItem[]; onNavigate?: () => void }) {
   return (
-    <nav aria-label="Main" class="flex flex-col gap-px px-2">
-      <For each={props.items}>
+    <nav aria-label="Main" class="relative flex flex-col gap-px px-2">
+      <ListIndicator index={props.items.findIndex((item) => item.current)} class="inset-x-2" />
+      <For each={props.items} keyed={(item) => item.href}>
         {(item) => (
           <a
-            href={item.href}
-            aria-current={item.current ? "page" : undefined}
+            href={item().href}
+            aria-current={item().current ? "page" : undefined}
             onClick={() => props.onNavigate?.()}
-            class="flex h-8 items-center gap-2.5 rounded-md px-2 text-base text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=page]:bg-active aria-[current=page]:font-medium aria-[current=page]:text-fg"
+            class="relative flex h-8 items-center gap-2.5 rounded-md px-2 text-base text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=page]:font-medium aria-[current=page]:text-fg"
           >
-            <Show when={item.icon}>{(name) => <Icon name={name()} />}</Show>
-            {item.label}
+            <Show when={item().icon}>{(name) => <Icon name={name()} />}</Show>
+            {item().label}
           </a>
         )}
       </For>

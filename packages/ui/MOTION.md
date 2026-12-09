@@ -94,6 +94,14 @@ Plain `transition-colors` already uses `--rn-duration-fast` and `--rn-ease-out`.
   growing after 6 items, which keeps the whole list in under 300 ms. Stagger must never block
   input.
 - Removed items and reordering don't animate. Siblings move into place at once.
+- A selection that moves within a list or a segmented control is one indicator that slides
+  with `transform` and `--rn-spring-fast`, not a background that blinks from item to item.
+  `ListIndicator` does this for vertical lists of `h-8` items, such as the sidebar. It jumps
+  when it first appears and under reduced motion.
+- On a table row, put the stagger step on the `<tr>` and `rn-enter` on its cells, so the
+  enter doesn't fight the row's hover transition.
+- In the app, a screen's title is there at once and its content enters. The first screen
+  after pairing doesn't animate at all.
 
 ## Reduced motion
 

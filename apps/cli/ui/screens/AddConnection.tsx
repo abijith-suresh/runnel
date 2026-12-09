@@ -12,7 +12,7 @@ import {
 } from "@runnel/ui";
 import { createMemo, createSignal, Show, untrack } from "solid-js";
 import { ApiError, data, operate } from "../api";
-import { freeName, inspectConnectionString, nameProblem, runTest } from "../model";
+import { enter, freeName, inspectConnectionString, nameProblem, runTest } from "../model";
 import { go, href } from "../router";
 
 const NEW = "__new";
@@ -83,7 +83,7 @@ export function AddConnection(props: { env: string | null }) {
       await operate({ action: "registerConnection", env, connection, uri: uri().trim() });
       setUri("");
       go(href.conn(env, connection));
-      toast("Connection saved");
+      toast(`Saved ${connection}. Testing it now.`);
       void runTest(env, connection);
     } catch (cause) {
       setFailed(cause instanceof ApiError ? cause.message : "The connection was not saved.");
@@ -103,7 +103,7 @@ export function AddConnection(props: { env: string | null }) {
         }
         title="Add connection"
       />
-      <Panel class="max-w-2xl" aria-label="New connection">
+      <Panel class={`max-w-2xl ${enter(0)}`} aria-label="New connection">
         <form
           ref={form}
           novalidate
@@ -133,6 +133,7 @@ export function AddConnection(props: { env: string | null }) {
               />
               <Show when={isNew()}>
                 <TextField
+                  class={enter(0)}
                   aria-label="New environment name"
                   placeholder="environment name"
                   mono
@@ -166,7 +167,7 @@ export function AddConnection(props: { env: string | null }) {
               Cancel
             </ButtonLink>
             <Button variant="primary" type="submit" disabled={busy()}>
-              Save
+              {busy() ? "Saving…" : "Save"}
             </Button>
           </div>
         </form>

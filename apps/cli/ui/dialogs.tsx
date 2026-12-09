@@ -1,7 +1,7 @@
-import { Button, Dialog, SecretField, TextField, toast } from "@runnel/ui";
+import { Button, Dialog, Icon, SecretField, TextField, toast } from "@runnel/ui";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { ApiError, data, operate } from "./api";
-import { inspectConnectionString, nameProblem } from "./model";
+import { enter, inspectConnectionString, nameProblem } from "./model";
 import { go, href, route } from "./router";
 
 export type DialogState =
@@ -103,7 +103,7 @@ function RenameDialog() {
             Cancel
           </Button>
           <Button variant="primary" type="submit" disabled={busy()}>
-            Rename
+            {busy() ? "Renaming…" : "Rename"}
           </Button>
         </>
       }
@@ -132,10 +132,19 @@ function RemoveDialog() {
     return null;
   };
   const [busy, setBusy] = createSignal(false);
+  // A refusal stays in the dialog, next to the button that caused it, rather than in a toast.
+  const [failed, setFailed] = createSignal<string | null>(null);
+  createEffect(
+    () => dialog(),
+    () => {
+      setFailed(null);
+    }
+  );
   const remove = async () => {
     const i = info();
     if (!i || busy()) return;
     setBusy(true);
+    setFailed(null);
     try {
       if (i.d.kind === "remove-env") {
         await operate({ action: "removeEnvironment", env: i.d.env });
@@ -147,8 +156,7 @@ function RemoveDialog() {
       close();
       go(href.overview());
     } catch (cause) {
-      close();
-      toast(message(cause), { tone: "danger" });
+      setFailed(message(cause));
     } finally {
       setBusy(false);
     }
@@ -165,7 +173,7 @@ function RemoveDialog() {
             Cancel
           </Button>
           <Button variant="danger" disabled={busy()} onClick={() => void remove()}>
-            Remove
+            {busy() ? "Removing…" : "Remove"}
           </Button>
         </>
       }
@@ -181,6 +189,14 @@ function RemoveDialog() {
             {count() === 1 ? " and its credential are" : " and their credentials are"} deleted.
           </p>
         </Show>
+      </Show>
+      <Show when={failed()}>
+        {(text) => (
+          <p role="alert" class={`mt-3 flex items-start gap-1.5 text-sm text-danger ${enter(0)}`}>
+            <Icon name="alert" size={14} class="mt-0.5" />
+            {text()}
+          </p>
+        )}
       </Show>
     </Dialog>
   );

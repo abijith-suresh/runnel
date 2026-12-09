@@ -1,9 +1,21 @@
-import { Button, Icon, Page, PageHeader, Panel, PanelRow, Status } from "@runnel/ui";
+import {
+  Button,
+  ButtonLink,
+  cn,
+  EmptyState,
+  Icon,
+  Page,
+  PageHeader,
+  Panel,
+  PanelRow,
+  Status,
+} from "@runnel/ui";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import { setDialog } from "../dialogs";
 import {
   connectionStatus,
+  enter,
   findConnection,
   providerLabel,
   runTest,
@@ -25,9 +37,15 @@ function Crumbs(props: { env: string }) {
   );
 }
 
-function Field(props: { label: string; children?: JSX.Element; action?: JSX.Element }) {
+function Field(props: {
+  label: string;
+  /** Stagger step as the panel enters. */
+  step: number;
+  children?: JSX.Element;
+  action?: JSX.Element;
+}) {
   return (
-    <PanelRow class="flex-nowrap items-start">
+    <PanelRow class={cn("flex-nowrap items-start", enter(props.step))}>
       <div class="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-4">
         <span class="w-28 shrink-0 text-fg-muted">{props.label}</span>
         <Show when={props.children}>
@@ -53,7 +71,11 @@ export function ConnectionView(props: { env: string; conn: string }) {
       fallback={
         <Page>
           <PageHeader eyebrow={<Crumbs env={props.env} />} title={props.conn} mono />
-          <p class="text-fg-muted">No such connection.</p>
+          <EmptyState
+            title="No such connection"
+            description="It may have been renamed or removed, here or from a terminal."
+            action={<ButtonLink href={href.overview()}>Back to connections</ButtonLink>}
+          />
         </Page>
       }
     >
@@ -99,18 +121,26 @@ export function ConnectionView(props: { env: string; conn: string }) {
           <Panel aria-label="Connection">
             <Field
               label="Status"
+              step={0}
               action={
                 <Button
                   size="sm"
                   disabled={status() === "pending"}
                   onClick={() => void runTest(props.env, props.conn)}
                 >
-                  Test
+                  {status() === "pending" ? "Testing…" : "Test"}
                 </Button>
               }
             >
               <div class="flex flex-col gap-1" aria-live="polite">
-                <Status status={status()}>{statusLabel[status()]}</Status>
+                {/* Keyed, so each result arrives instead of just appearing. */}
+                <Show when={status()} keyed>
+                  {(current) => (
+                    <Status status={current} class={enter(0)}>
+                      {statusLabel[current]}
+                    </Status>
+                  )}
+                </Show>
                 <Show
                   when={(() => {
                     const s = f().connection.status;
@@ -118,27 +148,28 @@ export function ConnectionView(props: { env: string; conn: string }) {
                   })()}
                 >
                   {(error) => (
-                    <p class="text-sm text-fg-muted">
+                    <p class={cn("text-sm text-fg-muted", enter(1))}>
                       <span class="font-mono text-danger">{error().code}</span> {error().message}
                     </p>
                   )}
                 </Show>
               </div>
             </Field>
-            <Field label="Databases">
+            <Field label="Databases" step={1}>
               <Show
                 when={userDatabases(f().connection.knownDatabases).length > 0}
-                fallback={<span class="text-fg-subtle">None known</span>}
+                fallback={<span class="text-fg-subtle">None yet. A passing test lists them.</span>}
               >
                 <ul class="flex flex-col gap-0.5 font-mono text-[0.8rem] text-fg">
                   <For each={userDatabases(f().connection.knownDatabases)}>
-                    {(db) => <li class="truncate">{db}</li>}
+                    {(db, i) => <li class={cn("truncate", enter(i()))}>{db}</li>}
                   </For>
                 </ul>
               </Show>
             </Field>
             <Field
               label="Credential"
+              step={2}
               action={
                 <Button
                   size="sm"

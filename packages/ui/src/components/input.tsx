@@ -9,7 +9,7 @@ export const inputClass =
   "h-control w-full min-w-0 rounded-md border border-line-strong bg-bg px-2.5 text-base text-fg outline-none transition-[border-color] placeholder:text-fg-subtle hover:border-fg-subtle focus-visible:border-accent focus-visible:shadow-[0_0_0_3px_var(--rn-accent-soft)] disabled:opacity-50 data-invalid:border-danger data-invalid:focus-visible:shadow-[0_0_0_3px_var(--rn-danger-soft)]";
 
 export const labelClass = "text-sm font-medium text-fg-muted";
-export const errorClass = "flex items-center gap-1.5 text-sm text-danger";
+export const errorClass = "flex items-center gap-1.5 text-sm text-danger rn-enter [--rn-i:0]";
 
 interface FieldProps {
   label?: string;

@@ -1,3 +1,11 @@
 @import "@runnel/ui/theme.css";
 
 @source "./";
+
+/*
+ * MOTION.md: nothing animates on page load. Until the first screen has painted, content that
+ * would enter is simply there; everything that mounts later enters as usual.
+ */
+:root[data-booting] .rn-enter {
+  transition: none;
+}
