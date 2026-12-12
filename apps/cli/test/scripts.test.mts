@@ -207,6 +207,22 @@ test("module loading rejects invalid exports, syntax errors and missing imports"
     "ScriptUnavailable"
   );
 });
+test("an entry edited while it loads is refused before its default export runs", {
+  timeout: 30000,
+}, async (t) => {
+  const f = await fixture(t, "export default async()=>1;");
+  const path = join(f.directory, "edits-itself.mjs");
+  const marker = join(f.directory, "marker");
+  await writeFile(
+    path,
+    `import { appendFile, writeFile } from "node:fs/promises";
+await appendFile(new URL(import.meta.url), "\\n// saved edit");
+export default async () => { await writeFile(${JSON.stringify(marker)}, "ran"); return 42; };
+`
+  );
+  assert.equal(code(await f.operations.execute({ ...f.request, path })), "ScriptChanged");
+  await assert.rejects(readFile(marker), { code: "ENOENT" });
+});
 test("entry reads are regular and bounded, including nonblocking POSIX FIFOs", {
   timeout: 30000,
 }, async (t) => {

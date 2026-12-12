@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { extname, isAbsolute } from "node:path";
@@ -51,8 +52,8 @@ export function prepareScript(request: ScriptOperation): Schema.Json {
     );
   }
 }
-/** The canonical path of a regular entry file within the size limit, without blocking on FIFOs. */
-async function entryPath(path: string): Promise<string> {
+/** Reads the bounded entry bytes so a run can tell whether the file changed while it loaded. */
+async function source(path: string): Promise<{ path: string; hash: string }> {
   try {
     const canonical = await realpath(path);
     const file = await open(
@@ -62,10 +63,21 @@ async function entryPath(path: string): Promise<string> {
     try {
       const info = await file.stat();
       if (!info.isFile() || info.size > scriptSourceBytes) throw unavailable();
+      const bytes = Buffer.alloc(scriptSourceBytes + 1);
+      let length = 0;
+      while (length < bytes.length) {
+        const { bytesRead } = await file.read(bytes, length, bytes.length - length, null);
+        if (!bytesRead) break;
+        length += bytesRead;
+      }
+      if (length > scriptSourceBytes) throw unavailable();
+      return {
+        path: canonical,
+        hash: createHash("sha256").update(bytes.subarray(0, length)).digest("hex"),
+      };
     } finally {
       await file.close();
     }
-    return canonical;
   } catch {
     throw unavailable();
   }
@@ -346,14 +358,17 @@ export async function runScript(
     checkActive();
     const selected = await resolve();
     checkActive();
-    const entry = await entryPath(request.path);
+    const entry = await source(request.path);
     checkActive();
     let module: { default?: unknown };
     try {
-      module = (await import(pathToFileURL(entry).href)) as typeof module;
+      module = (await import(pathToFileURL(entry.path).href)) as typeof module;
     } catch {
       throw new QueryError("ScriptInvalid", "Cannot load the JavaScript module and its imports.");
     }
+    // Never call code from a file that changed while it loaded: the run would mix two versions.
+    if ((await source(request.path)).hash !== entry.hash)
+      throw new QueryError("ScriptChanged", "The entry script changed during loading.");
     if (typeof module.default !== "function")
       throw new QueryError(
         "ScriptInvalid",

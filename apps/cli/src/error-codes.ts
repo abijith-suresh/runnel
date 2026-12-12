@@ -86,10 +86,7 @@ export const errorRegistry = {
   ResultTooLarge: diagnostic(
     "The operation result exceeds its allowed size. Return a bounded result."
   ),
-  // Retired: no longer returned, but kept so existing history entries stay readable.
-  ScriptChanged: diagnostic(
-    "The loaded entry script changed. Reset the worker before running it again."
-  ),
+  ScriptChanged: diagnostic("The entry script changed while it loaded. Run it again."),
   ScriptFailed: diagnostic(
     "The script failed. Its error details were omitted; it was not retried."
   ),
