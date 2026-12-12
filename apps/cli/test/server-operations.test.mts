@@ -320,10 +320,18 @@ test("a runaway script times out and the next command uses the same server and p
   assert.match(JSON.parse(timedOut.stdout).error.code, /^(OperationTimedOut|ScriptTimedOut)$/);
   assert.notEqual(scriptPid, pid);
   assert.throws(() => process.kill(scriptPid, 0), { code: "ESRCH" });
-  // A module that never finishes loading obeys the same deadline.
+  // Allow for thread startup and prove the deadline interrupted an import already in progress.
   const importHang = join(directory, "import-hang.mjs");
-  await writeFile(importHang, "await new Promise(() => {}); export default () => true;");
-  const hung = await executeWithDaemon(directory, { ...queued, path: importHang, timeoutMs: 200 });
+  const importing = join(directory, "import-started");
+  await writeFile(
+    importHang,
+    `import { writeFileSync } from "node:fs";
+    writeFileSync(${JSON.stringify(importing)}, "started");
+    await new Promise(() => {});
+    export default () => true;`
+  );
+  const hung = await executeWithDaemon(directory, { ...queued, path: importHang, timeoutMs: 2000 });
+  assert.equal(await readFile(importing, "utf8"), "started");
   assert(!hung.ok && hung.error.code === "OperationTimedOut");
   assert(runCLI(directory, "list", "-d", "accounts").result.ok);
   assert.equal((await readDaemonState(directory))?.pid, pid);
