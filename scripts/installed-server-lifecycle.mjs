@@ -1,12 +1,13 @@
 // Copied into an isolated tarball consumer. The installed server runs its production code with
 // a synthetic credential module and MongoDB client I/O; it never opens a vault or a database.
+// Script children and threads import this file first, which then only replaces the vault.
 import assert from "node:assert/strict";
 import { fork, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const consumer = fileURLToPath(new URL(".", import.meta.url));
 const base = new URL("./node_modules/@abijith-suresh/runnel/dist/", import.meta.url);
@@ -28,19 +29,10 @@ const events = (home) =>
         .map((line) => JSON.parse(line))
     : [];
 
-/** Daemon mode: patch only the driver's external I/O, then start the installed server. */
-async function serve(home) {
-  assert(home.startsWith(`${resolve(consumer)}${sep}`), "An owned consumer home is required");
-  const scenario = JSON.parse(readFileSync(join(home, "fixture.json"), "utf8"));
-  const record = (event, extra = {}) =>
-    appendFileSync(
-      join(home, "driver-events.jsonl"),
-      `${JSON.stringify({ event, pid: process.pid, ...extra })}\n`
-    );
-  const driverUrl = import.meta.resolve("mongodb");
+/** Replaces the native vault with one synthetic credential, in this process or thread. */
+function syntheticVault() {
   registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (specifier === "mongodb") return { url: driverUrl, shortCircuit: true };
       if (specifier === "@napi-rs/keyring")
         return {
           url: `data:text/javascript,${encodeURIComponent(`
@@ -52,6 +44,25 @@ async function serve(home) {
           `)}`,
           shortCircuit: true,
         };
+      return nextResolve(specifier, context);
+    },
+  });
+}
+
+/** Daemon mode: patch only the driver's external I/O, then start the installed server. */
+async function serve(home) {
+  assert(home.startsWith(`${resolve(consumer)}${sep}`), "An owned consumer home is required");
+  const scenario = JSON.parse(readFileSync(join(home, "fixture.json"), "utf8"));
+  const record = (event, extra = {}) =>
+    appendFileSync(
+      join(home, "driver-events.jsonl"),
+      `${JSON.stringify({ event, pid: process.pid, ...extra })}\n`
+    );
+  const driverUrl = import.meta.resolve("mongodb");
+  syntheticVault();
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "mongodb") return { url: driverUrl, shortCircuit: true };
       return nextResolve(specifier, context);
     },
   });
@@ -92,7 +103,23 @@ async function serve(home) {
     record("close-complete", { client });
   };
   const { startDaemon } = await import(new URL("daemon-server.js", base));
-  const daemon = await startDaemon(home);
+  // The server passes children an allowlisted environment, so wrap the installed script child
+  // and thread instead. Threads use the unpatched driver, offline unless a script queries.
+  const wrapper = (name, body) => {
+    writeFileSync(join(home, name), `import ${JSON.stringify(import.meta.url)};\n${body}\n`);
+    return pathToFileURL(join(home, name));
+  };
+  const thread = wrapper(
+    "script-thread.mjs",
+    `const { executeScriptThread } = await import(${JSON.stringify(new URL("script-thread.js", base).href)});
+await executeScriptThread();`
+  );
+  const scriptEntrypoint = wrapper(
+    "script-child.mjs",
+    `const { startScriptChild } = await import(${JSON.stringify(new URL("script-child.js", base).href)});
+startScriptChild(new URL(${JSON.stringify(thread.href)}));`
+  );
+  const daemon = await startDaemon(home, { scriptEntrypoint });
   process.send({ type: "ready", descriptor: daemon.descriptor });
   process.on("disconnect", () => void daemon.stop());
   await daemon.closed;
@@ -300,6 +327,48 @@ async function main() {
     }
   }
   {
+    // Scripts run in the installed child and a fresh thread: an edit between runs is picked up.
+    const home = fixture("script");
+    const server = await ownedServer(home);
+    try {
+      const path = join(home, "entry.mjs");
+      for (const version of [1, 2]) {
+        writeFileSync(
+          path,
+          `export default async ({ db }) => ({ version: ${version}, db: db.databaseName });\n`
+        );
+        const start = performance.now();
+        const result = await daemonExchange(server.descriptor, {
+          action: "execute",
+          request: {
+            operation: "run",
+            path,
+            env: "local",
+            db: "accounts",
+            format: "json",
+            timeoutMs: 20000,
+          },
+        });
+        measurements[`scriptRun${version}Ms`] = performance.now() - start;
+        assert(result.ok, JSON.stringify(result));
+        assert.deepEqual(result.data.value, { version, db: "accounts" });
+      }
+      assert.doesNotMatch(
+        readFileSync(join(home, "history", "entries.json"), "utf8"),
+        /owned-driver/
+      );
+      const child = (await installedCommand(home, "status")).data.worker.pid;
+      assert(child && child !== server.pid && alive(child));
+      assert.deepEqual(await installedCommand(home, "stop"), { ok: true, data: { stopped: true } });
+      assert.equal(await server.exited, 0);
+      for (let i = 0; i < 400 && alive(child); i++)
+        await new Promise((done) => setTimeout(done, 5));
+      assert(!alive(child), "The script child outlived the server");
+    } finally {
+      await server.cleanup();
+    }
+  }
+  {
     // Status polling does not keep an idle server alive, and idle exit closes clients.
     const home = fixture("idle", {}, 400);
     const server = await ownedServer(home);
@@ -323,5 +392,6 @@ async function main() {
   );
 }
 
-if (process.argv[2] === "--serve") await serve(resolve(process.argv[3]));
+if (!import.meta.main) syntheticVault();
+else if (process.argv[2] === "--serve") await serve(resolve(process.argv[3]));
 else await main();
