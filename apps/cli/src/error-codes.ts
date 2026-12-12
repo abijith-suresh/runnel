@@ -86,6 +86,7 @@ export const errorRegistry = {
   ResultTooLarge: diagnostic(
     "The operation result exceeds its allowed size. Return a bounded result."
   ),
+  // Retired: no longer returned, but kept so existing history entries stay readable.
   ScriptChanged: diagnostic(
     "The loaded entry script changed. Reset the worker before running it again."
   ),
@@ -96,6 +97,7 @@ export const errorRegistry = {
     "Cannot load the JavaScript module and its imports. Default-export a function."
   ),
   ScriptScopeEnded: diagnostic("The script operation has already ended."),
+  // Retired: no longer returned, but kept so existing history entries stay readable.
   ScriptStopped: diagnostic("The script runner was stopped. The script was not retried."),
   ScriptTimedOut: diagnostic("The script exceeded its deadline. It was not retried."),
   ScriptUnavailable: diagnostic(

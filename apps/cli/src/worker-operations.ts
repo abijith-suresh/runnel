@@ -7,7 +7,7 @@ import { createMongoPool, type MongoPool } from "./providers/mongodb/pool.js";
 import { createMongoProvider, mongoFailure } from "./providers/mongodb/provider.js";
 import type { Provider } from "./providers/provider.js";
 import { QueryError } from "./query-input.js";
-import { createScriptRunner, prepareScript } from "./script-runner.js";
+import { prepareScript, runScript } from "./script-runner.js";
 import { credentialStore } from "./secrets.js";
 import { resolveCatalogConnection, resolveCatalogTarget, targetError } from "./targets.js";
 import {
@@ -55,7 +55,6 @@ export function workerOperations(
   additionalProviders: readonly (() => Provider)[] = []
 ) {
   const mongodb = createMongoProvider(pool);
-  const scripts = createScriptRunner();
   const providers = new Map<string, Provider>([[mongodb.name, mongodb]]);
   const inspectionProviders = new Map<string, () => Provider>([
     [mongodb.name, () => createMongoProvider(inspectionPool())],
@@ -242,7 +241,7 @@ export function workerOperations(
         provider = target.provider;
         if (request.operation === "run") {
           return boundedResult(
-            await scripts.execute(
+            await runScript(
               request,
               async () => ({
                 env: target.env,
@@ -275,7 +274,6 @@ export function workerOperations(
     },
     close: () => {
       if (closing) return closing;
-      scripts.close();
       closing = Promise.allSettled(
         [...providers.values(), ...temporaryProviders].map((owned) =>
           Promise.resolve().then(() => owned.close())

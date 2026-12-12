@@ -4,7 +4,6 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -12,7 +11,7 @@ import { BSON, MongoClient } from "mongodb";
 import { emptyCatalog } from "../dist/catalog.js";
 import { createOperationHistory, readHistory } from "../dist/history.js";
 import { createMongoPool } from "../dist/providers/mongodb/pool.js";
-import { createScriptRunner, prepareScript, type ScriptOperation } from "../dist/script-runner.js";
+import { prepareScript, type ScriptOperation } from "../dist/script-runner.js";
 import { credentialStore } from "../dist/secrets.js";
 import { workerOperations } from "../dist/worker-operations.js";
 import { decodeOperation, type WorkerResult } from "../dist/worker-protocol.js";
@@ -99,18 +98,15 @@ function code(result: WorkerResult) {
   return result.error.code;
 }
 
-test("scripts receive real native handles and BSON without driver imports, reuse modules and pools, and connect across environments", {
+test("scripts receive real native handles and BSON without driver imports, share one client per connection, and connect across environments", {
   timeout: 30000,
 }, async (t) => {
   const f = await fixture(
     t,
     `import assert from "node:assert/strict";
 import { Db, Collection, FindCursor, MongoClient, ClientSession } from ${JSON.stringify(import.meta.resolve("mongodb"))};
-let calls=0;
-
 export default async ({db,args,connect,signal,bson}) => {
  const [a,b]=await Promise.all([connect({env:'other',db:'physical_analytics'}),connect({env:'local',db:'accounts'})]);
- calls++;
  assert(db instanceof Db);
  const collection = db.collection("users");
  assert(collection instanceof Collection);
@@ -128,7 +124,7 @@ export default async ({db,args,connect,signal,bson}) => {
  }), "transaction result");
  await session.endSession();
  assert.equal(db.admin().s, undefined);
- return {calls, args, secondary:b.databaseName, other:a.databaseName, oid:new bson.ObjectId('000000000000000000000001'), long:bson.Long.fromString('9007199254740993'), live:!signal.aborted};
+ return {args, secondary:b.databaseName, other:a.databaseName, oid:new bson.ObjectId('000000000000000000000001'), long:bson.Long.fromString('9007199254740993'), live:!signal.aborted};
 }`
   );
   const first = value(await f.operations.execute({ ...f.request, args: '{"$oid":"literal"}' }));
@@ -136,7 +132,6 @@ export default async ({db,args,connect,signal,bson}) => {
     value(await f.operations.execute({ ...f.request, args: "null" }))
   );
   assert.deepEqual(first, {
-    calls: { $numberInt: "1" },
     args: { $oid: "literal" },
     secondary: "accounts",
     other: "physical_analytics",
@@ -144,7 +139,6 @@ export default async ({db,args,connect,signal,bson}) => {
     long: { $numberLong: "9007199254740993" },
     live: true,
   });
-  assert.deepEqual(second["calls"], { $numberInt: "2" });
   assert.equal(second["args"], null);
   assert.equal(f.clients.length, 2);
   assert.deepEqual(
@@ -278,34 +272,12 @@ test("cooperative deadlines abort the signal and classify awaited rejections wit
   assert(performance.now() - start >= 45);
   assert(!JSON.stringify(result).includes("private abort"));
 });
-test("deadline zero allows completion and runner shutdown signals in-progress scripts", {
-  timeout: 30000,
-}, async (t) => {
+test("deadline zero allows a script to complete", { timeout: 30000 }, async (t) => {
   const f = await fixture(
     t,
     "export default async ()=>{await new Promise(r=>setTimeout(r,80));return true;};"
   );
   assert.equal(value(await f.operations.execute({ ...f.request, timeoutMs: 0 })), true);
-  const runner = createScriptRunner();
-  t.after(() => runner.close());
-  const g = await fixture(
-    t,
-    "export default async ({signal})=>{await new Promise(r=>signal.addEventListener('abort',r,{once:true}));return true;};"
-  );
-  const client = new MongoClient("mongodb://127.0.0.1:1");
-  t.after(() => client.close());
-  const task = runner.execute(
-    { ...g.request, timeoutMs: 0 },
-    async () => ({ env: "local", db: "accounts", handle: client.db("unused") }),
-    async () => client.db("unused"),
-    {}
-  );
-  await delay(60);
-  runner.close();
-  await assert.rejects(
-    task,
-    (e: unknown) => typeof e === "object" && e !== null && "code" in e && e.code === "ScriptStopped"
-  );
 });
 test("history records one script operation and excludes paths, args, script bodies, secondary targets and returned data", {
   timeout: 30000,
