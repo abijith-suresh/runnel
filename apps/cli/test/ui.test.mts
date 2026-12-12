@@ -14,12 +14,7 @@ import type { Provider } from "../dist/providers/provider.js";
 import { registerConnection } from "../dist/registration.js";
 import { credentialStore } from "../dist/secrets.js";
 import { setSettings } from "../dist/settings.js";
-import {
-  type BrowseRequest,
-  browseOperation,
-  browseOperations,
-  decodeBrowseRequest,
-} from "../dist/ui-browse.js";
+import { type BrowseRequest, decodeBrowseRequest } from "../dist/ui-browse.js";
 import { type ManagerOptions, startManager } from "../dist/ui-server.js";
 import { workerOperations } from "../dist/worker-operations.js";
 
@@ -819,7 +814,6 @@ test("the browser API reaches only read-only provider operations", async (t) => 
   ] satisfies BrowseRequest[];
   for (const body of accepted) {
     assert.deepEqual(decodeBrowseRequest(body), body);
-    assert(browseOperations.includes(browseOperation(body).operation as never));
     await browse(body);
   }
   assert.deepEqual(
@@ -829,7 +823,6 @@ test("the browser API reaches only read-only provider operations", async (t) => 
   for (const operation of executed)
     for (const key of ["pipeline", "path", "output", "uri"])
       assert(!Object.hasOwn(operation as object, key));
-  assert.deepEqual(browseOperations, ["inspectConnection", "list", "find", "count"]);
 });
 
 test("the browser lists, finds, pages and counts through MongoDB and a fake provider", async (t) => {
@@ -1029,7 +1022,9 @@ test("the browser lists, finds, pages and counts through MongoDB and a fake prov
     { count: "42" }
   );
   assert(
-    executed.every((operation) => (browseOperations as readonly string[]).includes(operation))
+    executed.every((operation) =>
+      ["inspectConnection", "list", "find", "count"].includes(operation)
+    )
   );
   for (const text of texts) assert.doesNotMatch(text, /browse-user|browse-password|mongodb:\/\//);
 });

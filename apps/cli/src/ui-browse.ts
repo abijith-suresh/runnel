@@ -30,19 +30,14 @@ export const decodeBrowseRequest = Schema.decodeUnknownSync(request, {
   onExcessProperty: "error",
 });
 
-/**
- * The only provider operations the browser can reach. Each one reads; none takes a pipeline,
- * a script or an output path.
- */
-export const browseOperations = ["inspectConnection", "list", "find", "count"] as const;
+/** A browser read other than listing databases, which goes through the connection inspection. */
+export type BrowseRead = Exclude<BrowseRequest, { readonly action: "databases" }>;
 
-/** Maps a browser request to the same provider operation the CLI sends. Listing databases also
- * records them in the catalog, as a connection test does. */
-export function browseOperation(input: BrowseRequest): WorkerOperation {
+/** Maps a browser read to the same provider operation the CLI sends. Each one reads; none takes
+ * a pipeline, a script or an output path. */
+export function browseOperation(input: BrowseRead): WorkerOperation {
   const { env, connection } = input;
   switch (input.action) {
-    case "databases":
-      return { operation: "inspectConnection", env, connection };
     case "collections":
       return { operation: "list", env, connection, db: input.db };
     case "find":
@@ -91,17 +86,10 @@ export function browseError(code: string) {
 }
 
 /** The browser view of a provider result: no catalog internals, no connection details. */
-export function browseResult(input: BrowseRequest, result: DaemonResponse) {
+export function browseResult(input: BrowseRead, result: DaemonResponse) {
   if (!result.ok) return { ok: false as const, error: browseError(result.error.code) };
   const data = result.data;
   switch (input.action) {
-    case "databases":
-      if ("databases" in data)
-        return {
-          ok: true as const,
-          data: { databases: data.databases, truncated: data.truncated },
-        };
-      break;
     case "collections":
       if ("collections" in data)
         return {
