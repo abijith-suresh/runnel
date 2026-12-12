@@ -587,7 +587,8 @@ try {
   );
   const running = (await api("/api/status")).body;
   assert.equal(running.running, true);
-  assert(running.worker.pid);
+  // Connection tests run inside the server; only a script starts a child process.
+  assert.equal(running.worker.pid, undefined);
   await sample("explicit-test-database-processes", running);
   // Metadata polling must not rearm the database daemon's fixture-specific idle timer.
   const idleStart = performance.now();
@@ -763,7 +764,7 @@ try {
     firstPageMs,
     managerShutdownMs: shutdownMs,
     methodology:
-      "Headless Chromium opens assets from a temporary installed tarball consumer. Manager, daemon and fake native-driver worker are separate owned Node processes; only a connection test starts the latter two. RSS is the OS working set per PID. Browser process count includes the OS descendant tree rooted at the Chromium browser PID, including Linux zygotes. CPU seconds are cumulative OS process time and Chromium SystemInfo time; manager CPU is also recorded from process.cpuUsage. Quiet samples are one second apart. The test harness and npm installer are excluded. Short platform-specific database idle setting is fixture-only; production default remains five minutes. Synthetic fake vault/provider only. Native Windows measurements are produced only by the Windows job.",
+      "Headless Chromium opens assets from a temporary installed tarball consumer. Manager and daemon are separate owned Node processes; only a connection test starts the daemon, which runs the fake native driver in process. RSS is the OS working set per PID. Browser process count includes the OS descendant tree rooted at the Chromium browser PID, including Linux zygotes. CPU seconds are cumulative OS process time and Chromium SystemInfo time; manager CPU is also recorded from process.cpuUsage. Quiet samples are one second apart. The test harness and npm installer are excluded. Short platform-specific database idle setting is fixture-only; production default remains five minutes. Synthetic fake vault/provider only. Native Windows measurements are produced only by the Windows job.",
     samples,
   };
   if (process.env.RUNNEL_UI_EVIDENCE)
