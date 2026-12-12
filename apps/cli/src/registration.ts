@@ -123,20 +123,6 @@ export function registerConnection(
   });
 }
 
-export function registerEnvironment(
-  directory: string,
-  input: { readonly env: string; readonly uri: string },
-  secrets = credentialStore(),
-  expectedRevision?: string
-) {
-  return registerConnection(
-    directory,
-    { ...input, connection: "primary" },
-    secrets,
-    expectedRevision
-  );
-}
-
 export async function addConnection(
   directory: string,
   env: string,

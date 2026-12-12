@@ -169,3 +169,8 @@ export function readCatalog(directory: string): Effect.Effect<Catalog, CatalogEr
     return yield* decodeCatalog(input);
   });
 }
+
+/** Reads the catalog at a Promise boundary, keeping the typed failure. */
+export function catalogSnapshot(directory: string) {
+  return Effect.runPromise(readCatalog(directory).pipe(Effect.result));
+}

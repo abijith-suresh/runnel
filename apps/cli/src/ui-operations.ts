@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { type Catalog, readCatalog } from "./catalog.js";
+import { type Catalog, catalogSnapshot } from "./catalog.js";
 import { catalogRevision } from "./catalog-write.js";
 import { type daemonCommand, executeWithDaemon } from "./daemon-client.js";
 import { readHistory } from "./history.js";
@@ -40,7 +40,7 @@ function secretRef(catalog: Catalog, env: string, connection: string) {
     : undefined;
 }
 async function currentRef(directory: string, env: string, connection: string) {
-  const catalog = await Effect.runPromise(readCatalog(directory).pipe(Effect.result));
+  const catalog = await catalogSnapshot(directory);
   return Result.isSuccess(catalog) ? secretRef(catalog.success, env, connection) : undefined;
 }
 async function readHost(
@@ -63,7 +63,7 @@ export async function managerConfiguration(
   memory: ManagerMemory = createManagerMemory(),
   secrets: ReturnType<typeof credentialStore> = credentialStore()
 ) {
-  const catalog = await Effect.runPromise(readCatalog(directory).pipe(Effect.result));
+  const catalog = await catalogSnapshot(directory);
   if (Result.isFailure(catalog))
     return { ok: false as const, error: managerError(catalog.failure.code) };
   const view = configurationView(catalog.success);

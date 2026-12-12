@@ -1,7 +1,6 @@
 import { resolve } from "node:path";
-import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { readCatalog } from "./catalog.js";
+import { catalogSnapshot } from "./catalog.js";
 import { executeWithDaemon } from "./daemon-client.js";
 import type { DaemonResponse } from "./daemon-protocol.js";
 import { QueryError, readQueryInput } from "./query-input.js";
@@ -87,7 +86,7 @@ export async function runScriptCommand(
     signal?.throwIfAborted();
     let timeout = 300000;
     if (values.timeout === undefined) {
-      const catalog = await Effect.runPromise(readCatalog(directory).pipe(Effect.result));
+      const catalog = await catalogSnapshot(directory);
       if (Result.isFailure(catalog)) return { ok: false, error: catalog.failure };
       timeout = catalog.success.settings.scriptTimeoutMs;
     }

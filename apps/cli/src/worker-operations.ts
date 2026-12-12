@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { type Catalog, isDatabaseName, readCatalog } from "./catalog.js";
+import { type Catalog, catalogSnapshot, isDatabaseName } from "./catalog.js";
 import { isErrorCode } from "./error-codes.js";
 import { prepareQuery } from "./mongodb-query.js";
 import { createMongoPool, type MongoPool } from "./providers/mongodb/pool.js";
@@ -71,8 +71,8 @@ export function workerOperations(
     return provider;
   };
   let closing: Promise<void> | undefined;
-  const catalogSnapshot = async (): Promise<Catalog> => {
-    const result = await Effect.runPromise(readCatalog(directory).pipe(Effect.result));
+  const currentCatalog = async (): Promise<Catalog> => {
+    const result = await catalogSnapshot(directory);
     if (Result.isFailure(result)) throw new QueryError(result.failure.code, result.failure.message);
     return result.success;
   };
@@ -100,7 +100,7 @@ export function workerOperations(
         // Only retry credential resolution before acquiring any handle for this
         // connection. Keep the snapshot's mappings, or fail instead of mixing them
         // with a replacement registration's credential. Never replay database work.
-        const current = await catalogSnapshot();
+        const current = await currentCatalog();
         const replacement = current.environments[env]?.connections[connection];
         const selection = resolveCatalogConnection(current, target);
         if (
@@ -121,7 +121,7 @@ export function workerOperations(
       connectionOnly = false
     ) => {
       // Every target in an operation uses the same catalog snapshot.
-      snapshot ??= catalogSnapshot();
+      snapshot ??= currentCatalog();
       const catalog = await snapshot;
       signal?.throwIfAborted();
       const selected = connectionOnly

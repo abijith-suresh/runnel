@@ -1,6 +1,5 @@
-import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { type Catalog, readCatalog } from "./catalog.js";
+import { type Catalog, catalogSnapshot } from "./catalog.js";
 
 export function describeEnvironments(
   catalog: Catalog,
@@ -31,7 +30,7 @@ export function describeEnvironments(
 }
 
 export async function listCatalog(directory: string, refresh = false) {
-  const read = () => Effect.runPromise(readCatalog(directory).pipe(Effect.result));
+  const read = () => catalogSnapshot(directory);
   let catalog = await read();
   if (Result.isFailure(catalog)) return { ok: false as const, error: catalog.failure };
   let truncated = false;
