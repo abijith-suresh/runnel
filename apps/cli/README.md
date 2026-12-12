@@ -266,7 +266,7 @@ touches the server or credentials. To apply idle changes at once, run
 | Command | What it does |
 | --- | --- |
 | `runnel server status` | PID, version, memory and worker queue |
-| `runnel server reset` | closes pools and drops cached scripts; interrupts running and queued work |
+| `runnel server reset` | closes pools and restarts the script process; interrupts running and queued work. Fails with `DatabaseTimedOut` if a client does not close within 2 seconds |
 | `runnel server stop` | shuts down the server and the UI |
 | `runnel server stop --force` | kills a server that doesn't respond |
 

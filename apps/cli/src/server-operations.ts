@@ -29,7 +29,7 @@ export function createServerOperations(
   let operations: Promise<Operations> | undefined;
   const queue = new Set<() => Promise<void>>();
   let active: AbortController | undefined;
-  let changing: Promise<void> | undefined;
+  let changing: Promise<boolean> | undefined;
   let stopped = false;
   const unavailable = () =>
     failure(
@@ -42,10 +42,19 @@ export function createServerOperations(
       "The operation was cancelled. Database writes may already have occurred."
     );
 
-  function closeIdlePools() {
+  /** Retires the current clients; resolves false when one of them failed to close. */
+  function closeIdlePools(): Promise<boolean> {
     const retired = operations;
     operations = undefined;
-    return retired?.then((current) => current.close()).catch(() => {});
+    if (!retired) return Promise.resolve(true);
+    return retired.then(
+      (current) =>
+        current.close().then(
+          () => true,
+          () => false
+        ),
+      () => true
+    );
   }
   function pump() {
     if (active) return;
@@ -56,11 +65,13 @@ export function createServerOperations(
     if (stop) stopped = true;
     if (changing) return changing;
     clearTimeout(scriptIdle);
+    // A client whose close never settles stays open until the process exits; the result says so.
     changing = Promise.allSettled([
       stop ? scripts.stop() : scripts.reset(),
-      Promise.race([closeIdlePools(), delay(poolCloseTimeoutMs, undefined, { ref: false })]),
-    ]).then(() => {
+      Promise.race([closeIdlePools(), delay(poolCloseTimeoutMs, false, { ref: false })]),
+    ]).then(([, pools]) => {
       changing = undefined;
+      return pools.status === "fulfilled" && pools.value;
     });
     active?.abort(unavailable());
     // Admission is fenced while queued requests are settled.

@@ -115,8 +115,14 @@ export async function startDaemon(
           if (poolIdle) clearTimeout(poolIdle);
           try {
             if (command.action === "reset") {
-              await worker.reset();
-              respond({ ok: true, data: { reset: true } });
+              respond(
+                (await worker.reset())
+                  ? { ok: true, data: { reset: true } }
+                  : failure(
+                      "DatabaseTimedOut",
+                      "A previous database client did not close. New operations use fresh clients; run runnel server stop to end the old ones."
+                    )
+              );
             } else if (command.action === "ui") {
               respond({ ok: true, data: { url: await pairingUrl() } });
             } else if (command.action === "execute") {
