@@ -1,6 +1,6 @@
 {
   "name": "@abijith-suresh/runnel",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Named MongoDB access for agents, with human setup and a persistent local worker.",
   "type": "module",
   "license": "MIT",
