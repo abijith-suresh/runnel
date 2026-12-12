@@ -4,9 +4,9 @@ import { dirname, join } from "node:path";
 
 // This directory emulates OS credential storage. It is outside RUNNEL_HOME.
 export class AsyncEntry {
-  constructor(service, id) {
+  constructor(service, id, _options, home = process.env.RUNNEL_HOME) {
     if (service !== "runnel" || !/^[\w-]+$/.test(id)) throw new Error("Invalid vault entry");
-    this.file = join(dirname(process.env.RUNNEL_HOME), "vault", id);
+    this.file = join(dirname(home), "vault", id);
   }
   async setPassword(value) {
     await mkdir(dirname(this.file), { recursive: true });

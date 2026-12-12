@@ -10,7 +10,9 @@ import { startDaemon } from "../dist/daemon-server.js";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const terminal = new URL("./fixtures/catalog-terminal.mjs", import.meta.url);
-const worker = new URL("./fixtures/catalog-worker.mjs", import.meta.url);
+const { catalogOperations } = await import(
+  new URL("./fixtures/catalog-operations.mjs", import.meta.url).href
+);
 const primary = "mongodb://fixture:primary-private-value@synthetic.invalid/app?authSource=admin";
 const alternate = "mongodb+srv://fixture:alternate-private-value@synthetic.invalid/warehouse";
 const denied = "mongodb://fixture:denied-private-value@synthetic.invalid/";
@@ -181,7 +183,7 @@ test("CLI registers offline, refreshes MongoDB and a fake provider through IPC, 
     assert.deepEqual(offline.data.environments[1], cached([[], []], false));
     assert(!existsSync(join(home, "daemon")));
 
-    daemon = await startDaemon(home, { workerEntrypoint: worker });
+    daemon = await startDaemon(home, { openOperations: async () => catalogOperations(home) });
     const partial = await run(["ls", "--refresh"], { status: 1 });
     assert.equal(partial.ok, false);
     assert.equal(partial.error, undefined);

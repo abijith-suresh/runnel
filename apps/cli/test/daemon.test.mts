@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { fork, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,8 +12,6 @@ import { emptyCatalog } from "../dist/catalog.js";
 import { daemonCommand, daemonExchange, executeWithDaemon } from "../dist/daemon-client.js";
 import { readFrame } from "../dist/daemon-frame.js";
 import type { DaemonDescriptor, DaemonResponse } from "../dist/daemon-protocol.js";
-import { instanceArgument, serverProcessGone } from "../dist/server-process.js";
-import { randomUUID } from "node:crypto";
 import { startDaemon } from "../dist/daemon-server.js";
 import {
   packageVersion,
@@ -22,8 +21,8 @@ import {
   socketPath,
   writeDaemonState,
 } from "../dist/daemon-state.js";
+import { instanceArgument, serverProcessGone } from "../dist/server-process.js";
 
-const workerEntrypoint = new URL("./fixtures/worker.mjs", import.meta.url);
 const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 async function fixture(idleTimeoutMs = 300000) {
   const directory = await mkdtemp(join(tmpdir(), "runnel-daemon-"));
@@ -89,11 +88,36 @@ test("offline lifecycle commands and missing environment do not start or create 
     await rm(directory, { recursive: true, force: true });
   }
 });
-test("daemon authenticates private requests, retains a worker, resets and shuts down cleanly", {
+test("daemon authenticates private requests, retains its operations, resets and shuts down cleanly", {
   timeout: 30000,
 }, async () => {
   const { directory, cleanup } = await fixture();
-  const daemon = await startDaemon(directory, { workerEntrypoint });
+  let opened = 0;
+  let closed = 0;
+  const daemon = await startDaemon(directory, {
+    openOperations: async () => {
+      const instance = String(++opened);
+      return {
+        execute: async () => ({
+          ok: true,
+          data: {
+            env: "local",
+            db: "accounts",
+            collections: [{ name: instance, type: "collection" }],
+            truncated: false,
+          },
+        }),
+        close: async () => {
+          closed++;
+        },
+      };
+    },
+  });
+  const instance = async () => {
+    const result = await executeWithDaemon(directory, { operation: "list", env: "local" });
+    assert(result.ok && "collections" in result.data);
+    return result.data.collections[0]?.name;
+  };
   try {
     assert.equal(status(await daemonCommand(directory, "status")).worker.state, "idle");
     const denied = await daemonExchange(
@@ -101,14 +125,12 @@ test("daemon authenticates private requests, retains a worker, resets and shuts 
       { action: "reset" }
     );
     assert.equal(errorCode(denied), "DaemonAuthenticationFailed");
-    const first = await executeWithDaemon(directory, { operation: "list", env: "first" });
-    assert(first.ok && "collections" in first.data);
-    const pid = status(await daemonCommand(directory, "status")).worker.pid;
-    await executeWithDaemon(directory, { operation: "list", env: "second" });
-    assert.equal(status(await daemonCommand(directory, "status")).worker.pid, pid);
+    assert.equal(await instance(), "1");
+    assert.equal(await instance(), "1");
+    assert.equal(status(await daemonCommand(directory, "status")).worker.state, "running");
     assert.deepEqual(await daemonCommand(directory, "reset"), { ok: true, data: { reset: true } });
-    await executeWithDaemon(directory, { operation: "list", env: "fresh" });
-    assert.notEqual(status(await daemonCommand(directory, "status")).worker.pid, pid);
+    assert.equal(closed, 1);
+    assert.equal(await instance(), "2");
     const metadata = await readFile(join(directory, "daemon", "daemon.json"), "utf8");
     assert(!metadata.includes("synthetic-uri"));
     if (process.platform !== "win32") {
@@ -118,6 +140,7 @@ test("daemon authenticates private requests, retains a worker, resets and shuts 
     }
     assert.deepEqual(await daemonCommand(directory, "stop"), { ok: true, data: { stopped: true } });
     await daemon.closed;
+    assert.equal(closed, 2);
     assert.equal(await readDaemonState(directory), undefined);
   } finally {
     await daemon.stop();
@@ -190,7 +213,7 @@ test("corrupt or insecure metadata is rejected without replacement or startup", 
   timeout: 30000,
 }, async () => {
   const { directory, cleanup } = await fixture();
-  const daemon = await startDaemon(directory, { workerEntrypoint });
+  const daemon = await startDaemon(directory);
   try {
     const metadata = join(directory, "daemon", "daemon.json");
     const original = await readFile(metadata, "utf8");
@@ -228,7 +251,7 @@ test("a long TMPDIR falls back to a private /tmp socket the daemon can serve", {
   let daemon: Awaited<ReturnType<typeof startDaemon>> | undefined;
   try {
     assert(directory.startsWith(longTemporary));
-    daemon = await startDaemon(directory, { workerEntrypoint });
+    daemon = await startDaemon(directory);
     const endpoint = daemon.descriptor.endpoint;
     assert(endpoint.startsWith(`/tmp/runnel-${process.getuid?.()}-`), endpoint);
     assert(Buffer.byteLength(endpoint) < 100);
@@ -537,34 +560,6 @@ test("server launch strips NODE_OPTIONS but keeps allowlisted variables", {
     }
   } finally {
     await daemonCommand(directory, "stop");
-    await cleanup();
-  }
-});
-
-test("disconnecting explicit inspection cancels the worker without replay", {
-  timeout: 5000,
-}, async () => {
-  const { directory, cleanup } = await fixture();
-  const daemon = await startDaemon(directory, { workerEntrypoint });
-  try {
-    const controller = new AbortController();
-    const pending = executeWithDaemon(
-      directory,
-      { operation: "inspectConnection", env: "hang", connection: "primary" },
-      controller.signal
-    );
-    const deadline = Date.now() + 2000;
-    while (!status(await daemonCommand(directory, "status")).worker.active && Date.now() < deadline)
-      await delay(10);
-    assert(status(await daemonCommand(directory, "status")).worker.active);
-    const pid = status(await daemonCommand(directory, "status")).worker.pid;
-    controller.abort();
-    assert.equal(errorCode(await pending), "OperationCancelled");
-    const next = await executeWithDaemon(directory, { operation: "list", env: "fresh" });
-    assert(next.ok);
-    assert.notEqual(status(await daemonCommand(directory, "status")).worker.pid, pid);
-  } finally {
-    await daemon.stop();
     await cleanup();
   }
 });

@@ -35,10 +35,26 @@ import {
   readHistory,
 } from "../dist/history.js";
 import { setSettings } from "../dist/settings.js";
-import { failure, type WorkerResult } from "../dist/worker-protocol.js";
+import { failure, type WorkerOperation, type WorkerResult } from "../dist/worker-protocol.js";
 
 const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
-const workerEntrypoint = new URL("./fixtures/worker.mjs", import.meta.url);
+/** In-process synthetic operations: env "hang" waits for cancellation. */
+const openOperations = async () => ({
+  async execute(request: WorkerOperation, signal?: AbortSignal): Promise<WorkerResult> {
+    if ("env" in request && request.env === "hang")
+      await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+    return {
+      ok: true,
+      data: {
+        env: "local",
+        db: "accounts",
+        collections: [{ name: "users", type: "collection" }],
+        truncated: false,
+      },
+    };
+  },
+  close: async () => {},
+});
 const entry = (durationMs = 5): HistoryEntry => ({
   timestamp: "2026-10-08T00:00:00.000Z",
   durationMs,
@@ -296,7 +312,7 @@ test("explicit opt-out is honored on newly submitted operations and inspect/inva
 test("daemon records one entry per operation through reset and stop, without logging setup or lifecycle work", async (t) => {
   const { home } = await fixture(t);
   await writeFile(join(home, "catalog.json"), JSON.stringify(catalog()));
-  const daemon = await startDaemon(home, { workerEntrypoint });
+  const daemon = await startDaemon(home, { openOperations });
   try {
     const waitForWork = async (queued: number) => {
       const deadline = Date.now() + 3000;
@@ -330,7 +346,7 @@ test("daemon records one entry per operation through reset and stop, without log
     assert.equal(records.length, 2);
     assert(
       records.every(
-        (item) => item.outcome.status === "error" && item.outcome.code === "WorkerRestarted"
+        (item) => item.outcome.status === "error" && item.outcome.code === "WorkerRestarting"
       )
     );
     await daemonCommand(home, "status");
@@ -371,7 +387,7 @@ test("CLI reports history failure on stderr without changing successful database
   await writeFile(join(home, "catalog.json"), JSON.stringify(catalog()));
   await appendHistory(home, entry());
   await writeFile(path, "synthetic-sensitive-invalid-history");
-  const daemon = await startDaemon(home, { workerEntrypoint });
+  const daemon = await startDaemon(home, { openOperations });
   try {
     const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
       (resolve, reject) => {
@@ -415,7 +431,7 @@ test("a busy history lock preserves all operation results and stop acknowledgeme
     await appendHistory(home, entry());
     const original = await readFile(path, "utf8");
     const release = await lock(path, { realpath: false });
-    const daemon = await startDaemon(home, { workerEntrypoint });
+    const daemon = await startDaemon(home, { openOperations });
     try {
       const requests = Array.from({ length: 2 }, (_, index) =>
         daemonExchange(daemon.descriptor, {
@@ -424,21 +440,20 @@ test("a busy history lock preserves all operation results and stop acknowledgeme
         })
       );
       const responses = Promise.allSettled(requests);
-      let ready = false;
-      let observedWork = false;
-      for (let attempt = 0; attempt < 200; attempt++) {
-        const status = await daemonCommand(home, "status");
-        if (status.ok && "worker" in status.data) {
-          observedWork ||= status.data.worker.active || status.data.worker.queued > 0;
+      if (mode === "completed") await responses;
+      else {
+        let ready = false;
+        for (let attempt = 0; attempt < 200 && !ready; attempt++) {
+          const status = await daemonCommand(home, "status");
           ready =
-            mode === "queued"
-              ? status.data.worker.active && status.data.worker.queued === 1
-              : observedWork && !status.data.worker.active && status.data.worker.queued === 0;
-          if (ready) break;
+            status.ok &&
+            "worker" in status.data &&
+            status.data.worker.active &&
+            status.data.worker.queued === 1;
+          if (!ready) await delay(5);
         }
-        await delay(5);
+        assert(ready, "the operations did not reach the active and queued state");
       }
-      assert(ready, `worker did not reach ${mode} state`);
       assert.deepEqual(await daemonCommand(home, "stop"), { ok: true, data: { stopped: true } });
       for (const response of await responses) {
         assert(response.status === "fulfilled", "a completed operation response was lost");

@@ -75,10 +75,10 @@ function syntheticCollections() {
   };
 }
 
-async function fakeWorker() {
+/** The server's in-process operations over a synthetic pool and credential. */
+async function syntheticOperations() {
   const { credentialStore } = await module("secrets");
   const { workerOperations } = await module("worker-operations");
-  const { decodeRequest } = await module("worker-protocol");
   const collections = syntheticCollections();
   const pool = () => ({
     database: async () => ({
@@ -90,7 +90,7 @@ async function fakeWorker() {
     }),
     close: async () => {},
   });
-  const operations = workerOperations(
+  return workerOperations(
     home,
     pool(),
     credentialStore(async () => ({
@@ -100,39 +100,11 @@ async function fakeWorker() {
     })),
     pool
   );
-  let stopping = false;
-  const stop = async () => {
-    if (stopping) return;
-    stopping = true;
-    await operations.close();
-    if (process.connected) process.disconnect();
-  };
-  process.on("disconnect", () => void stop());
-  process.on("SIGTERM", () => void stop());
-  process.on("message", async (input) => {
-    const message = decodeRequest(input);
-    if (message.type === "shutdown") {
-      stopping = true;
-      await operations.close();
-      process.send({ type: "shutdownComplete", id: message.id, closed: true }, () => {
-        if (process.connected) process.disconnect();
-      });
-      return;
-    }
-    if (stopping) return;
-    process.send({
-      type: "result",
-      id: message.id,
-      result: await operations.execute(message.request),
-    });
-  });
-  process.send({ type: "ready" });
 }
 
 async function fakeDaemon() {
   const { startDaemon } = await module("daemon-server");
-  process.env.RUNNEL_UI_FIXTURE_WORKER = "1";
-  const daemon = await startDaemon(home, { workerEntrypoint: new URL(import.meta.url) });
+  const daemon = await startDaemon(home, { openOperations: syntheticOperations });
   process.send({ type: "ready", descriptor: daemon.descriptor });
   process.on("message", (message) => {
     if (message.type === "stop") void daemon.stop();
@@ -483,8 +455,7 @@ async function syntheticHistory() {
     });
 }
 
-if (process.env.RUNNEL_UI_FIXTURE_WORKER === "1") await fakeWorker();
-else if (process.argv[2] === "--daemon") await fakeDaemon();
+if (process.argv[2] === "--daemon") await fakeDaemon();
 else if (process.argv[2] === "--serve") {
   const manager = await startInstalledFixture();
   process.send({

@@ -22,12 +22,10 @@ import { createServerOperations } from "./server-operations.js";
 import { acquireServerOwnership } from "./server-ownership.js";
 import type { startManager } from "./ui-server.js";
 import { bounded, failure } from "./worker-protocol.js";
-import { createWorkerSupervisor } from "./worker-supervisor.js";
 
 export async function startDaemon(
   directory: string,
   options: {
-    workerEntrypoint?: URL;
     openOperations?: Parameters<typeof createServerOperations>[1];
     instance?: string;
     scriptEntrypoint?: URL;
@@ -49,12 +47,13 @@ export async function startDaemon(
     compromised = true;
     void stop?.();
   });
-  const worker = options.workerEntrypoint
-    ? createWorkerSupervisor(directory, { entrypoint: options.workerEntrypoint })
-    : createServerOperations(directory, options.openOperations, options.scriptEntrypoint);
+  const worker = createServerOperations(
+    directory,
+    options.openOperations,
+    options.scriptEntrypoint
+  );
   let manager: Awaited<ReturnType<typeof startManager>> | undefined;
   let openingManager: ReturnType<typeof startManager> | undefined;
-  let poolReset: Promise<unknown> | undefined;
   const history = createOperationHistory(directory, worker);
   const sockets = new Set<Socket>();
   let idle: NodeJS.Timeout | undefined;
@@ -115,7 +114,6 @@ export async function startDaemon(
           if (idle) clearTimeout(idle);
           if (poolIdle) clearTimeout(poolIdle);
           try {
-            await poolReset;
             if (command.action === "reset") {
               await worker.reset();
               respond({ ok: true, data: { reset: true } });
@@ -212,14 +210,7 @@ export async function startDaemon(
   const armPoolIdle = () => {
     if (poolIdle) clearTimeout(poolIdle);
     if (closing || inFlight !== 0 || poolIdleTimeoutMs === 0) return;
-    poolIdle = setTimeout(() => {
-      if ("closeIdlePools" in worker) void worker.closeIdlePools();
-      else {
-        poolReset = worker.reset().finally(() => {
-          poolReset = undefined;
-        });
-      }
-    }, poolIdleTimeoutMs);
+    poolIdle = setTimeout(() => void worker.closeIdlePools(), poolIdleTimeoutMs);
   };
   const status = (): DaemonResponse => {
     const { pid, ...activity } = worker.status();
@@ -239,7 +230,6 @@ export async function startDaemon(
     inFlight++;
     if (poolIdle) clearTimeout(poolIdle);
     try {
-      await poolReset;
       return await work();
     } finally {
       inFlight--;

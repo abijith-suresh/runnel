@@ -268,7 +268,7 @@ either check can leave synthetic fixtures behind.
 ## What the installed checks cover
 
 `pack:check` installs the packed tarball outside the repository and runs the
-installed setup, manager HTTP and production-worker lifecycle fixtures. They use
+installed setup, manager HTTP and server lifecycle fixtures. They use
 synthetic credential storage and replace MongoDB client I/O, so they never touch
 your vault or a database. On Windows they go through the npm `.cmd` launcher.
 `test:ui` drives the installed manager in Chromium and prints process, memory

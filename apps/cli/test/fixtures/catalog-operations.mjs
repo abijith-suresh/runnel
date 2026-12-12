@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { credentialStore } from "../../dist/secrets.js";
 import { workerOperations } from "../../dist/worker-operations.js";
-import { decodeRequest, failure } from "../../dist/worker-protocol.js";
+import { failure } from "../../dist/worker-protocol.js";
 import { AsyncEntry } from "./catalog-vault.mjs";
 
 const cursor = (items) => ({
@@ -81,55 +81,39 @@ function createFake() {
     close: async () => {},
   };
 }
-const operations = workerOperations(
-  process.env.RUNNEL_HOME,
-  {
-    async database(_key, uri, db) {
-      return {
-        command: async () => {},
-        admin: () => ({
-          listDatabases: async () => {
-            if (uri.includes("denied")) throw { code: 13, message: uri };
-            return { databases: [{ name: "identity" }, { name: "app" }] };
-          },
-        }),
-        collection: () => ({
-          find: () => cursor([{ from: db }, { extra: true }]),
-          aggregate: (pipeline) =>
-            cursor(pipeline.at(-1)?.$count ? [{ count: db === "app" ? 2 : 3 }] : [{ from: db }]),
-          listIndexes: () => cursor([{ name: "_id_" }]),
-        }),
-        listCollections: ({ name }) => ({
-          next: async () => ({ name, type: "collection" }),
-          async *[Symbol.asyncIterator]() {
-            if (db === "denied") throw { code: 13, message: uri };
-            yield { name: db };
-          },
-          close: async () => {},
-        }),
-      };
+/** In-process server operations with a synthetic MongoDB pool, a fake provider and a file vault. */
+export const catalogOperations = (home) =>
+  workerOperations(
+    home,
+    {
+      async database(_key, uri, db) {
+        return {
+          command: async () => {},
+          admin: () => ({
+            listDatabases: async () => {
+              if (uri.includes("denied")) throw { code: 13, message: uri };
+              return { databases: [{ name: "identity" }, { name: "app" }] };
+            },
+          }),
+          collection: () => ({
+            find: () => cursor([{ from: db }, { extra: true }]),
+            aggregate: (pipeline) =>
+              cursor(pipeline.at(-1)?.$count ? [{ count: db === "app" ? 2 : 3 }] : [{ from: db }]),
+            listIndexes: () => cursor([{ name: "_id_" }]),
+          }),
+          listCollections: ({ name }) => ({
+            next: async () => ({ name, type: "collection" }),
+            async *[Symbol.asyncIterator]() {
+              if (db === "denied") throw { code: 13, message: uri };
+              yield { name: db };
+            },
+            close: async () => {},
+          }),
+        };
+      },
+      close: async () => {},
     },
-    close: async () => {},
-  },
-  credentialStore(async (id) => new AsyncEntry("runnel", id)),
-  undefined,
-  [createFake]
-);
-
-process.on("message", async (input) => {
-  const message = decodeRequest(input);
-  if (message.type === "shutdown") {
-    await operations.close();
-    process.send({ type: "shutdownComplete", id: message.id, closed: true }, () =>
-      process.disconnect()
-    );
-  } else {
-    process.send({
-      type: "result",
-      id: message.id,
-      result: await operations.execute(message.request),
-    });
-  }
-});
-process.on("disconnect", () => void operations.close());
-process.send({ type: "ready" });
+    credentialStore(async (id) => new AsyncEntry("runnel", id, undefined, home)),
+    undefined,
+    [createFake]
+  );

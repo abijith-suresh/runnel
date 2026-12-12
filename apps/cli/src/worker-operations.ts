@@ -177,7 +177,7 @@ export function workerOperations(
           "WorkerStopped",
           "The database worker is closing. Requests were not retried."
         );
-      // worker.ts serializes operations. Keep mappings and credentials local to
+      // server-operations.ts serializes operations. Keep mappings and credentials local to
       // one operation so a later connect cannot retire an already acquired handle.
       const { database, connection } = operationDatabase(signal);
       let provider: Provider = mongodb;

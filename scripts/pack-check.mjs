@@ -149,9 +149,12 @@ try {
     windowsHide: true,
     env: { ...process.env, RUNNEL_HOME: join(consumer, "fake-ui-catalog") },
   });
-  for (const name of ["installed-worker-lifecycle.mjs", "worker-driver-fixture.mjs"])
-    writeFileSync(join(consumer, name), readFileSync(new URL(`./${name}`, import.meta.url)));
-  execFileSync(process.execPath, [join(consumer, "installed-worker-lifecycle.mjs")], {
+  const lifecycle = join(consumer, "installed-server-lifecycle.mjs");
+  writeFileSync(
+    lifecycle,
+    readFileSync(new URL("./installed-server-lifecycle.mjs", import.meta.url))
+  );
+  execFileSync(process.execPath, [lifecycle], {
     cwd: consumer,
     stdio: "inherit",
     timeout: 120000,
