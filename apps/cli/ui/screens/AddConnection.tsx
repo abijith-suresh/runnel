@@ -15,7 +15,8 @@ import { ApiError, data, operate } from "../api";
 import { enter, freeName, inspectConnectionString, nameProblem, runTest } from "../model";
 import { go, href } from "../router";
 
-const NEW = "__new";
+// "+" is not allowed in catalog names, so no environment can collide with this choice.
+const NEW = "+new";
 
 export function AddConnection(props: { env: string | null }) {
   const environments = () => data.config?.environments ?? [];
