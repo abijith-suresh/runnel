@@ -203,3 +203,26 @@ test("double dash and JSON option values retain their argument meaning", (t) => 
     }
   }
 });
+
+test("ui, history, and list enforce configuration path and flag contracts consistently", () => {
+  const ui = run(["ui"]);
+  assert.equal(ui.status, 1);
+  assert.equal(ui.stdout, "");
+  assert.equal(ui.stderr, "Runnel configuration paths must be absolute.\n");
+
+  const history = run(["history"]);
+  assert.equal(history.status, 1);
+  assert.equal(history.stderr, "");
+  assert.deepEqual(JSON.parse(history.stdout), {
+    ok: false,
+    error: {
+      code: "CatalogInvalid",
+      message: "Runnel configuration paths must be absolute.",
+    },
+  });
+
+  const listFormat = run(["list", "--format", "json"]);
+  assert.equal(listFormat.status, 1);
+  assert.equal(listFormat.stdout, "");
+  assert.match(listFormat.stderr, /Unsupported option --format/);
+});

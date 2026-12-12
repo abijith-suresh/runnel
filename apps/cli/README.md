@@ -106,7 +106,7 @@ runnel find orders -d app --projection '{"total":1,"createdAt":1}' --limit 1 --f
 | `--pipeline`, `--pipeline-file` | aggregate | required; an array of stages |
 | `--skip` | find, export | 0 to 2,147,483,647 |
 | `--limit` | find, aggregate, export | 1 to 1,000 |
-| `--format` | all | `ejson` (canonical, default) or `json` (relaxed) |
+| `--format` | describe, find, count, aggregate, export, run | `ejson` (canonical, default) or `json` (relaxed) |
 
 Inputs are JSON or Extended JSON, up to 256 KiB each. Use either the inline
 flag or its `-file` twin, not both. A file name of `-` reads stdin, and only
