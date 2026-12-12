@@ -8,6 +8,8 @@ import { resultExitCode } from "./error-codes.js";
 import type { QueryCommand, QueryValues } from "./query-command.js";
 import type { ScriptValues } from "./script-command.js";
 
+const invalidPathMessage = "Runnel configuration paths must be absolute.";
+
 const targetingHelp =
   "Omit -e, -c or -d only when there is exactly one choice at that level, counting only cached non-system databases for -d.";
 const guideUsage = `guide [${agentGuideTopics.join(" | ")}]`;
@@ -388,7 +390,14 @@ async function main(): Promise<number> {
   if (command === "ui") {
     const { catalogDirectory } = await import("./catalog.js");
     const { runManager } = await import("./ui.js");
-    return runManager(catalogDirectory(), values.open);
+    let directory: string;
+    try {
+      directory = catalogDirectory();
+    } catch {
+      process.stderr.write(`${invalidPathMessage}\n`);
+      return 1;
+    }
+    return runManager(directory, values.open);
   }
   if (command === "settings" || command === "config") {
     const [Effect, Result, { catalogDirectory }, settings] = await Promise.all([
@@ -419,7 +428,7 @@ async function main(): Promise<number> {
         try: () => catalogDirectory(),
         catch: () => ({
           code: "CatalogInvalid",
-          message: "Runnel configuration paths must be absolute.",
+          message: invalidPathMessage,
         }),
       }).pipe(
         Effect.flatMap((directory) =>
@@ -533,7 +542,7 @@ async function main(): Promise<number> {
           ok: false,
           error: {
             code: "CatalogInvalid",
-            message: "Runnel configuration paths must be absolute.",
+            message: invalidPathMessage,
           },
         };
       }
@@ -549,8 +558,17 @@ async function main(): Promise<number> {
   if (command === "history") {
     const [{ catalogDirectory }, { readHistory, historyMaximumEntries, historyMaximumBytes }] =
       await Promise.all([import("./catalog.js"), import("./history.js")]);
+    let directory: string;
     try {
-      const entries = await readHistory(catalogDirectory());
+      directory = catalogDirectory();
+    } catch {
+      process.stdout.write(
+        `${JSON.stringify({ ok: false, error: { code: "CatalogInvalid", message: invalidPathMessage } })}\n`
+      );
+      return 1;
+    }
+    try {
+      const entries = await readHistory(directory);
       process.stdout.write(
         `${JSON.stringify({ ok: true, data: { entries, limits: { entries: historyMaximumEntries, bytes: historyMaximumBytes } } })}\n`
       );
@@ -603,7 +621,7 @@ async function main(): Promise<number> {
     } catch {
       result = {
         ok: false,
-        error: { code: "CatalogInvalid", message: "Runnel configuration paths must be absolute." },
+        error: { code: "CatalogInvalid", message: invalidPathMessage },
       };
     }
     process.stdout.write(`${JSON.stringify(result)}\n`);

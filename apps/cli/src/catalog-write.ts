@@ -4,6 +4,7 @@ import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import { lock } from "proper-lockfile";
 import { type Catalog, type CatalogError, decodeCatalog, readCatalog } from "./catalog.js";
+import { retryWindowsFileOperation } from "./daemon-state.js";
 
 export type CatalogWriteError =
   | CatalogError
@@ -104,8 +105,10 @@ export function updateCatalog<E>(
               } finally {
                 await file.close();
               }
-              if (owner.state.compromised) throw { code: "CatalogBusy" };
-              await rename(temporary, destination);
+              await retryWindowsFileOperation(async () => {
+                if (owner.state.compromised) throw { code: "CatalogBusy" };
+                await rename(temporary, destination);
+              });
               owner.state.committed = true;
             } finally {
               await rm(temporary, { force: true }).catch(() => undefined);

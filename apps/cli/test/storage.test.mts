@@ -19,6 +19,7 @@ import * as Result from "effect/Result";
 import { lock } from "proper-lockfile";
 import { emptyCatalog, readCatalog } from "../dist/catalog.js";
 import { updateCatalog } from "../dist/catalog-write.js";
+import { retryWindowsFileOperation } from "../dist/daemon-state.js";
 import { type CredentialEntryFactory, credentialStore } from "../dist/secrets.js";
 
 test("catalog updates persist validated mappings, tighten new file permissions, and leave no temporary files", async (t) => {
@@ -364,4 +365,40 @@ test("Windows credential writes enforce the UTF-16 blob limit before opening the
   assert.equal(opened, 0);
   await Effect.runPromise(secrets.withStored("a".repeat(1280), Effect.succeed));
   assert.equal(opened, 1);
+});
+
+test("Windows file replacement retries transient reader locks up to the bound and skips non-Windows or non-lock errors", async () => {
+  for (const code of ["EPERM", "EACCES", "EBUSY"] as const) {
+    let attempts = 0;
+    await retryWindowsFileOperation(async () => {
+      attempts++;
+      if (attempts < 3) throw Object.assign(new Error(code), { code });
+    }, "win32");
+    assert.equal(attempts, 3);
+  }
+
+  let exhausted = 0;
+  await assert.rejects(
+    retryWindowsFileOperation(async () => {
+      exhausted++;
+      throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+    }, "win32"),
+    { code: "EBUSY" }
+  );
+  assert.equal(exhausted, 11);
+
+  for (const [platform, code] of [
+    ["win32", "ENOENT"],
+    ["linux", "EBUSY"],
+  ] as const) {
+    let attempts = 0;
+    await assert.rejects(
+      retryWindowsFileOperation(async () => {
+        attempts++;
+        throw Object.assign(new Error(code), { code });
+      }, platform),
+      { code }
+    );
+    assert.equal(attempts, 1);
+  }
 });

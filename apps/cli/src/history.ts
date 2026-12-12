@@ -7,7 +7,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { lock } from "proper-lockfile";
 import { type Catalog, isCatalogName, readCatalog } from "./catalog.js";
-import { privateDirectory } from "./daemon-state.js";
+import { privateDirectory, retryWindowsFileOperation } from "./daemon-state.js";
 import { errorCodes, registeredErrorCode } from "./error-codes.js";
 import { resolveCatalogConnection } from "./targets.js";
 import { decodeOperation, type WorkerOperation, type WorkerResult } from "./worker-protocol.js";
@@ -150,16 +150,19 @@ export async function appendHistory(
     const entries = [...(await readEntries(path)), entry].slice(-limit);
     const contents = `${JSON.stringify({ schemaVersion: 1, entries })}\n`;
     if (Buffer.byteLength(contents, "utf8") > historyMaximumBytes) throw new HistoryError();
-    temporary = join(path, `.entries-${randomUUID()}.tmp`);
-    const file = await open(temporary, "wx", 0o600);
+    const temporaryFile = join(path, `.entries-${randomUUID()}.tmp`);
+    temporary = temporaryFile;
+    const file = await open(temporaryFile, "wx", 0o600);
     try {
       await file.writeFile(contents);
       await file.sync();
     } finally {
       await file.close();
     }
-    if (compromised) throw new HistoryError();
-    await rename(temporary, join(path, "entries.json"));
+    await retryWindowsFileOperation(async () => {
+      if (compromised) throw new HistoryError();
+      await rename(temporaryFile, join(path, "entries.json"));
+    });
   } catch {
     throw new HistoryError();
   } finally {

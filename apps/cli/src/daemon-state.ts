@@ -130,15 +130,18 @@ export async function readDaemonState(directory: string): Promise<DaemonDescript
     await file?.close();
   }
 }
-/** Windows readers can briefly hold handles that prevent replacing a file. */
-async function updateStateFile(update: () => Promise<void>) {
+/** Windows readers can briefly hold handles that prevent replacing or removing a file. */
+export async function retryWindowsFileOperation(
+  operation: () => Promise<void>,
+  platform: NodeJS.Platform = process.platform
+) {
   for (let attempt = 0; ; attempt++) {
     try {
-      await update();
+      await operation();
       return;
     } catch (error) {
       if (
-        process.platform !== "win32" ||
+        platform !== "win32" ||
         attempt >= 10 ||
         !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")
       )
@@ -168,7 +171,7 @@ export async function writeDaemonState(
     } finally {
       await file.close();
     }
-    await updateStateFile(() => rename(temporary, destination));
+    await retryWindowsFileOperation(() => rename(temporary, destination));
   } finally {
     await rm(temporary, { force: true }).catch(() => undefined);
   }
@@ -177,5 +180,5 @@ export async function removeDaemonState(directory: string, instance: string): Pr
   const descriptor = await readDaemonState(directory);
   if (descriptor?.instance !== instance) return;
   const path = join(await runtimeDirectory(directory), "daemon.json");
-  await updateStateFile(() => rm(path, { force: true }));
+  await retryWindowsFileOperation(() => rm(path, { force: true }));
 }
