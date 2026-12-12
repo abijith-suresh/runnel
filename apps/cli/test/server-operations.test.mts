@@ -12,7 +12,11 @@ import { emptyCatalog } from "../dist/catalog.js";
 import { daemonCommand, executeWithDaemon, managerLink } from "../dist/daemon-client.js";
 import { readDaemonState, runtimeDirectory } from "../dist/daemon-state.js";
 import { credentialStore } from "../dist/secrets.js";
-import { createServerOperations, scriptIdleTimeoutMs } from "../dist/server-operations.js";
+import {
+  createServerOperations,
+  poolCloseTimeoutMs,
+  scriptIdleTimeoutMs,
+} from "../dist/server-operations.js";
 import { serverExecArgv } from "../dist/server-process.js";
 import { workerOperations } from "../dist/worker-operations.js";
 
@@ -176,6 +180,51 @@ test("a hung credential read times out and the next queued command succeeds", {
   assert.equal(driverCalls, 1);
 });
 
+test("reset reports a client whose close never settles instead of claiming it closed", {
+  timeout: 30000,
+}, async (t) => {
+  const directory = await home(t, 0);
+  const store = credentialStore(async () => ({
+    setPassword: async () => {},
+    deleteCredential: async () => false,
+    getPassword: async () => "mongodb://fixture.invalid/accounts",
+  }));
+  let opened = 0;
+  let hang = false;
+  const server = createServerOperations(directory, async () => {
+    opened++;
+    return workerOperations(
+      directory,
+      {
+        async database() {
+          return {
+            listCollections: () => ({
+              async *[Symbol.asyncIterator]() {
+                yield { name: "owned_collection", type: "collection" };
+              },
+              async close() {},
+            }),
+          } as unknown as Db;
+        },
+        close: () => (hang ? new Promise<void>(() => {}) : Promise.resolve()),
+      },
+      store
+    );
+  });
+  t.after(() => server.stop());
+  assert((await server.execute(list)).ok);
+  assert.equal(await server.reset(), true);
+  assert((await server.execute(list)).ok);
+  assert.equal(opened, 2);
+  hang = true;
+  const started = performance.now();
+  assert.equal(await server.reset(), false);
+  assert(performance.now() - started < poolCloseTimeoutMs + 1000);
+  hang = false;
+  // The hung client is retired: the next operation opens fresh clients.
+  assert((await server.execute(list)).ok);
+  assert.equal(opened, 3);
+});
 test("disconnecting queued and active non-script clients cancels their work", {
   timeout: 30000,
 }, async (t) => {
@@ -271,6 +320,19 @@ test("a runaway script times out and the next command uses the same server and p
   assert.match(JSON.parse(timedOut.stdout).error.code, /^(OperationTimedOut|ScriptTimedOut)$/);
   assert.notEqual(scriptPid, pid);
   assert.throws(() => process.kill(scriptPid, 0), { code: "ESRCH" });
+  // Allow for thread startup and prove the deadline interrupted an import already in progress.
+  const importHang = join(directory, "import-hang.mjs");
+  const importing = join(directory, "import-started");
+  await writeFile(
+    importHang,
+    `import { writeFileSync } from "node:fs";
+    writeFileSync(${JSON.stringify(importing)}, "started");
+    await new Promise(() => {});
+    export default () => true;`
+  );
+  const hung = await executeWithDaemon(directory, { ...queued, path: importHang, timeoutMs: 2000 });
+  assert.equal(await readFile(importing, "utf8"), "started");
+  assert(!hung.ok && hung.error.code === "OperationTimedOut");
   assert(runCLI(directory, "list", "-d", "accounts").result.ok);
   assert.equal((await readDaemonState(directory))?.pid, pid);
   assert.equal(

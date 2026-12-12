@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { readCatalog } from "../dist/catalog.js";
-import { registerEnvironment } from "../dist/registration.js";
+import { registerConnection } from "../dist/registration.js";
 import { credentialStore } from "../dist/secrets.js";
 import { PromptError, terminalPrompt } from "../dist/setup-prompt.js";
 
@@ -129,7 +129,11 @@ test("concurrent registration keeps one credential for the winning connection", 
   }));
   const attempt = (value: string) =>
     Effect.runPromise(
-      registerEnvironment(directory, { env: "work", uri: value }, secrets).pipe(Effect.result)
+      registerConnection(
+        directory,
+        { env: "work", connection: "primary", uri: value },
+        secrets
+      ).pipe(Effect.result)
     );
   const other = "mongodb://fixture:alternate@other.invalid/reports";
   const results = await Promise.all([attempt(uri), attempt(other)]);

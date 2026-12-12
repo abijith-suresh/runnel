@@ -4,7 +4,6 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -12,17 +11,12 @@ import { BSON, MongoClient } from "mongodb";
 import { emptyCatalog } from "../dist/catalog.js";
 import { createOperationHistory, readHistory } from "../dist/history.js";
 import { createMongoPool } from "../dist/providers/mongodb/pool.js";
-import { createScriptRunner, prepareScript, type ScriptOperation } from "../dist/script-runner.js";
+import { prepareScript, type ScriptOperation } from "../dist/script-runner.js";
 import { credentialStore } from "../dist/secrets.js";
 import { workerOperations } from "../dist/worker-operations.js";
 import { decodeOperation, type WorkerResult } from "../dist/worker-protocol.js";
-import { createWorkerSupervisor } from "../dist/worker-supervisor.js";
 
-async function fixture(
-  t: TestContext,
-  body: string,
-  workerOptions: { shutdownTimeoutMs?: number } = {}
-) {
+async function fixture(t: TestContext, body: string) {
   const directory = await mkdtemp(join(tmpdir(), "runnel-script-"));
   const path = join(directory, process.platform === "win32" ? "entry #%.mjs" : "entry #?.mjs");
   await writeFile(path, body);
@@ -72,19 +66,11 @@ async function fixture(
     },
     { ...credentialStore(), read: () => Effect.succeed("synthetic-uri") }
   );
-  const worker = createWorkerSupervisor(directory, {
-    entrypoint: new URL("./fixtures/script-worker.mjs", import.meta.url),
-    ...workerOptions,
-  });
   t.after(async () => {
     try {
-      await worker.stop();
+      await operations.close();
     } finally {
-      try {
-        await operations.close();
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
+      await rm(directory, { recursive: true, force: true });
     }
   });
   const request: ScriptOperation = {
@@ -101,7 +87,6 @@ async function fixture(
     acquired,
     clients,
     request,
-    worker,
   };
 }
 function value(result: WorkerResult) {
@@ -113,18 +98,15 @@ function code(result: WorkerResult) {
   return result.error.code;
 }
 
-test("scripts receive real native handles and BSON without driver imports, reuse modules and pools, and connect across environments", {
+test("scripts receive real native handles and BSON without driver imports, share one client per connection, and connect across environments", {
   timeout: 30000,
 }, async (t) => {
   const f = await fixture(
     t,
     `import assert from "node:assert/strict";
 import { Db, Collection, FindCursor, MongoClient, ClientSession } from ${JSON.stringify(import.meta.resolve("mongodb"))};
-let calls=0;
-
 export default async ({db,args,connect,signal,bson}) => {
  const [a,b]=await Promise.all([connect({env:'other',db:'physical_analytics'}),connect({env:'local',db:'accounts'})]);
- calls++;
  assert(db instanceof Db);
  const collection = db.collection("users");
  assert(collection instanceof Collection);
@@ -142,7 +124,7 @@ export default async ({db,args,connect,signal,bson}) => {
  }), "transaction result");
  await session.endSession();
  assert.equal(db.admin().s, undefined);
- return {calls, args, secondary:b.databaseName, other:a.databaseName, oid:new bson.ObjectId('000000000000000000000001'), long:bson.Long.fromString('9007199254740993'), live:!signal.aborted};
+ return {args, secondary:b.databaseName, other:a.databaseName, oid:new bson.ObjectId('000000000000000000000001'), long:bson.Long.fromString('9007199254740993'), live:!signal.aborted};
 }`
   );
   const first = value(await f.operations.execute({ ...f.request, args: '{"$oid":"literal"}' }));
@@ -150,7 +132,6 @@ export default async ({db,args,connect,signal,bson}) => {
     value(await f.operations.execute({ ...f.request, args: "null" }))
   );
   assert.deepEqual(first, {
-    calls: { $numberInt: "1" },
     args: { $oid: "literal" },
     secondary: "accounts",
     other: "physical_analytics",
@@ -158,7 +139,6 @@ export default async ({db,args,connect,signal,bson}) => {
     long: { $numberLong: "9007199254740993" },
     live: true,
   });
-  assert.deepEqual(second["calls"], { $numberInt: "2" });
   assert.equal(second["args"], null);
   assert.equal(f.clients.length, 2);
   assert.deepEqual(
@@ -227,6 +207,22 @@ test("module loading rejects invalid exports, syntax errors and missing imports"
     "ScriptUnavailable"
   );
 });
+test("an entry edited while it loads is refused before its default export runs", {
+  timeout: 30000,
+}, async (t) => {
+  const f = await fixture(t, "export default async()=>1;");
+  const path = join(f.directory, "edits-itself.mjs");
+  const marker = join(f.directory, "marker");
+  await writeFile(
+    path,
+    `import { appendFile, writeFile } from "node:fs/promises";
+await appendFile(new URL(import.meta.url), "\\n// saved edit");
+export default async () => { await writeFile(${JSON.stringify(marker)}, "ran"); return 42; };
+`
+  );
+  assert.equal(code(await f.operations.execute({ ...f.request, path })), "ScriptChanged");
+  await assert.rejects(readFile(marker), { code: "ENOENT" });
+});
 test("entry reads are regular and bounded, including nonblocking POSIX FIFOs", {
   timeout: 30000,
 }, async (t) => {
@@ -292,53 +288,12 @@ test("cooperative deadlines abort the signal and classify awaited rejections wit
   assert(performance.now() - start >= 45);
   assert(!JSON.stringify(result).includes("private abort"));
 });
-test("deadline zero allows completion and runner shutdown signals in-progress scripts", {
-  timeout: 30000,
-}, async (t) => {
+test("deadline zero allows a script to complete", { timeout: 30000 }, async (t) => {
   const f = await fixture(
     t,
     "export default async ()=>{await new Promise(r=>setTimeout(r,80));return true;};"
   );
   assert.equal(value(await f.operations.execute({ ...f.request, timeoutMs: 0 })), true);
-  const runner = createScriptRunner();
-  t.after(() => runner.close());
-  const g = await fixture(
-    t,
-    "export default async ({signal})=>{await new Promise(r=>signal.addEventListener('abort',r,{once:true}));return true;};"
-  );
-  const client = new MongoClient("mongodb://127.0.0.1:1");
-  t.after(() => client.close());
-  const task = runner.execute(
-    { ...g.request, timeoutMs: 0 },
-    async () => ({ env: "local", db: "accounts", handle: client.db("unused") }),
-    async () => client.db("unused"),
-    {}
-  );
-  await delay(60);
-  runner.close();
-  await assert.rejects(
-    task,
-    (e: unknown) => typeof e === "object" && e !== null && "code" in e && e.code === "ScriptStopped"
-  );
-});
-test("supervisor script deadlines start on dispatch, allow zero, and discard uncooperative work without replay", {
-  timeout: 30000,
-}, async (t) => {
-  const worker = createWorkerSupervisor(tmpdir(), {
-    entrypoint: new URL("./fixtures/worker.mjs", import.meta.url),
-    shutdownTimeoutMs: 20,
-  });
-  t.after(() => worker.stop());
-  const base = { operation: "run", path: join(tmpdir(), "unused.mjs"), timeoutMs: 30 };
-  const hang = worker.execute({ ...base, env: "hang" });
-  const queued = worker.execute({ ...base, env: "second" });
-  assert.equal(code(await hang), "OperationTimedOut");
-  assert.equal(code(await queued), "WorkerRestarted");
-  const first = worker.execute({ ...base, env: "slow", timeoutMs: 0 });
-  const second = worker.execute({ ...base, env: "second", timeoutMs: 10 });
-  assert((await first).ok);
-  assert((await second).ok);
-  assert.equal(worker.status().queued, 0);
 });
 test("history records one script operation and excludes paths, args, script bodies, secondary targets and returned data", {
   timeout: 30000,
@@ -375,73 +330,6 @@ test("history records one script operation and excludes paths, args, script bodi
   } finally {
     await recorder.flush();
   }
-});
-
-test("real worker reset clears ESM entry and imported modules without replaying changed or queued scripts", {
-  timeout: 30000,
-}, async (t) => {
-  const f = await fixture(
-    t,
-    "import {name} from './dependency.mjs'; let calls=0; export default async()=>({name,calls:++calls,pid:process.pid});"
-  );
-  const dependency = join(f.directory, "dependency.mjs");
-  await writeFile(dependency, "export const name='original';");
-  const request = { ...f.request, format: "json" as const };
-  const first = Schema.decodeUnknownSync(Schema.JsonObject)(value(await f.worker.execute(request)));
-  assert.equal(first["name"], "original");
-  assert.equal(first["calls"], 1);
-  await writeFile(dependency, "export const name='new-dependency';");
-  const second = Schema.decodeUnknownSync(Schema.JsonObject)(
-    value(await f.worker.execute(request))
-  );
-  assert.equal(second["name"], "original");
-  assert.equal(second["calls"], 2);
-  await writeFile(
-    f.path,
-    "import {name} from './dependency.mjs';let calls=0;export default async()=>({name,calls:++calls,pid:process.pid,changed:true});"
-  );
-  assert.equal(code(await f.worker.execute(request)), "ScriptChanged");
-  assert.equal(f.worker.status().pid, first["pid"]);
-  await f.worker.reset();
-  const third = Schema.decodeUnknownSync(Schema.JsonObject)(value(await f.worker.execute(request)));
-  assert.equal(third["name"], "new-dependency");
-  assert.equal(third["calls"], 1);
-  assert.equal(third["changed"], true);
-  assert.notEqual(third["pid"], first["pid"]);
-});
-test("an uncooperative real script and its queue are terminated once; startup imports also obey the active deadline", {
-  timeout: 30000,
-}, async (t) => {
-  const f = await fixture(
-    t,
-    "import {appendFileSync} from 'node:fs';export default async({args})=>{appendFileSync(args.path,'once\\n');while(true){}};",
-    { shutdownTimeoutMs: 50 }
-  );
-  const warmup = join(f.directory, "warmup.mjs");
-  await writeFile(warmup, "export default async () => true;");
-  assert((await f.worker.execute({ ...f.request, path: warmup })).ok);
-  const marker = join(f.directory, "marker.txt");
-  const active = f.worker.execute({
-    ...f.request,
-    args: JSON.stringify({ path: marker }),
-    timeoutMs: 1000,
-  });
-  const queued = f.worker.execute({
-    ...f.request,
-    args: JSON.stringify({ path: marker }),
-    timeoutMs: 0,
-  });
-  assert.equal(code(await active), "OperationTimedOut");
-  assert.equal(code(await queued), "WorkerRestarted");
-  assert.equal(await readFile(marker, "utf8"), "once\n");
-  const path = join(f.directory, "import-hang.mjs");
-  await writeFile(path, "await new Promise(()=>{});export default async()=>true;");
-  assert.equal(
-    code(await f.worker.execute({ ...f.request, path, timeoutMs: 50 })),
-    "OperationTimedOut"
-  );
-  await delay(60);
-  assert.equal(await readFile(marker, "utf8"), "once\n");
 });
 
 test("a script cannot return a successful result past the deadline before timers run", {

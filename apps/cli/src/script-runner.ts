@@ -52,6 +52,7 @@ export function prepareScript(request: ScriptOperation): Schema.Json {
     );
   }
 }
+/** Reads the bounded entry bytes so a run can tell whether the file changed while it loaded. */
 async function source(path: string): Promise<{ path: string; hash: string }> {
   try {
     const canonical = await realpath(path);
@@ -317,134 +318,110 @@ function resultValue(value: unknown, format: "json" | "ejson"): Schema.Json {
   }
 }
 
-/** Worker-local modules and real driver handles. This executes trusted local JavaScript. */
-export function createScriptRunner() {
-  const loaded = new Map<string, string>();
-  const controllers = new Set<AbortController>();
-  let closed = false;
-  return {
-    async execute(
-      request: ScriptOperation,
-      resolve: () => Promise<{ env: string; db: string; handle: object }>,
-      connect: (target: { env?: string; db?: string; connection?: string }) => Promise<object>,
-      args: Schema.Json,
-      deadline = request.timeoutMs === 0 ? undefined : performance.now() + request.timeoutMs,
-      cancellation?: AbortSignal
-    ): Promise<WorkerResult> {
-      if (closed) throw new QueryError("ScriptStopped", "The script runner is stopped.");
-      const controller = new AbortController();
-      controllers.add(controller);
-      const cancel = () => controller.abort(new Error("Script cancelled."));
-      cancellation?.addEventListener("abort", cancel, { once: true });
-      if (cancellation?.aborted) cancel();
-      const membrane = protectScriptHandles();
-      let ended = false;
-      const timer =
-        deadline === undefined
-          ? undefined
-          : setTimeout(
-              () => controller.abort(new Error("Script deadline expired.")),
-              Math.max(0, deadline - performance.now())
-            );
-      const checkActive = () => {
-        // Finite CPU work can finish before a delayed timer callback runs.
-        if (deadline !== undefined && performance.now() >= deadline && !controller.signal.aborted)
-          controller.abort(new Error("Script deadline expired."));
-        if (ended)
-          throw new QueryError("ScriptScopeEnded", "The script operation has already ended.");
-        if (controller.signal.aborted)
-          throw new QueryError(
-            cancellation?.aborted
-              ? "OperationCancelled"
-              : closed
-                ? "ScriptStopped"
-                : "ScriptTimedOut",
-            "The script was stopped or exceeded its deadline. It was not retried."
-          );
-      };
-      try {
+/**
+ * Runs one trusted local script against real driver handles. Production runs each script in a
+ * fresh worker thread, so the module and its imports always load from disk.
+ */
+export async function runScript(
+  request: ScriptOperation,
+  resolve: () => Promise<{ env: string; db: string; handle: object }>,
+  connect: (target: { env?: string; db?: string; connection?: string }) => Promise<object>,
+  args: Schema.Json,
+  deadline = request.timeoutMs === 0 ? undefined : performance.now() + request.timeoutMs,
+  cancellation?: AbortSignal
+): Promise<WorkerResult> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(new Error("Script cancelled."));
+  cancellation?.addEventListener("abort", cancel, { once: true });
+  if (cancellation?.aborted) cancel();
+  const membrane = protectScriptHandles();
+  let ended = false;
+  const timer =
+    deadline === undefined
+      ? undefined
+      : setTimeout(
+          () => controller.abort(new Error("Script deadline expired.")),
+          Math.max(0, deadline - performance.now())
+        );
+  const checkActive = () => {
+    // Finite CPU work can finish before a delayed timer callback runs.
+    if (deadline !== undefined && performance.now() >= deadline && !controller.signal.aborted)
+      controller.abort(new Error("Script deadline expired."));
+    if (ended) throw new QueryError("ScriptScopeEnded", "The script operation has already ended.");
+    if (controller.signal.aborted)
+      throw new QueryError(
+        cancellation?.aborted ? "OperationCancelled" : "ScriptTimedOut",
+        "The script was stopped or exceeded its deadline. It was not retried."
+      );
+  };
+  try {
+    checkActive();
+    const selected = await resolve();
+    checkActive();
+    const entry = await source(request.path);
+    checkActive();
+    let module: { default?: unknown };
+    try {
+      module = (await import(pathToFileURL(entry.path).href)) as typeof module;
+    } catch {
+      throw new QueryError("ScriptInvalid", "Cannot load the JavaScript module and its imports.");
+    }
+    // Never call code from a file that changed while it loaded: the run would mix two versions.
+    if ((await source(request.path)).hash !== entry.hash)
+      throw new QueryError("ScriptChanged", "The entry script changed during loading.");
+    if (typeof module.default !== "function")
+      throw new QueryError(
+        "ScriptInvalid",
+        "The JavaScript module must default-export an async function."
+      );
+    checkActive();
+    const value: unknown = await module.default({
+      db: membrane.wrap(selected.handle),
+      args,
+      bson: BSON,
+      signal: controller.signal,
+      connect: async (input: unknown) => {
         checkActive();
-        const selected = await resolve();
-        checkActive();
-        const entry = await source(request.path);
-        checkActive();
-        if (loaded.has(entry.path) && loaded.get(entry.path) !== entry.hash)
-          throw new QueryError(
-            "ScriptChanged",
-            "The loaded entry script changed. Reset the worker before running it again."
-          );
-        loaded.set(entry.path, entry.hash);
-        let module: { default?: unknown };
+        let target: typeof targetSchema.Type;
         try {
-          module = (await import(pathToFileURL(entry.path).href)) as typeof module;
+          target = decodeTarget(input);
         } catch {
           throw new QueryError(
-            "ScriptInvalid",
-            "Cannot load the JavaScript module and its imports."
+            "InputInvalid",
+            "connect expects an object with optional env, db, and connection strings."
           );
         }
-        if ((await source(request.path)).hash !== entry.hash)
-          throw new QueryError("ScriptChanged", "The entry script changed during loading.");
-        if (typeof module.default !== "function")
-          throw new QueryError(
-            "ScriptInvalid",
-            "The JavaScript module must default-export an async function."
-          );
+        const handle = await connect(target);
         checkActive();
-        const value: unknown = await module.default({
-          db: membrane.wrap(selected.handle),
-          args,
-          bson: BSON,
-          signal: controller.signal,
-          connect: async (input: unknown) => {
-            checkActive();
-            let target: typeof targetSchema.Type;
-            try {
-              target = decodeTarget(input);
-            } catch {
-              throw new QueryError(
-                "InputInvalid",
-                "connect expects an object with optional env, db, and connection strings."
-              );
-            }
-            const handle = await connect(target);
-            checkActive();
-            return membrane.wrap(handle);
-          },
-        });
-        checkActive();
-        const format = request.format ?? "ejson";
-        const encoded = resultValue(value, format);
-        if (Buffer.byteLength(JSON.stringify(encoded), "utf8") > queryResultBytes)
-          throw new QueryError(
-            "ResultTooLarge",
-            "The script result exceeds the 512 KiB result budget. Return a bounded result."
-          );
-        checkActive();
-        return {
-          ok: true,
-          data: {
-            env: selected.env,
-            db: selected.db,
-            format,
-            value: encoded,
-            limits: { bytes: queryResultBytes },
-          },
-        };
-      } catch (error) {
-        checkActive();
-        throw error;
-      } finally {
-        ended = true;
-        controller.abort(new Error("Script operation ended."));
-        cancellation?.removeEventListener("abort", cancel);
-        if (timer) clearTimeout(timer);
-        controllers.delete(controller);
-      }
-    },
-    close() {
-      closed = true;
-      for (const controller of controllers) controller.abort(new Error("Script runner stopped."));
-    },
-  };
+        return membrane.wrap(handle);
+      },
+    });
+    checkActive();
+    const format = request.format ?? "ejson";
+    const encoded = resultValue(value, format);
+    if (Buffer.byteLength(JSON.stringify(encoded), "utf8") > queryResultBytes)
+      throw new QueryError(
+        "ResultTooLarge",
+        "The script result exceeds the 512 KiB result budget. Return a bounded result."
+      );
+    checkActive();
+    return {
+      ok: true,
+      data: {
+        env: selected.env,
+        db: selected.db,
+        format,
+        value: encoded,
+        limits: { bytes: queryResultBytes },
+      },
+    };
+  } catch (error) {
+    checkActive();
+    throw error;
+  } finally {
+    ended = true;
+    controller.abort(new Error("Script operation ended."));
+    cancellation?.removeEventListener("abort", cancel);
+    clearTimeout(timer);
+  }
 }

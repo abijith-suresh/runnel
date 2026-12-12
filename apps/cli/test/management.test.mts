@@ -426,11 +426,15 @@ test("credential deletion holds the catalog writer lock through its reference ch
 });
 
 test("shared registration and credential replacement return only redacted results and preserve metadata", async (t) => {
-  const { registerEnvironment } = await import("../dist/registration.js");
+  const { registerConnection } = await import("../dist/registration.js");
   const { replaceConnectionCredential } = await import("../dist/management.js");
   const f = fixture(t);
   const registered = await Effect.runPromise(
-    registerEnvironment(f.directory, { env: "local", uri: original }, f.secrets)
+    registerConnection(
+      f.directory,
+      { env: "local", connection: "primary", uri: original },
+      f.secrets
+    )
   );
   assert.deepEqual(registered, { env: "local", connection: "primary", provider: "mongodb" });
   const result = await replaceConnectionCredential(

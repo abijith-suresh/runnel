@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import type * as Schema from "effect/Schema";
 import { emptyCatalog } from "../dist/catalog.js";
 import { startDaemon } from "../dist/daemon-server.js";
@@ -221,15 +221,32 @@ test("CLI exports resolve relative destinations, read stdin filters and record o
       },
     })
   );
-  const worker = join(directory, "worker.mjs");
-  await writeFile(
-    worker,
-    `process.on('message', ({id, request}) => {
-    const valid = request.operation === 'export' && request.filter === '{"active":true}' && request.sort === '{"n":1}';
-    process.send({type:'result', id, result: valid ? {ok:true, data:{env:'local', db:'accounts', collection:'users', format:'ejson', documents:[{secretDocument:'fixture'}], truncated:true, truncationReason:'documents', limits:{documents:1,bytes:524288}}} : {ok:false,error:{code:'InputInvalid',message:'Unexpected request.'}}});
-  }); process.send({type:'ready'});`
-  );
-  const daemon = await startDaemon(home, { workerEntrypoint: pathToFileURL(worker) });
+  const daemon = await startDaemon(home, {
+    openOperations: async () => ({
+      async execute(request) {
+        const valid =
+          request.operation === "export" &&
+          request.filter === '{"active":true}' &&
+          request.sort === '{"n":1}';
+        return valid
+          ? {
+              ok: true,
+              data: {
+                env: "local",
+                db: "accounts",
+                collection: "users",
+                format: "ejson",
+                documents: [{ secretDocument: "fixture" }],
+                truncated: true,
+                truncationReason: "documents",
+                limits: { documents: 1, bytes: 524288 },
+              },
+            }
+          : { ok: false, error: { code: "InputInvalid", message: "Unexpected request." } };
+      },
+      close: async () => {},
+    }),
+  });
   try {
     const result = await cli(
       directory,

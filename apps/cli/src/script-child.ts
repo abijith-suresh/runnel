@@ -49,7 +49,7 @@ export function startScriptChild(entrypoint = new URL("./script-thread.js", impo
     thread.once("exit", () => void finish(failure("ScriptFailed"), false));
     active = { thread, done: done.promise, finish };
   }
-  async function stop(id?: string) {
+  async function stop() {
     if (stopping) return;
     stopping = true;
     const current = active;
@@ -64,14 +64,13 @@ export function startScriptChild(entrypoint = new URL("./script-thread.js", impo
       await current.done;
       clearTimeout(terminate);
     }
-    if (id && process.connected)
-      send({ type: "shutdownComplete", id, closed: true }, () => process.exit(0));
-    else process.exit(0);
+    // The supervisor observes the exit itself and kills the child after its grace window.
+    process.exit(0);
   }
   process.on("message", (input) => {
     try {
       const message = decodeRequest(input);
-      if (message.type === "shutdown") void stop(message.id);
+      if (message.type === "shutdown") void stop();
       else if (!stopping && !active && message.request.operation === "run")
         run(message.id, message.request);
       else void stop();

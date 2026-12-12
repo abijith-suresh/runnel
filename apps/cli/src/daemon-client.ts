@@ -4,9 +4,8 @@ import { lstat } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { readCatalog } from "./catalog.js";
+import { catalogSnapshot } from "./catalog.js";
 import { readFrame } from "./daemon-frame.js";
 import {
   type DaemonDescriptor,
@@ -202,7 +201,7 @@ async function readyDaemon(
     }
   }
   if (signal?.aborted) return cancelled();
-  const catalog = await Effect.runPromise(readCatalog(directory).pipe(Effect.result));
+  const catalog = await catalogSnapshot(directory);
   if (signal?.aborted) return cancelled();
   if (Result.isFailure(catalog)) return { ok: false, error: catalog.failure };
 

@@ -1,20 +1,15 @@
-// Copied into a temporary installed consumer by pack-check. Only fake vault/provider objects.
+// Copied into a temporary installed consumer by pack-check. Registers through the
+// installed package with a fake vault, then reads it back through the installed CLI.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as Effect from "effect/Effect";
 
 const base = new URL("./node_modules/@abijith-suresh/runnel/dist/", import.meta.url);
 const { addConnection } = await import(new URL("registration.js", base));
 const { credentialStore } = await import(new URL("secrets.js", base));
-const { workerOperations } = await import(new URL("worker-operations.js", base));
-const { readCatalog } = await import(new URL("catalog.js", base));
-const { inspectConnection, replaceConnectionCredential } = await import(
-  new URL("management.js", base)
-);
 const directory = fileURLToPath(new URL("./fake-setup-catalog", import.meta.url));
 const stored = new Map();
 const secrets = credentialStore(async (id) => ({
@@ -125,151 +120,4 @@ if (process.platform === "win32") {
     assert.doesNotMatch(result.stdout, /private-fixture|keyring:|secretRef/);
   }
 }
-const acquired = [];
-const operations = workerOperations(
-  directory,
-  {
-    database: async (...args) => {
-      acquired.push(args);
-      return {
-        databaseName: args[2],
-        command: async (command, options) => {
-          assert.deepEqual(command, { ping: 1 });
-          assert.deepEqual(options, { timeoutMS: 10000 });
-        },
-        admin: () => ({
-          listDatabases: async () => ({
-            databases: args[0].includes("reporting")
-              ? [{ name: "reports" }]
-              : [{ name: "accounts" }, { name: "physical" }],
-          }),
-        }),
-        listCollections: () => ({ async *[Symbol.asyncIterator]() {}, close: async () => {} }),
-      };
-    },
-    close: async () => {},
-  },
-  secrets
-);
-try {
-  const execute = (_directory, request) => {
-    assert.doesNotMatch(JSON.stringify(request), /private-fixture|secretRef|keyring:|mongodb:/);
-    return operations.execute(request);
-  };
-  assert(
-    (
-      await inspectConnection(
-        directory,
-        { env: "local", connection: "primary" },
-        false,
-        undefined,
-        execute
-      )
-    ).ok
-  );
-  assert.deepEqual(
-    await inspectConnection(
-      directory,
-      { env: "local", connection: "primary" },
-      true,
-      undefined,
-      execute
-    ),
-    {
-      ok: true,
-      data: { databases: ["accounts", "physical"], truncated: false },
-    }
-  );
-  assert(
-    (
-      await inspectConnection(
-        directory,
-        { env: "local", connection: "reporting" },
-        true,
-        undefined,
-        execute
-      )
-    ).ok
-  );
-  const initial = await operations.execute({
-    operation: "list",
-    env: "local",
-    connection: "primary",
-    db: "accounts",
-  });
-  assert(initial.ok && initial.data.db === "accounts");
-  const next = await operations.execute({
-    operation: "list",
-    env: "local",
-    connection: "reporting",
-    db: "unregistered",
-  });
-  assert(!next.ok && next.error.code === "DatabaseNotFound");
-  const reporting = await operations.execute({
-    operation: "list",
-    env: "local",
-    connection: "reporting",
-    db: "reports",
-  });
-  assert(reporting.ok && reporting.data.db === "reports");
-  assert.equal(acquired.at(-1)[0], JSON.stringify(["local", "reporting"]));
-  const entry = fileURLToPath(new URL("./fake-connect.mjs", import.meta.url));
-  writeFileSync(
-    entry,
-    `export default async ({db,connect}) => ({
-    primary: (await connect({env:'local',connection:'primary',db:'physical'})).databaseName,
-    current: db.databaseName
-  });\n`
-  );
-  const script = await operations.execute({
-    operation: "run",
-    path: entry,
-    env: "local",
-    connection: "reporting",
-    db: "reports",
-    timeoutMs: 5000,
-  });
-  assert(script.ok);
-  assert.deepEqual(script.data.value, { primary: "physical", current: "reports" });
-  const beforeRotation = cli(["config"]).environments[0].connections[0];
-  const rotated = await replaceConnectionCredential(
-    directory,
-    {
-      env: "local",
-      connection: "primary",
-      uri: "mongodb://replacement-private-fixture.invalid/new_accounts",
-    },
-    { secrets, inspect: async () => ({ ok: true }) }
-  );
-  assert.deepEqual(rotated, { ok: true, data: { env: "local", connection: "primary" } });
-  assert.deepEqual(cli(["config"]).environments[0].connections[0], {
-    ...beforeRotation,
-    refreshedAt: null,
-  });
-  assert.equal(stored.size, 2);
-  const current = await Effect.runPromise(readCatalog(directory));
-  for (const schemaVersion of [1, 2]) {
-    const legacy = JSON.stringify({ ...current, schemaVersion });
-    writeFileSync(join(directory, "catalog.json"), legacy);
-    const result = spawnSync(process.execPath, [fileURLToPath(new URL("cli.js", base)), "ls"], {
-      env: { ...process.env, RUNNEL_HOME: directory },
-      encoding: "utf8",
-      timeout: 10000,
-    });
-    assert.equal(result.status, 1);
-    assert.match(JSON.parse(result.stdout).error.message, /set up again/);
-    assert.equal(readFileSync(join(directory, "catalog.json"), "utf8"), legacy);
-  }
-} finally {
-  await operations.close();
-  const stop = spawnSync(
-    process.execPath,
-    [fileURLToPath(new URL("cli.js", base)), "server", "stop"],
-    {
-      env: { ...process.env, RUNNEL_HOME: directory },
-      encoding: "utf8",
-      timeout: 10000,
-    }
-  );
-  assert.equal(stop.status, 0, stop.stderr);
-}
+assert(!existsSync(join(directory, "daemon")));

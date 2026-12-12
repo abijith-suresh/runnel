@@ -30,8 +30,7 @@
     "test:ui": "node scripts/check-lock.mjs npm run test:ui:steps",
     "test:ui:steps": "npm run build && node scripts/ui-browser-check.mjs",
     "changeset": "changeset",
-    "version:packages": "changeset version && npm install --package-lock-only --ignore-scripts",
-    "docs:errors": "node scripts/error-table.mjs"
+    "version:packages": "changeset version && npm install --package-lock-only --ignore-scripts"
   },
   "lint-staged": {
     "*.{js,mjs,cjs,ts,tsx,css,html,json,jsonc}": "biome check --write --no-errors-on-unmatched"

@@ -1,6 +1,5 @@
-import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { type Catalog, readCatalog } from "./catalog.js";
+import { type Catalog, catalogSnapshot } from "./catalog.js";
 import {
   type ConnectionTargetRequest,
   databaseChoices,
@@ -66,7 +65,7 @@ export function targetError(catalog: Catalog, selection: TargetSelectionError) {
 
 /** Validate selectors offline before opening files or starting the daemon. */
 export async function checkTarget(directory: string, request: ConnectionTargetRequest) {
-  const catalog = await Effect.runPromise(readCatalog(directory).pipe(Effect.result));
+  const catalog = await catalogSnapshot(directory);
   if (Result.isFailure(catalog)) return { ok: false as const, error: catalog.failure };
   const selected = resolveCatalogTarget(catalog.success, request);
   if (Result.isFailure(selected))

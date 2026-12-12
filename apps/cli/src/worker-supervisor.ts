@@ -10,240 +10,177 @@ import {
 
 interface Pending {
   id: string;
-  request: WorkerOperation;
-  timeoutMs: number;
+  request: Extract<WorkerOperation, { operation: "run" }>;
   deadline?: number;
   finish: (result: WorkerResult) => void;
   timer?: NodeJS.Timeout;
   detach?: () => void;
 }
-export interface WorkerShutdownResult {
-  readonly mode: "graceful" | "forced" | "unconfirmed" | "not-running";
-  readonly acknowledged: boolean;
-}
 interface Session {
   child: ChildProcess;
   ready: Promise<boolean>;
   markReady: (ready: boolean) => void;
-  exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  exited: Promise<{ code: number | null }>;
   fenced: boolean;
   startup?: NodeJS.Timeout;
-  shutdown?: {
-    id?: string;
-    acknowledged: boolean;
-    completed: boolean;
-    forced: boolean;
-    timer?: NodeJS.Timeout;
-    result: Promise<WorkerShutdownResult>;
-  };
+  stopping?: Promise<void>;
 }
 interface Options {
-  /** Test seam for a synthetic IPC process; production uses worker.js. */
-  entrypoint?: URL;
+  entrypoint: URL;
   env?: NodeJS.ProcessEnv;
-  cooperativeCancel?: boolean;
   startupTimeoutMs?: number;
-  /** Grace window for normal IPC shutdown, not an operation-cancellation delay. */
+  /** Grace window for a requested shutdown before the child is killed. */
   shutdownTimeoutMs?: number;
 }
 
-/** One persistent child, one application operation at a time, and no automatic replay. */
-export function createWorkerSupervisor(directory: string, options: Options = {}) {
+/**
+ * One supervised script child, one script at a time and no automatic replay. A script's deadline
+ * includes its time in the queue. Cancelling or timing out the active script asks the child to
+ * clean up, kills it after the grace window, and leaves other callers' queued scripts in place.
+ */
+export function createWorkerSupervisor(directory: string, options: Options) {
   const queue: Pending[] = [];
   let session: Session | undefined;
   let active: Pending | undefined;
   let dispatching = false;
   let stopped = false;
-  let changing: Promise<WorkerShutdownResult> | undefined;
-  let stoppedResult: Promise<WorkerShutdownResult> | undefined;
+  let changing: Promise<void> | undefined;
   const settle = (pending: Pending, result: WorkerResult) => {
-    if (pending.timer) clearTimeout(pending.timer);
+    clearTimeout(pending.timer);
     pending.detach?.();
     pending.finish(result);
   };
-  const failPending = (result: WorkerResult, queuedResult = result) => {
+  const failPending = (result: WorkerResult) => {
     if (active) settle(active, result);
     active = undefined;
-    for (const pending of queue.splice(0)) settle(pending, queuedResult);
+    for (const pending of queue.splice(0)) settle(pending, result);
   };
-  const force = (current: Session) => {
-    const shutdown = current.shutdown;
-    if (!shutdown || shutdown.forced) return;
-    shutdown.forced = true;
-    if (shutdown.timer) clearTimeout(shutdown.timer);
-    // Cancellation/protocol failure must work even when the JS event loop cannot run cleanup.
+  const kill = (current: Session) => {
     try {
+      // Cancellation and protocol failures must work even when the child's event loop is blocked.
       current.child.kill("SIGKILL");
     } catch {
-      /* Actual child close remains authoritative. */
+      /* The actual child close remains authoritative. */
     }
   };
-  const shutdown = (current: Session, graceful: boolean): Promise<WorkerShutdownResult> => {
+  /** Resolves only when the child has exited. */
+  const shutdown = (current: Session, graceful: boolean): Promise<void> => {
     current.fenced = true;
     current.markReady(false);
-    if (current.startup) clearTimeout(current.startup);
-    if (current.shutdown) {
-      if (!graceful) force(current);
-      return current.shutdown.result;
-    }
-    const state: NonNullable<Session["shutdown"]> = {
-      ...(graceful ? { id: randomUUID() } : {}),
-      acknowledged: false,
-      completed: false,
-      forced: false,
-      result: current.exited.then(({ code, signal }) => {
-        if (state.timer) clearTimeout(state.timer);
-        return {
-          mode: state.forced
-            ? "forced"
-            : state.acknowledged && state.completed && code === 0 && signal === null
-              ? "graceful"
-              : "unconfirmed",
-          acknowledged: state.acknowledged,
-        };
-      }),
-    };
-    current.shutdown = state;
-    if (!graceful || !current.child.connected) force(current);
-    else {
-      state.timer = setTimeout(() => force(current), options.shutdownTimeoutMs ?? 2000);
+    clearTimeout(current.startup);
+    if (!graceful || !current.child.connected) kill(current);
+    if (current.stopping) return current.stopping;
+    let timer: NodeJS.Timeout | undefined;
+    if (graceful && current.child.connected) {
+      timer = setTimeout(() => kill(current), options.shutdownTimeoutMs ?? 2000);
       try {
-        current.child.send({ type: "shutdown", id: state.id }, (error) => {
-          if (error) force(current);
+        current.child.send({ type: "shutdown" }, (error) => {
+          if (error) kill(current);
         });
       } catch {
-        force(current);
+        kill(current);
       }
     }
-    return state.result;
+    current.stopping = current.exited.then(() => clearTimeout(timer));
+    return current.stopping;
   };
-  const broken = (
-    current: Session,
-    result: WorkerResult,
-    queuedResult = result,
-    graceful = false
-  ) => {
+  /** Fence a child. A graceful stop keeps the queue and settles the active script after exit. */
+  const broken = (current: Session, result: WorkerResult, graceful = false) => {
     if (session !== current || current.fenced) return;
-    current.fenced = true;
-    const completion = shutdown(current, graceful);
-    if (options.cooperativeCancel && active) {
+    const exited = shutdown(current, graceful);
+    if (active) {
       const retired = active;
       active = undefined;
       clearTimeout(retired.timer);
       retired.detach?.();
-      void completion.then(() => settle(retired, result));
+      void exited.then(() => settle(retired, result));
     }
-    if (!graceful || !options.cooperativeCancel) failPending(result, queuedResult);
+    if (!graceful) failPending(result);
   };
+  const protocolError = (kind: "invalid" | "unexpected") =>
+    failure(
+      "WorkerProtocolError",
+      `The database worker returned an ${kind} response. Requests were not retried. Database writes may already have occurred.`
+    );
   const start = (): Session => {
-    const child = fork(options.entrypoint ?? new URL("./worker.js", import.meta.url), [], {
+    const child = fork(options.entrypoint, [], {
       env: { ...(options.env ?? process.env), RUNNEL_HOME: directory },
       execArgv: [],
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       serialization: "json",
       windowsHide: true,
     });
-    let ready!: (value: boolean) => void;
-    let exited!: (value: { code: number | null; signal: NodeJS.Signals | null }) => void;
+    const ready = Promise.withResolvers<boolean>();
+    const exited = Promise.withResolvers<{ code: number | null }>();
     let announced = false;
     const current: Session = {
       child,
       fenced: false,
-      ready: new Promise((resolve) => {
-        ready = resolve;
-      }),
-      markReady: (value) => ready(value),
-      exited: new Promise((resolve) => {
-        exited = resolve;
-      }),
+      ready: ready.promise,
+      markReady: ready.resolve,
+      exited: exited.promise,
     };
     session = current;
     current.startup = setTimeout(() => {
       broken(current, failure("WorkerUnavailable", "The database worker did not start in time."));
     }, options.startupTimeoutMs ?? 10000);
     child.on("message", (input) => {
-      if (session !== current) return;
+      // A fenced child cannot deliver late results or readiness into a replacement session.
+      if (session !== current || current.fenced) return;
       let message: ReturnType<typeof decodeResponse>;
       try {
         message = decodeResponse(input);
       } catch {
-        if (current.fenced) force(current);
-        else
-          broken(
-            current,
-            failure(
-              "WorkerProtocolError",
-              "The database worker returned an invalid response. Requests were not retried. Database writes may already have occurred."
-            )
-          );
+        broken(current, protocolError("invalid"));
         return;
-      }
-      if (current.fenced) {
-        const state = current.shutdown;
-        // Late operation results/readiness cannot unfence this child or enter a replacement session.
-        if (message.type !== "shutdownComplete") return;
-        if (!state?.id || message.id !== state.id || state.acknowledged) {
-          force(current);
-          return;
-        }
-        state.acknowledged = true;
-        state.completed = message.closed;
-        return; // Only actual child exit completes shutdown, even after a valid acknowledgement.
       }
       if (message.type === "ready" && !announced) {
         announced = true;
         clearTimeout(current.startup);
-        ready(true);
+        ready.resolve(true);
       } else if (message.type === "result" && announced && active?.id === message.id) {
         const completed = active;
         active = undefined;
         settle(completed, message.result);
         void pump();
-      } else
-        broken(
-          current,
-          failure(
-            "WorkerProtocolError",
-            "The database worker returned an unexpected response. Requests were not retried. Database writes may already have occurred."
-          )
-        );
+      } else broken(current, protocolError("unexpected"));
     });
     child.on("disconnect", () => {
       if (session !== current) return;
       if (current.fenced) {
-        if (!current.shutdown?.acknowledged) force(current);
-      } else {
-        // A process exit also disconnects IPC. Fence immediately, but classify the failure
-        // from its actual exit rather than racing disconnect against the close event.
-        current.fenced = true;
-        const retired = [...(active ? [active] : []), ...queue.splice(0)];
-        active = undefined;
-        for (const pending of retired) {
-          if (pending.timer) clearTimeout(pending.timer);
-          pending.detach?.();
-        }
-        void shutdown(current, false);
-        void current.exited.then(({ code }) => {
-          const result = failure(
-            code === null ? "WorkerUnavailable" : "WorkerCrashed",
-            "The worker exited or lost its IPC channel. Requests were not retried. Database writes may already have occurred."
-          );
-          for (const pending of retired) settle(pending, result);
-        });
+        kill(current);
+        return;
       }
+      // A process exit also disconnects IPC. Fence immediately, but classify the failure
+      // from its actual exit rather than racing disconnect against the close event.
+      current.fenced = true;
+      const retired = [...(active ? [active] : []), ...queue.splice(0)];
+      active = undefined;
+      for (const pending of retired) {
+        clearTimeout(pending.timer);
+        pending.detach?.();
+      }
+      void shutdown(current, false);
+      void current.exited.then(({ code }) => {
+        const result = failure(
+          code === null ? "WorkerUnavailable" : "WorkerCrashed",
+          "The worker exited or lost its IPC channel. Requests were not retried. Database writes may already have occurred."
+        );
+        for (const pending of retired) settle(pending, result);
+      });
     });
     child.on("error", () => {
-      ready(false);
-      if (current.fenced) force(current);
+      ready.resolve(false);
+      if (current.fenced) kill(current);
       else
         broken(
           current,
           failure("WorkerUnavailable", "Cannot start or communicate with the database worker.")
         );
     });
-    child.once("close", (code, signal) => {
+    child.once("close", (code) => {
       clearTimeout(current.startup);
-      ready(false);
+      ready.resolve(false);
       if (session === current) {
         if (!current.fenced)
           failPending(
@@ -254,7 +191,7 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
           );
         session = undefined;
       }
-      exited({ code, signal });
+      exited.resolve({ code });
       void pump();
     });
     return current;
@@ -278,28 +215,22 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
         return;
       }
       active = next;
-      const timedOut = () =>
-        broken(
-          current,
-          failure(
-            "OperationTimedOut",
-            "The operation deadline expired. The worker was stopped without replay. Database writes may already have occurred."
-          ),
-          failure(
-            "WorkerRestarted",
-            "The worker stopped after an active deadline. Queued requests were not retried."
-          ),
-          options.cooperativeCancel
-        );
-      if (next.timeoutMs > 0)
+      if (remaining !== undefined)
+        // The child enforces the deadline cooperatively; this bounds a script that ignores it.
         next.timer = setTimeout(
-          timedOut,
-          remaining === undefined ? next.timeoutMs : remaining + 100
+          () =>
+            broken(
+              current,
+              failure(
+                "OperationTimedOut",
+                "The operation deadline expired. The worker was stopped without replay. Database writes may already have occurred."
+              ),
+              true
+            ),
+          remaining + 100
         );
       const request =
-        remaining !== undefined && next.request.operation === "run"
-          ? { ...next.request, timeoutMs: remaining }
-          : next.request;
+        remaining === undefined ? next.request : { ...next.request, timeoutMs: remaining };
       current.child.send({ type: "request", id: next.id, request }, (error) => {
         if (error)
           broken(
@@ -319,32 +250,22 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
       if (!active && !changing && !stopped && queue.length > 0) void pump();
     }
   };
-  const transition = (permanent: boolean): Promise<WorkerShutdownResult> => {
-    if (permanent) {
-      stopped = true;
-      if (stoppedResult) return stoppedResult;
-    }
-    if (changing) {
-      if (permanent) stoppedResult = changing;
-      return changing;
-    }
+  const transition = (permanent: boolean): Promise<void> => {
+    if (permanent) stopped = true;
+    if (changing) return changing;
     failPending(
       failure(
         permanent ? "WorkerStopped" : "WorkerRestarted",
         "The database worker was stopped. Requests were not retried. Database writes may already have occurred."
       )
     );
-    const completion = session
-      ? shutdown(session, true)
-      : Promise.resolve<WorkerShutdownResult>({ mode: "not-running", acknowledged: false });
-    changing = completion.finally(() => {
+    changing = (session ? shutdown(session, true) : Promise.resolve()).finally(() => {
       changing = undefined;
     });
-    if (permanent) stoppedResult = changing;
     return changing;
   };
   return {
-    execute(input: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<WorkerResult> {
+    execute(input: unknown, signal?: AbortSignal): Promise<WorkerResult> {
       const cancelled = () =>
         failure(
           "OperationCancelled",
@@ -365,17 +286,8 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
         );
       let request: WorkerOperation;
       try {
-        // Snapshot supplied objects so queued requests cannot change after validation.
         request = decodeOperation(input);
-        request = decodeOperation(JSON.parse(JSON.stringify(request)) as unknown);
-        timeoutMs ??=
-          request.operation === "run"
-            ? request.timeoutMs === 0
-              ? 0
-              : request.timeoutMs + 100
-            : 15000;
-        if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647)
-          throw new Error("Invalid deadline");
+        if (request.operation !== "run") throw new Error("Scripts only");
       } catch {
         return Promise.resolve(
           failure(
@@ -384,19 +296,12 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
           )
         );
       }
+      const script = request;
       return new Promise((finish) => {
-        const pending: Pending = { id: randomUUID(), request, timeoutMs, finish };
+        const pending: Pending = { id: randomUUID(), request: script, finish };
         const cancel = () => {
           if (active === pending && session) {
-            broken(
-              session,
-              cancelled(),
-              failure(
-                "WorkerRestarted",
-                "The active operation was cancelled. Queued requests were not retried."
-              ),
-              options.cooperativeCancel
-            );
+            broken(session, cancelled(), true);
           } else {
             const index = queue.indexOf(pending);
             if (index >= 0) {
@@ -406,8 +311,8 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
           }
         };
         queue.push(pending);
-        if (options.cooperativeCancel && request.operation === "run" && request.timeoutMs > 0) {
-          pending.deadline = performance.now() + request.timeoutMs;
+        if (script.timeoutMs > 0) {
+          pending.deadline = performance.now() + script.timeoutMs;
           pending.timer = setTimeout(() => {
             const index = queue.indexOf(pending);
             if (index < 0) return;
@@ -419,14 +324,13 @@ export function createWorkerSupervisor(directory: string, options: Options = {})
                 "The script deadline expired while waiting in the queue."
               )
             );
-          }, request.timeoutMs);
+          }, script.timeoutMs);
         }
         if (signal) {
           signal.addEventListener("abort", cancel, { once: true });
           pending.detach = () => signal.removeEventListener("abort", cancel);
         }
-        if (signal?.aborted) cancel();
-        else void pump();
+        void pump();
       });
     },
     status: () =>

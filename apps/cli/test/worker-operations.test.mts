@@ -7,7 +7,8 @@ import * as Effect from "effect/Effect";
 import { emptyCatalog } from "../dist/catalog.js";
 import type { MongoPool } from "../dist/providers/mongodb/pool.js";
 import { credentialStore } from "../dist/secrets.js";
-import { workerOperations } from "../dist/worker-operations.js";
+import { databaseFailure, workerOperations } from "../dist/worker-operations.js";
+import { decodeOperation } from "../dist/worker-protocol.js";
 
 type Db = Awaited<ReturnType<MongoPool["database"]>>;
 async function fixture() {
@@ -425,4 +426,25 @@ test("registered connection tests and discovery use named worker targets without
       (args) => args[0] === JSON.stringify(["local", "primary"]) && args[2] === "admin"
     )
   );
+});
+
+test("driver failures expose useful categories without driver messages or document dumps", () => {
+  for (const [input, expected] of [
+    [{ code: 13, message: "synthetic-secret" }, "PermissionDenied"],
+    [{ code: 18, message: "synthetic-secret" }, "AuthenticationFailed"],
+    [{ code: 2, message: "synthetic-secret" }, "QueryInvalid"],
+    [{ code: 50, message: "synthetic-secret" }, "DatabaseTimedOut"],
+    [{ code: 26, message: "synthetic-secret" }, "CollectionNotFound"],
+    [
+      Object.assign(new Error("synthetic-secret"), { name: "MongoServerSelectionError" }),
+      "DatabaseUnavailable",
+    ],
+    [new Error("synthetic-secret document dump"), "DatabaseOperationFailed"],
+  ] as const) {
+    const result = databaseFailure(input);
+    assert(!result.ok);
+    assert.equal(result.error.code, expected);
+    assert(!JSON.stringify(result).includes("synthetic-secret"));
+  }
+  assert.throws(() => decodeOperation({ operation: "list", env: "name", unexpected: true }));
 });

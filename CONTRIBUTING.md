@@ -69,7 +69,6 @@ MongoDB driver stays inside the provider and the worker.
 | `npm run pack:check` | Packs the CLI, installs the tarball in a temporary consumer and runs installed checks; build first |
 | `npm run lint`, `format`, `format:check` | Biome |
 | `npm run clean` | Removes build output and TypeScript caches |
-| `npm run docs:errors` | Regenerates the error table in the CLI reference from `apps/cli/src/error-codes.ts`; build first. `test:scripts` fails while it is stale |
 | `npm run test:ui` | Installed manager in Chromium; run `npm exec -- playwright install chromium` once |
 | `npm run install:local -- /absolute/new-directory` | Builds and installs the CLI tarball into a new directory |
 | `npm run dev -w @runnel/site` | Serves the site locally with reload |
@@ -268,7 +267,7 @@ either check can leave synthetic fixtures behind.
 ## What the installed checks cover
 
 `pack:check` installs the packed tarball outside the repository and runs the
-installed setup, manager HTTP and production-worker lifecycle fixtures. They use
+installed setup, manager HTTP and server lifecycle fixtures. They use
 synthetic credential storage and replace MongoDB client I/O, so they never touch
 your vault or a database. On Windows they go through the npm `.cmd` launcher.
 `test:ui` drives the installed manager in Chromium and prints process, memory
@@ -290,6 +289,5 @@ Each fact has one home. Link to it instead of restating it.
 headings (`Overview`, `Query`, `Scripts`, `Errors`, `Management`) and make
 each section make sense alone. The skill must be enough for an agent that has
 only the installed package: test changes to it with a fresh agent on a clean
-install. The error table in the CLI reference is generated; never edit it by
-hand. Product direction lives in issue
+install. Product direction lives in issue
 [#43](https://github.com/abijith-suresh/runnel/issues/43).
