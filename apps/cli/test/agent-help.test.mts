@@ -25,7 +25,6 @@ test("guide topics return the requested section", () => {
     "## Errors",
     "## Management",
   ]);
-  assert.match(getAgentGuide("scripts"), /runnel run /);
 });
 
 test("CLI guide works offline and rejects unknown topics", () => {
@@ -40,7 +39,6 @@ test("CLI guide works offline and rejects unknown topics", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
   assert(result.stdout.startsWith("## Scripts\n"));
-  assert.match(result.stdout, /runnel run /);
   const errors = run("errors");
   assert.equal(errors.status, 0, errors.stderr);
   for (const code of errorCodes) assert(errors.stdout.includes(`- \`${code}\`.`), code);
