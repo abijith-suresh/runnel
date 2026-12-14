@@ -132,7 +132,10 @@ layout, pinned to a release commit:
   `changes`, `cli` and `site` to pass.
 
 `pr-title.yml` calls the shared title check. Dependabot proposes weekly npm and
-GitHub Actions updates; review action pin changes by hand.
+GitHub Actions updates; `dependabot-auto-merge.yml` auto-merges eligible npm
+minor and patch updates once required checks pass, while major npm updates
+(with `@types/node` major updates ignored in `.github/dependabot.yml`) and
+GitHub Actions pin changes require human review.
 
 ## Site on Vercel
 
