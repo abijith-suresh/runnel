@@ -14,7 +14,7 @@ Non-negotiables:
 - Keep the server light: measure memory and latency, don't guess.
 - No AI attribution lines in commits, PRs or issues.
 
-Status: building toward `1.0.0`. The MongoDB CLI uses the environment → connection → database model. One server owns the database clients and serves the setup UI. Nothing has been published to npm.
+Status: building toward `1.0.0`. The MongoDB CLI uses the environment → connection → database model. One server owns the database clients and serves the setup UI. Use `@abijith-suresh/runnel@dev` for the published development build.
 
 ## Terms
 - **Environment**: a named group of connections (`work`, `personal`). Carries no isolation guarantee.

@@ -1,7 +1,7 @@
 {
   "name": "@abijith-suresh/runnel",
   "version": "0.0.0",
-  "description": "Named MongoDB access for agents, with human setup and a persistent local worker.",
+  "description": "Let coding agents query MongoDB by name while you manage connections locally.",
   "type": "module",
   "license": "MIT",
   "author": "abijith-suresh",

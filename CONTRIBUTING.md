@@ -247,7 +247,7 @@ To use the compiled CLI directly, run `npm run build` and then
 server reloads.
 
 Registering a connection needs native credential storage (see the
-[CLI reference](apps/cli/README.md#setting-up-connections)). Set an absolute
+[CLI reference](apps/cli/skills/runnel/references/cli.md#setting-up-connections)). Set an absolute
 private `RUNNEL_HOME` for an isolated catalog, and run `runnel server stop`
 before changing it.
 
@@ -280,10 +280,13 @@ Each fact has one home. Link to it instead of restating it.
 
 | Document | Reader | Owns |
 | --- | --- | --- |
-| [README.md](README.md) | someone deciding to try Runnel | what it is, install, first setup, first agent commands |
-| [apps/cli/README.md](apps/cli/README.md) | users looking something up; ships in the npm package | every command, flag, limit, output shape and error code |
+| [Project](README.md) and [npm](apps/cli/README.md) introductions | someone trying Runnel | one task, installation, who handles credentials and how to brief an agent |
+| [CLI reference](apps/cli/skills/runnel/references/cli.md) | people and agents looking up details offline | usage, limits and output examples |
 | [apps/cli/skills/runnel/SKILL.md](apps/cli/skills/runnel/SKILL.md) | agents, offline | how to work: discovery, targeting, Extended JSON, export, the script contract, recovering from errors |
 | this file | contributors | development, CI and releases |
+
+Installed help draws syntax from command definitions. `runnel guide errors` lists
+codes from the error registry. Keep those definitions authoritative.
 
 `runnel guide <topic>` prints one `##` section of the skill, so keep its
 headings (`Overview`, `Query`, `Scripts`, `Errors`, `Management`) and make

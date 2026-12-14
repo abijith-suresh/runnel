@@ -1,52 +1,35 @@
 # Runnel
 
-Runnel lets coding agents work with your MongoDB databases by name. You
-register each connection once. The connection string goes into your OS
-keychain, and agents never see it. They list what's registered with one
-command, then query, aggregate, export and run scripts against any of it.
+Let your coding agent query MongoDB by name. You set up the connection on
+your computer and keep the connection string out of chat.
 
-Your database user's permissions decide what an agent can read or write.
-Runnel adds no gates of its own, so give it a credential with the access you
-mean to grant.
+> In the reporting database, count yesterday’s orders by status using UTC.
+> Return only the counts.
 
-Everything runs on your machine. One small background server holds the
-database connections and serves a local setup page.
+Runnel keeps credentials in your operating system’s credential store. A local
+server manages database connections and the setup page. **Your database user’s
+permissions determine what the agent can read or change.** For reporting, use
+a read-only account. Your coding agent can see the query results.
 
-## Install
+## Connect your first database
 
-Runnel needs Node 24.19 or newer. Until `1.0.0` ships, install the latest
-build from `main`:
+Install Node.js 24.19.0 or later, then run the dev build.
 
 ```sh
-npm i -g @abijith-suresh/runnel@dev
-```
-
-## Set up
-
-```sh
+npm install -g @abijith-suresh/runnel@dev
 runnel ui
 ```
 
-This prints a one-time link to a local page. Open it, add a connection with an
-environment name (say `work`), paste the connection string and save. Runnel
-tests the connection and lists the databases it can reach. Run `runnel ui`
-again whenever you want to change something.
+Open the one-time link yourself. Choose an environment, name the connection
+and enter the connection string on the local page. Check that the database you
+want appears. Keep the setup link private.
 
-## Hand it to an agent
+## Give your agent a task
 
-Tell your agent to run `runnel guide`, or load the bundled skill from the path
-that `runnel skill path` prints. Then it can work on its own:
+> Run `runnel guide` and `runnel ls`. Find the reporting database. If several
+> connections match, ask me which one to use.
 
-```sh
-runnel ls                                    # everything registered, in one call
-runnel list -e work -d app                   # collections in a database
-runnel find orders -e work -d app --limit 5
-runnel run report.mjs -e work -d app         # a script with a native driver handle
-```
+Then ask your question. The agent can read the bundled skill at the path
+printed by `runnel skill path`. It works offline, even before setup.
 
-The [CLI reference](apps/cli/README.md) documents every command, flag and
-error code. [CONTRIBUTING.md](CONTRIBUTING.md) covers development.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+[Agent skill](apps/cli/skills/runnel/SKILL.md) · [CLI reference](apps/cli/skills/runnel/references/cli.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
