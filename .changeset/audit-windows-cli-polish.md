@@ -2,4 +2,4 @@
 "@abijith-suresh/runnel": patch
 ---
 
-Retry transient Windows reader lock errors during catalog and history updates, and consistently report non-absolute `RUNNEL_HOME` errors in `ui` and `history`.
+On Windows, catalog and history updates retry briefly when another process is reading the file instead of failing. `runnel ui` and `runnel history` report a clear error when a configuration path such as `RUNNEL_HOME` is not absolute.
