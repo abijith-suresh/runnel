@@ -2,4 +2,4 @@
 "@abijith-suresh/runnel": patch
 ---
 
-The local UI answers every action. The sidebar highlight slides to the page you open, and lists, results and empty states flow in instead of popping up. Slow loads show placeholders, and buttons doing work say so ("Testing…", "Saving…", "Removing…"). Settings confirms each saved value, and a theme applies as soon as you pick it. Switching Browse to Count runs it right away, and each document has a copy button. A failed removal now stays in its dialog. Following a sidebar link from the keyboard keeps focus on that link. With reduced motion turned on, things fade in without moving.
+The local UI responds to every action. Buttons that are working say so ("Testing…", "Saving…", "Removing…"), slow loads show placeholders, Settings confirms each saved value and a theme applies as soon as you pick it. A failed removal shows its error in the dialog. Pages, menus, dialogs and toasts move with light spring motion; with reduced motion turned on in the OS, they fade in without moving.
