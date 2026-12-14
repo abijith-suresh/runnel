@@ -7,7 +7,7 @@ description: Query, export and script against the user's MongoDB databases by na
 
 ## Overview
 
-The user has registered their databases with Runnel. You reach them by name.
+Use the installed `runnel help <command>` for syntax. Reach databases by name.
 Runnel keeps every connection string in OS credential storage and never shows
 it to you. Don't ask for one, and don't put one in a command, file or script.
 
@@ -21,6 +21,13 @@ runnel ls
 ```json
 {"ok":true,"data":{"environments":[{"name":"work","connections":[{"name":"primary","provider":"mongodb","knownDatabases":["admin","app","config","identity","local"],"refreshedAt":"2026-12-06T16:35:35.738Z"}]}]}}
 ```
+
+If the inventory is empty, stop and ask the person to run `runnel ui` themselves.
+They enter credentials on the local page. Repeat `runnel ls` after setup.
+Resolve the requested environment, connection and database by name. Ask about
+ambiguous matches before querying. For relative dates such as “yesterday”,
+confirm the time zone if the request and project leave it open. For a count
+by status, aggregate on the server and return the requested counts only.
 
 Every database command takes `-e <environment>`, `-c <connection>` and
 `-d <database>`. Leave a flag off only when there is exactly one choice at
@@ -255,5 +262,5 @@ Run `runnel server stop` before switching it.
 
 Credential rotation (`runnel connection rotate`), `runnel settings set` and
 removal of connections or environments change the user's setup. Do these only
-when the user asks. The full command reference is in the package README,
-`../../README.md` from this file.
+when the user asks. See the [CLI reference](references/cli.md)
+for limits, flags and output shapes.
