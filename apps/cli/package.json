@@ -42,7 +42,7 @@
   },
   "dependencies": {
     "@napi-rs/keyring": "2.1.2",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "mongodb": "7.10.0",
     "mongodb-connection-string-url": "7.0.3",
     "proper-lockfile": "4.1.2"
@@ -53,11 +53,11 @@
   "devDependencies": {
     "@runnel/ui": "0.0.0",
     "@solidjs/vite-plugin": "3.0.1",
-    "@solidjs/web": "2.0.4",
+    "@solidjs/web": "2.0.5",
     "@tailwindcss/vite": "4.3.5",
     "@types/proper-lockfile": "4.1.4",
-    "solid-js": "2.0.4",
+    "solid-js": "2.0.5",
     "tailwindcss": "4.3.5",
-    "vite": "8.4.1"
+    "vite": "8.4.2"
   }
 }
