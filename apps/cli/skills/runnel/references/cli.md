@@ -16,6 +16,8 @@ values and the script contract, and this page doesn't repeat them.
 - [Settings](#settings)
 - [The background server](#the-background-server)
 - [History](#history)
+- [Agent skill](#agent-skill)
+- [Updating Runnel](#updating-runnel)
 - [Error codes](#error-codes)
 
 ## Output
@@ -36,9 +38,9 @@ the catalog, starts the server or reads stdin.
 Unknown option. Run runnel help find for usage.
 ```
 
-`runnel help`, `--help`, `--version`, `runnel guide` and `runnel skill` print
-plain text and need no catalog, credentials or server. `runnel help connection
-remove` shows help for one action.
+`runnel help`, `--help`, `--version`, `runnel guide`, `runnel skill print` and
+`runnel skill path` print plain text and need no catalog, credentials or
+server. `runnel help connection remove` shows help for one action.
 
 A value that starts with a dash needs `--flag=value`. Put `--` before an
 operand that starts with a dash. Short flags take `-e work` or `-ework`; `-e=work`
@@ -301,6 +303,78 @@ lose the last entry, and an error entry doesn't prove a write didn't happen.
 
 If history can't be written, the result carries `warning: "HistoryUnavailable"`
 and keeps its own outcome. A corrupt history file is kept for inspection.
+
+## Agent skill
+
+| Command | What it does |
+| --- | --- |
+| `runnel skill install` | Installs the bundled skill (the copy inside the installed package) for the coding agents you pick, through the pinned Vercel Skills CLI |
+| `runnel skill remove` | Removes it again and forgets the picked agents |
+| `runnel skill status [--json]` | Reports whether the files are on disk, the picked agents, whether the copy matches the bundled skill, and the stored preference |
+| `runnel skill print` | Prints the bundled `SKILL.md` offline |
+| `runnel skill path` | Prints the bundled `SKILL.md` path offline |
+
+In a terminal, `skill install` lets the Skills CLI's own picker choose where
+the skill goes; Runnel remembers that choice. Without a terminal it reuses the
+remembered agents. The skill is installed for those agents only — it is not
+installed for every agent, and not every agent reads the universal
+`~/.agents/skills` directory.
+
+`install`, `remove` and `status` accept `--json`. Status JSON is
+`{"ok":true,"installed":true,"skillVersion":"1.2.3","cliVersion":"1.2.3","upToDate":true,"preference":{"choice":"installed","version":"1.2.3","at":"2026-12-15T00:00:00.000Z","agents":["claude-code","codex"]},"agents":["claude-code","codex"],"matchesBundled":true,"path":"~/.agents/skills/runnel"}` (`skillVersion` and `upToDate` are `null` when no install was recorded through Runnel; `installed` and `matchesBundled` always come from the files on disk).
+
+The preference lives in `preferences.json` next to `catalog.json` in the
+config directory (see [Choosing a target](#choosing-a-target)), separate from
+the strict catalog so older Runnel versions can ignore it:
+
+```json
+{"skill":{"choice":"installed","version":"1.2.3","at":"2026-12-15T00:00:00.000Z","agents":["claude-code","codex"]}}
+```
+
+`install` records `installed` with the CLI version that installed it and the
+picked agents; `remove` records `declined` and clears the agents. On the first
+interactive run with no preference stored, Runnel asks once whether to install
+the skill (you then pick the agents); agents and scripts never see that
+prompt. A failed install stores nothing.
+
+## Updating Runnel
+
+```sh
+runnel update                 # install the latest release for this channel
+runnel update --channel dev   # install the dev channel instead
+runnel update --check         # only report installed, available and channel
+runnel update --json          # one machine-readable result object
+```
+
+The channel defaults to the installed version: a prerelease containing
+`-dev.` tracks `dev`, anything else tracks `stable` (`latest` on npm).
+`runnel update` only works for a global npm install. It stops the background
+server through `runnel server stop`, installs the exact target version with
+npm, verifies the new binary (through the installed shim on POSIX, and the
+package entry under Node on Windows), refreshes the agent skill
+with the new binary when it was installed, and prints `old → new` with the
+channel. Other install methods (npx, a local checkout, pnpm, bun, yarn) print
+the exact `npm install -g` command to run and exit 1. If the server cannot be
+stopped (for example it runs in the foreground), the update is refused before
+any files change. If installing or verifying fails after the server stopped,
+Runnel checks the previous binary, relaunches the server when it still
+answers, and prints the exact recovery command.
+
+Failure codes are distinct: `update-check-failed` (the npm lookup),
+`stop-failed`, `install-failed`, `verify-failed`, `no-stable-release`
+(a placeholder target, including bare `0.0.0`), `downgrade` (a target older
+than the installed version; an explicit `--channel` may request it), and
+`unsupported-install`.
+
+```json
+{"ok":true,"channel":"stable","from":"1.2.3","to":"1.3.0","updated":true,"skillRefreshed":true}
+```
+
+With `--json`, stdout is exactly that object (`code` appears only on failure;
+`to` is `null` when refused before a lookup; npm's own output never reaches
+stdout). `--check` works for any install method, changes nothing and exits 0
+unless the lookup itself fails; it additionally reports `updateAvailable` and
+`installMethod`, plus a `note` when an actual update would be refused.
 
 ## Error codes
 

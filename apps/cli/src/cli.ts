@@ -21,7 +21,8 @@ Usage:
   runnel [--help | --version]
   runnel help [<command> [<action>]]
   runnel ${guideUsage}
-  runnel skill [print | path]
+  runnel skill [print | path | install | remove | status [--json]]
+  runnel update [--channel dev|stable] [--check] [--json]
   runnel add <environment> [-c <connection>]
   runnel ls [--refresh]
   runnel config
@@ -69,7 +70,7 @@ Script options:
   --timeout           Integer with one unit: 1500ms, 30s, 5m or 1h; 0 disables it
 
 Run runnel help <command> or runnel <command> --help for command-specific options.
-Run runnel guide for agent instructions, or runnel skill path for the bundled SKILL.md.
+Run runnel guide for agent instructions, or runnel skill install to install the bundled skill for coding agents.
 
 Scripts stay attached. Interrupting the CLI stops active script work without replay.
 Exports save bounded JSON/EJSON arrays to new files with --output.
@@ -105,6 +106,9 @@ const optionHelp = {
     "--script-timeout-ms <n>    Integer milliseconds 0-2147483547; 0 disables the deadline",
   "history-enabled":
     "--history-enabled true|false  Enable or disable history for newly submitted work",
+  channel: "--channel dev|stable       Update channel (default follows the installed version)",
+  check: "--check                    Report the available update without installing it",
+  json: "--json                     Print one JSON result object",
 } as const;
 type Option = keyof typeof optionHelp;
 type CommandDefinition = {
@@ -135,7 +139,16 @@ const commands: Record<string, CommandDefinition> = {
     actions: agentGuideTopics,
     defaultAction: true,
   },
-  skill: { usage: "skill [print | path]", actions: ["print", "path"], defaultAction: true },
+  skill: {
+    usage: "skill [print | path | install | remove | status [--json]]",
+    actions: ["print", "path", "install", "remove", "status"],
+    defaultAction: true,
+    actionOptions: { install: ["json"], remove: ["json"], status: ["json"] },
+  },
+  update: {
+    usage: "update [--channel dev|stable] [--check] [--json]",
+    options: ["channel", "check", "json"],
+  },
   add: {
     usage: "add <environment> [-c <connection>]",
     options: ["connection"],
@@ -218,6 +231,8 @@ const options: NonNullable<ParseArgsConfig["options"]> = {
   refresh: { type: "boolean" },
   open: { type: "boolean" },
   force: { type: "boolean" },
+  check: { type: "boolean" },
+  json: { type: "boolean" },
 } as const;
 
 function supportsOption(
@@ -244,7 +259,7 @@ function commandHelp(command: string, definition: CommandDefinition, action?: st
       ? Object.values(definition.actionOptions ?? {}).flat()
       : (definition.actionOptions?.[action] ?? [])),
   ];
-  for (const key of supported) options.push(optionHelp[key]);
+  for (const key of new Set(supported)) options.push(optionHelp[key]);
   if (command === "run")
     options.push("                           For 2m30s use 150s; catalog default is 5m");
   if (command === "connection")
@@ -272,14 +287,18 @@ function commandHelp(command: string, definition: CommandDefinition, action?: st
         ? "\nResults are bounded to 1000 documents and 512 KiB. Check data.truncated and\ndata.truncationReason before treating them as complete. Export is not a backup.\n"
         : command === "add"
           ? "\nEnter the connection string at one hidden interactive prompt. Saving is offline.\nThe connection name is primary unless you supply -c.\n"
-          : "";
+          : command === "update"
+            ? "\nStops the background server, installs the exact release from npm, verifies it and refreshes an installed skill.\nOnly a global npm install can self-update; other installs print the command to run.\n"
+            : command === "skill"
+              ? "\ninstall installs the bundled skill for coding agents; remove deletes it.\nstatus reports the installed skill against the CLI version and the stored preference.\nprint and path keep working offline.\n"
+              : "";
   const usage =
     command === "connection" && action !== undefined
       ? `connection ${action} <name> -e <environment>`
       : definition.usage;
   return `Runnel ${command}\n\nUsage:\n  runnel ${usage}\n\nOptions:\n  ${options.join("\n  ")}\n${details}${definition.options?.includes("db") ? `\n${targetingHelp}\n` : ""}\nOffline agent instructions: runnel guide. Bundled skill: runnel skill path.\n`;
 }
-async function main(): Promise<number> {
+async function runCommand(): Promise<number> {
   // Tokenize without Node's diagnostics: they can include arbitrary argument values.
   // Validate every token, including repeated options, before importing runtime modules.
   const parsed = parseArgs({ options, strict: false, allowPositionals: true, tokens: true });
@@ -333,6 +352,9 @@ async function main(): Promise<number> {
       refresh?: boolean;
       open?: boolean;
       force?: boolean;
+      channel?: string;
+      check?: boolean;
+      json?: boolean;
       "idle-timeout-ms"?: string;
       "pool-idle-timeout-ms"?: string;
       "script-timeout-ms"?: string;
@@ -349,6 +371,13 @@ async function main(): Promise<number> {
     if (!wantsHelp && action === undefined && !definition?.defaultAction)
       return fail(`Missing ${command} action. Choose ${choices.join(", ")}.`);
   }
+  if (
+    command === "update" &&
+    values.channel !== undefined &&
+    values.channel !== "dev" &&
+    values.channel !== "stable"
+  )
+    return fail("Invalid update channel. Choose dev or stable.");
   const maximum =
     definition === undefined
       ? 0
@@ -368,6 +397,85 @@ async function main(): Promise<number> {
   }
 
   if (command === "guide" || command === "skill") {
+    const skillAction = positionals[1];
+    if (
+      command === "skill" &&
+      (skillAction === "install" || skillAction === "remove" || skillAction === "status")
+    ) {
+      const [{ catalogDirectory }, skill] = await Promise.all([
+        import("./catalog.js"),
+        import("./skill.js"),
+      ]);
+      let directory: string;
+      try {
+        directory = catalogDirectory();
+      } catch {
+        if (values.json)
+          process.stdout.write(
+            `${JSON.stringify({ ok: false, installed: false, skillVersion: null, cliVersion: skill.cliVersion(), upToDate: null, preference: null, agents: [], matchesBundled: false, path: null, code: "CatalogInvalid" })}\n`
+          );
+        else process.stderr.write(`${invalidPathMessage}\n`);
+        return 1;
+      }
+      if (skillAction === "status") {
+        const status = await skill.getSkillStatus(directory);
+        if (values.json) {
+          process.stdout.write(`${JSON.stringify({ ok: true, ...status })}\n`);
+        } else {
+          process.stdout.write(
+            status.installed
+              ? `Runnel agent skill: installed at ${status.path} (skill ${status.skillVersion ?? "unknown"}, CLI ${status.cliVersion})\n`
+              : "Runnel agent skill: not installed\n"
+          );
+          process.stdout.write(
+            status.agents.length > 0
+              ? `Agents: ${status.agents.join(", ")}\n`
+              : "Agents: none recorded. You choose them when you run `runnel skill install`.\n"
+          );
+          if (status.installed)
+            process.stdout.write(
+              status.matchesBundled
+                ? "Bundled copy: matches this CLI version.\n"
+                : "Bundled copy: differs from this CLI version. Run `runnel skill install` to refresh it.\n"
+            );
+          process.stdout.write(
+            status.preference === null
+              ? "Preference: none recorded. Run `runnel skill install` to install it.\n"
+              : `Preference: ${status.preference.choice} (CLI ${status.preference.version}, ${status.preference.at})\n`
+          );
+          if (status.installed && status.upToDate === false)
+            process.stdout.write(
+              `Installed skill version differs from the CLI. Run \`runnel skill install\` to refresh it.\n`
+            );
+        }
+        return 0;
+      }
+      const outcome =
+        skillAction === "install"
+          ? await skill.installSkill({ directory, json: values.json })
+          : await skill.removeSkill({ directory, json: values.json });
+      if (!outcome.ok) {
+        if (values.json)
+          process.stdout.write(
+            `${JSON.stringify({ ok: false, installed: outcome.installed, version: outcome.version, agents: outcome.agents, code: skillAction === "install" ? "skill-install-failed" : "skill-remove-failed" })}\n`
+          );
+        else
+          process.stderr.write(
+            skillAction === "install"
+              ? "Cannot install the runnel agent skill. Check that npx is available and you are online, then run `runnel skill install` again.\n"
+              : "Cannot remove the runnel agent skill. Run `runnel skill remove` again.\n"
+          );
+        return 1;
+      }
+      if (values.json)
+        process.stdout.write(
+          `${JSON.stringify({ ok: true, installed: outcome.installed, version: outcome.version, agents: outcome.agents })}\n`
+        );
+      else if (skillAction === "install")
+        process.stdout.write(`Installed the runnel agent skill (CLI ${outcome.version}).\n`);
+      else process.stdout.write("Removed the runnel agent skill.\n");
+      return 0;
+    }
     try {
       const { getAgentGuide, getAgentSkillPath, readAgentSkill } = await import("./agent-help.js");
       process.stdout.write(
@@ -386,6 +494,36 @@ async function main(): Promise<number> {
       );
       return 1;
     }
+  }
+  if (command === "update") {
+    const [{ catalogDirectory }, { runUpdate }, skill] = await Promise.all([
+      import("./catalog.js"),
+      import("./update.js"),
+      import("./skill.js"),
+    ]);
+    const channel =
+      values.channel === "dev" || values.channel === "stable" ? values.channel : undefined;
+    let directory: string;
+    try {
+      directory = catalogDirectory();
+    } catch {
+      const inferred = channel ?? (skill.cliVersion().includes("-dev.") ? "dev" : "stable");
+      if (values.json)
+        process.stdout.write(
+          `${JSON.stringify({ ok: false, channel: inferred, from: skill.cliVersion(), to: null, updated: false, skillRefreshed: false, code: "CatalogInvalid" })}\n`
+        );
+      else process.stderr.write(`${invalidPathMessage}\n`);
+      return 1;
+    }
+    const { result, exitCode } = await runUpdate({
+      directory,
+      ...(channel === undefined ? {} : { channel }),
+      explicitChannel: channel !== undefined,
+      check: values.check,
+      json: values.json,
+    });
+    if (values.json) process.stdout.write(`${JSON.stringify(result)}\n`);
+    return exitCode;
   }
   if (command === "ui") {
     const { catalogDirectory } = await import("./catalog.js");
@@ -642,6 +780,28 @@ async function main(): Promise<number> {
     process.stderr.write("Cannot read Runnel package version.\n");
     return 1;
   }
+}
+
+/**
+ * First-run skill prompt, after a successful command only. The gate inside
+ * `maybePromptForSkillInstall` excludes non-TTY streams, CI, `--json`, help,
+ * version, `skill …`, `update` and internal entry points; prompting never
+ * changes the finished command's exit code.
+ */
+async function main(): Promise<number> {
+  const status = await runCommand();
+  if (status === 0) {
+    try {
+      const [{ catalogDirectory }, { maybePromptForSkillInstall }] = await Promise.all([
+        import("./catalog.js"),
+        import("./skill.js"),
+      ]);
+      await maybePromptForSkillInstall(catalogDirectory());
+    } catch {
+      // A missing or invalid config path, or a failed prompt, is silent here.
+    }
+  }
+  return status;
 }
 
 function handleOutputError(error: NodeJS.ErrnoException): never {
