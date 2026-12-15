@@ -19,7 +19,7 @@ import * as Result from "effect/Result";
 import { lock } from "proper-lockfile";
 import { emptyCatalog, readCatalog } from "../dist/catalog.js";
 import { updateCatalog } from "../dist/catalog-write.js";
-import { retryWindowsFileOperation } from "../dist/daemon-state.js";
+import { retryWindowsFileOperation } from "../dist/files.js";
 import { type CredentialEntryFactory, credentialStore } from "../dist/secrets.js";
 
 test("catalog updates persist validated mappings, tighten new file permissions, and leave no temporary files", async (t) => {

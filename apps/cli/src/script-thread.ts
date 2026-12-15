@@ -14,7 +14,7 @@ import {
   ListIndexesCursor,
   MongoClient,
 } from "mongodb";
-import { catalogDirectory } from "./catalog.js";
+import { catalogDirectory } from "./paths.js";
 import {
   createScriptMongoPool,
   type ScriptSession,

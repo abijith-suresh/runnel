@@ -1,10 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import { lock } from "proper-lockfile";
 import { type Catalog, type CatalogError, decodeCatalog, readCatalog } from "./catalog.js";
-import { retryWindowsFileOperation } from "./daemon-state.js";
+import { writeFileAtomic } from "./files.js";
 
 export type CatalogWriteError =
   | CatalogError
@@ -96,23 +96,10 @@ export function updateCatalog<E>(
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
             }
-            const temporary = join(owner.directory, `.catalog-${randomUUID()}.tmp`);
-            try {
-              const file = await open(temporary, "wx", 0o600);
-              try {
-                await file.writeFile(contents);
-                await file.sync();
-              } finally {
-                await file.close();
-              }
-              await retryWindowsFileOperation(async () => {
-                if (owner.state.compromised) throw { code: "CatalogBusy" };
-                await rename(temporary, destination);
-              });
-              owner.state.committed = true;
-            } finally {
-              await rm(temporary, { force: true }).catch(() => undefined);
-            }
+            await writeFileAtomic(destination, contents, () => {
+              if (owner.state.compromised) throw { code: "CatalogBusy" };
+            });
+            owner.state.committed = true;
           },
           catch: (error): CatalogWriteError => {
             const code = (error as NodeJS.ErrnoException).code;

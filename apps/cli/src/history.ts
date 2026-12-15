@@ -1,13 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, open, realpath, rename, rm } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { lock } from "proper-lockfile";
 import { type Catalog, catalogSnapshot, isCatalogName } from "./catalog.js";
-import { privateDirectory, retryWindowsFileOperation } from "./daemon-state.js";
+import { privateDirectory } from "./daemon-state.js";
 import { errorCodes, registeredErrorCode } from "./error-codes.js";
+import { isMissing, ownerOnly, readBoundedFile, writeFileAtomic } from "./files.js";
 import { resolveCatalogConnection } from "./targets.js";
 import { decodeOperation, type WorkerOperation, type WorkerResult } from "./worker-protocol.js";
 
@@ -61,63 +60,37 @@ function validatedEntry(input: unknown): HistoryEntry {
     throw new HistoryError();
   return entry;
 }
-const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 async function historyDirectory(directory: string, create: boolean): Promise<string> {
   const path = join(await realpath(directory), "history");
   if (create) await privateDirectory(path);
   const info = await lstat(path);
-  if (
-    !info.isDirectory() ||
-    info.isSymbolicLink() ||
-    (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))
-  )
-    throw new HistoryError();
+  if (!info.isDirectory() || info.isSymbolicLink() || !ownerOnly(info)) throw new HistoryError();
   return path;
 }
 async function readEntries(path: string): Promise<HistoryEntry[]> {
-  const flags =
-    constants.O_RDONLY |
-    (process.platform === "win32" ? 0 : constants.O_NONBLOCK | constants.O_NOFOLLOW);
-  let file: Awaited<ReturnType<typeof open>>;
+  let bytes: Buffer;
   try {
-    file = await open(join(path, "entries.json"), flags);
+    bytes = await readBoundedFile(join(path, "entries.json"), historyMaximumBytes, {
+      noFollow: true,
+      // Atomic replacement may unlink an already-open reader's inode; its snapshot remains valid.
+      accept: (info) => info.nlink <= 1 && ownerOnly(info),
+    });
   } catch (error) {
-    if (missing(error)) return [];
+    if (isMissing(error)) return [];
     throw error;
   }
-  try {
-    const info = await file.stat();
-    if (
-      !info.isFile() ||
-      // Atomic replacement may unlink an already-open reader's inode; its snapshot remains valid.
-      info.nlink > 1 ||
-      info.size > historyMaximumBytes ||
-      (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))
-    )
-      throw new HistoryError();
-    const bytes = Buffer.alloc(historyMaximumBytes + 1);
-    let length = 0;
-    while (length < bytes.length) {
-      const { bytesRead } = await file.read(bytes, length, bytes.length - length, null);
-      if (!bytesRead) break;
-      length += bytesRead;
-    }
-    if (length > historyMaximumBytes) throw new HistoryError();
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
-    const history = Schema.decodeUnknownSync(historySchema, { onExcessProperty: "error" })(
-      JSON.parse(text) as unknown
-    );
-    return history.entries.map(validatedEntry);
-  } finally {
-    await file.close();
-  }
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const history = Schema.decodeUnknownSync(historySchema, { onExcessProperty: "error" })(
+    JSON.parse(text) as unknown
+  );
+  return history.entries.map(validatedEntry);
 }
 /** Offline, bounded, newest-first inspection. A missing history creates no files. */
 export async function readHistory(directory: string): Promise<HistoryEntry[]> {
   try {
     return (await readEntries(await historyDirectory(directory, false))).reverse();
   } catch (error) {
-    if (missing(error)) return [];
+    if (isMissing(error)) return [];
     throw new HistoryError();
   }
 }
@@ -128,7 +101,6 @@ export async function appendHistory(
   options: { waitForLock?: boolean; limit?: number } = {}
 ): Promise<void> {
   let release: (() => Promise<void>) | undefined;
-  let temporary: string | undefined;
   try {
     const entry = validatedEntry(input);
     const path = await historyDirectory(directory, true);
@@ -149,23 +121,12 @@ export async function appendHistory(
     const entries = [...(await readEntries(path)), entry].slice(-limit);
     const contents = `${JSON.stringify({ schemaVersion: 1, entries })}\n`;
     if (Buffer.byteLength(contents, "utf8") > historyMaximumBytes) throw new HistoryError();
-    const temporaryFile = join(path, `.entries-${randomUUID()}.tmp`);
-    temporary = temporaryFile;
-    const file = await open(temporaryFile, "wx", 0o600);
-    try {
-      await file.writeFile(contents);
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    await retryWindowsFileOperation(async () => {
+    await writeFileAtomic(join(path, "entries.json"), contents, () => {
       if (compromised) throw new HistoryError();
-      await rename(temporaryFile, join(path, "entries.json"));
     });
   } catch {
     throw new HistoryError();
   } finally {
-    if (temporary) await rm(temporary, { force: true }).catch(() => undefined);
     // Preserve a committed result or the original failure; stale locks recover automatically.
     if (release) await release().catch(() => undefined);
   }

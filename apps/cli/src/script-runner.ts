@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { extname, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as Schema from "effect/Schema";
 import { BSON, type Document } from "mongodb";
+import { readBoundedFile } from "./files.js";
 import { encodeDocument, queryResultBytes } from "./mongodb-query.js";
 import { inputLimitBytes, QueryError } from "./query-input.js";
 import { protectScriptHandles } from "./script-membrane.js";
@@ -56,28 +56,8 @@ export function prepareScript(request: ScriptOperation): Schema.Json {
 async function source(path: string): Promise<{ path: string; hash: string }> {
   try {
     const canonical = await realpath(path);
-    const file = await open(
-      canonical,
-      constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NONBLOCK)
-    );
-    try {
-      const info = await file.stat();
-      if (!info.isFile() || info.size > scriptSourceBytes) throw unavailable();
-      const bytes = Buffer.alloc(scriptSourceBytes + 1);
-      let length = 0;
-      while (length < bytes.length) {
-        const { bytesRead } = await file.read(bytes, length, bytes.length - length, null);
-        if (!bytesRead) break;
-        length += bytesRead;
-      }
-      if (length > scriptSourceBytes) throw unavailable();
-      return {
-        path: canonical,
-        hash: createHash("sha256").update(bytes.subarray(0, length)).digest("hex"),
-      };
-    } finally {
-      await file.close();
-    }
+    const bytes = await readBoundedFile(canonical, scriptSourceBytes);
+    return { path: canonical, hash: createHash("sha256").update(bytes).digest("hex") };
   } catch {
     throw unavailable();
   }

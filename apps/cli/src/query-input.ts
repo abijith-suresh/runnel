@@ -1,8 +1,7 @@
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import { BSON, type Document } from "mongodb";
 import { type ErrorCode, errorRegistry } from "./error-codes.js";
+import { readBoundedFile, UnreadableFile } from "./files.js";
 
 export const inputLimitBytes = 256 * 1024;
 export class QueryError extends Error {
@@ -226,24 +225,12 @@ export async function readQueryInput(
       }
       bytes = Buffer.concat(chunks);
     } else {
-      const file = await open(
-        path,
-        constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NONBLOCK)
-      );
       try {
-        if (!(await file.stat()).isFile()) throw invalid();
-        const buffer = Buffer.alloc(inputLimitBytes + 1);
-        let length = 0;
-        while (length < buffer.length) {
-          signal?.throwIfAborted();
-          const { bytesRead } = await file.read(buffer, length, buffer.length - length, null);
-          if (!bytesRead) break;
-          length += bytesRead;
-        }
-        if (length > inputLimitBytes) throw oversized();
-        bytes = buffer.subarray(0, length);
-      } finally {
-        await file.close();
+        bytes = await readBoundedFile(path, inputLimitBytes, signal ? { signal } : {});
+      } catch (error) {
+        if (error instanceof UnreadableFile)
+          throw error.reason === "too-large" ? oversized() : invalid();
+        throw error;
       }
     }
     signal?.throwIfAborted();

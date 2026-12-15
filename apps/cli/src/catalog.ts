@@ -1,10 +1,8 @@
-import { constants } from "node:fs";
-import { type FileHandle, open } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { errorRegistry } from "./error-codes.js";
+import { isMissing, readBoundedFile, UnreadableFile } from "./files.js";
 
 const namePattern = /^[A-Za-z0-9_-]{1,64}$/;
 const databasePattern = /^[^\s/\\."$*<>:|?\0]{1,63}$/;
@@ -68,28 +66,6 @@ export const emptyCatalog = (): Catalog => ({
   environments: {},
 });
 
-export function catalogDirectory(
-  environment: NodeJS.ProcessEnv & {
-    RUNNEL_HOME?: string;
-    APPDATA?: string;
-    XDG_CONFIG_HOME?: string;
-  } = process.env,
-  platform: NodeJS.Platform = process.platform,
-  home: string = homedir()
-): string {
-  const override = environment.RUNNEL_HOME;
-  if (override !== undefined) {
-    if (!isAbsolute(override)) throw invalid();
-    return override;
-  }
-  const base = platform === "win32" ? environment.APPDATA : environment.XDG_CONFIG_HOME;
-  if (base !== undefined && !isAbsolute(base)) throw invalid();
-  return join(
-    base ?? (platform === "win32" ? join(home, "AppData", "Roaming") : join(home, ".config")),
-    "runnel"
-  );
-}
-
 export function decodeCatalog(input: unknown): Effect.Effect<Catalog, CatalogError> {
   return Effect.gen(function* () {
     if (
@@ -123,46 +99,23 @@ export function readCatalog(directory: string): Effect.Effect<Catalog, CatalogEr
   return Effect.gen(function* () {
     const input = yield* Effect.tryPromise({
       try: async () => {
-        let file: FileHandle;
+        let bytes: Buffer;
         try {
-          const flags =
-            process.platform === "win32"
-              ? constants.O_RDONLY
-              : constants.O_RDONLY | constants.O_NONBLOCK;
-          file = await open(join(directory, "catalog.json"), flags);
+          bytes = await readBoundedFile(join(directory, "catalog.json"), 1024 * 1024);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyCatalog();
+          if (isMissing(error)) return emptyCatalog();
           throw error;
         }
         try {
-          if (!(await file.stat()).isFile()) throw invalid();
-          // Bound memory even if another process replaces or grows the file.
-          const buffer = Buffer.alloc(1024 * 1024 + 1);
-          let length = 0;
-          while (length < buffer.length) {
-            const { bytesRead } = await file.read(buffer, length, buffer.length - length, null);
-            if (bytesRead === 0) break;
-            length += bytesRead;
-          }
-          if (length === buffer.length) throw invalid();
-          try {
-            // Keep any BOM so JSON.parse retains its existing rejection behavior.
-            const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-              buffer.subarray(0, length)
-            );
-            return JSON.parse(text) as unknown;
-          } catch {
-            throw invalid();
-          }
-        } finally {
-          await file.close();
+          // Keep any BOM so JSON.parse retains its existing rejection behavior.
+          const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+          return JSON.parse(text) as unknown;
+        } catch {
+          throw new UnreadableFile("unsafe");
         }
       },
       catch: (error): CatalogError =>
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "CatalogInvalid"
+        error instanceof UnreadableFile
           ? invalid()
           : { code: "CatalogUnavailable", message: "Cannot read the Runnel catalog." },
     });

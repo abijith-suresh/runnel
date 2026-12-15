@@ -9,7 +9,6 @@ import { readFrame } from "./daemon-frame.js";
 import { type DaemonDescriptor, type DaemonResponse, decodeCommand } from "./daemon-protocol.js";
 import {
   CorruptServerState,
-  packageVersion,
   privateDirectory,
   readDaemonState,
   removeDaemonState,
@@ -18,6 +17,7 @@ import {
   writeDaemonState,
 } from "./daemon-state.js";
 import { createOperationHistory } from "./history.js";
+import { packageVersion } from "./paths.js";
 import { createServerOperations } from "./server-operations.js";
 import { acquireServerOwnership } from "./server-ownership.js";
 import type { startManager } from "./ui-server.js";

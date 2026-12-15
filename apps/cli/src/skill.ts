@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { getAgentSkillPath } from "./agent-help.js";
-import { packageVersion, retryWindowsFileOperation } from "./daemon-state.js";
+import { retryWindowsFileOperation } from "./files.js";
+import { packageVersion } from "./paths.js";
 
 /** Pinned Vercel Skills CLI release used for every skill install/remove. */
 export const SKILLS_CLI_VERSION = "1.11.0";

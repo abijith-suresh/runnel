@@ -7,7 +7,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { catalogDirectory, decodeCatalog, emptyCatalog, readCatalog } from "../dist/catalog.js";
+import { decodeCatalog, emptyCatalog, readCatalog } from "../dist/catalog.js";
+import { catalogDirectory } from "../dist/paths.js";
 
 const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const fixture = () => ({

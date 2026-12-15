@@ -1,5 +1,5 @@
-import { catalogDirectory } from "./catalog.js";
 import { startDaemon } from "./daemon-server.js";
+import { catalogDirectory } from "./paths.js";
 import { instanceArgument } from "./server-process.js";
 
 // Internal detached entry point. Only the CLI client launches it.

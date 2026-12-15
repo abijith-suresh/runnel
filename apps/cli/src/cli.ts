@@ -1,14 +1,12 @@
 #!/usr/bin/env node
 
-import { readFileSync } from "node:fs";
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { agentGuideTopics } from "./agent-help.js";
 import type { DaemonResponse } from "./daemon-protocol.js";
 import { resultExitCode } from "./error-codes.js";
+import { catalogDirectory, invalidPathMessage, packageVersion } from "./paths.js";
 import type { QueryCommand, QueryValues } from "./query-command.js";
 import type { ScriptValues } from "./script-command.js";
-
-const invalidPathMessage = "Runnel configuration paths must be absolute.";
 
 const targetingHelp =
   "Omit -e, -c or -d only when there is exactly one choice at that level, counting only cached non-system databases for -d.";
@@ -402,10 +400,7 @@ async function runCommand(): Promise<number> {
       command === "skill" &&
       (skillAction === "install" || skillAction === "remove" || skillAction === "status")
     ) {
-      const [{ catalogDirectory }, skill] = await Promise.all([
-        import("./catalog.js"),
-        import("./skill.js"),
-      ]);
+      const skill = await import("./skill.js");
       let directory: string;
       try {
         directory = catalogDirectory();
@@ -496,11 +491,7 @@ async function runCommand(): Promise<number> {
     }
   }
   if (command === "update") {
-    const [{ catalogDirectory }, { runUpdate }, skill] = await Promise.all([
-      import("./catalog.js"),
-      import("./update.js"),
-      import("./skill.js"),
-    ]);
+    const [{ runUpdate }, skill] = await Promise.all([import("./update.js"), import("./skill.js")]);
     const channel =
       values.channel === "dev" || values.channel === "stable" ? values.channel : undefined;
     let directory: string;
@@ -526,7 +517,6 @@ async function runCommand(): Promise<number> {
     return exitCode;
   }
   if (command === "ui") {
-    const { catalogDirectory } = await import("./catalog.js");
     const { runManager } = await import("./ui.js");
     let directory: string;
     try {
@@ -538,10 +528,9 @@ async function runCommand(): Promise<number> {
     return runManager(directory, values.open);
   }
   if (command === "settings" || command === "config") {
-    const [Effect, Result, { catalogDirectory }, settings] = await Promise.all([
+    const [Effect, Result, settings] = await Promise.all([
       import("effect/Effect"),
       import("effect/Result"),
-      import("./catalog.js"),
       import("./settings.js"),
     ]);
     const parsedSetting = (value: string | undefined): unknown =>
@@ -594,7 +583,6 @@ async function runCommand(): Promise<number> {
     command === "add" ||
     command === "ls"
   ) {
-    const { catalogDirectory } = await import("./catalog.js");
     let result:
       | import("./management.js").ManagementResult<unknown>
       | Awaited<ReturnType<typeof import("./discovery.js").listCatalog>>;
@@ -663,10 +651,7 @@ async function runCommand(): Promise<number> {
     process.once("SIGINT", interrupt);
     process.once("SIGTERM", terminate);
     try {
-      const [{ catalogDirectory }, { runScriptCommand }] = await Promise.all([
-        import("./catalog.js"),
-        import("./script-command.js"),
-      ]);
+      const { runScriptCommand } = await import("./script-command.js");
       let result: DaemonResponse;
       try {
         result = await runScriptCommand(
@@ -694,8 +679,9 @@ async function runCommand(): Promise<number> {
     }
   }
   if (command === "history") {
-    const [{ catalogDirectory }, { readHistory, historyMaximumEntries, historyMaximumBytes }] =
-      await Promise.all([import("./catalog.js"), import("./history.js")]);
+    const { readHistory, historyMaximumEntries, historyMaximumBytes } = await import(
+      "./history.js"
+    );
     let directory: string;
     try {
       directory = catalogDirectory();
@@ -719,10 +705,7 @@ async function runCommand(): Promise<number> {
     }
   }
   if (command === "list" || command === "server" || definition?.operand === "collection") {
-    const [{ catalogDirectory }, { daemonCommand, executeWithDaemon }] = await Promise.all([
-      import("./catalog.js"),
-      import("./daemon-client.js"),
-    ]);
+    const { daemonCommand, executeWithDaemon } = await import("./daemon-client.js");
     let result: DaemonResponse | import("./export-command.js").ExportResponse;
     try {
       if (command === "server") {
@@ -768,13 +751,7 @@ async function runCommand(): Promise<number> {
     return resultExitCode(result);
   }
   try {
-    const manifest: { version?: unknown } = JSON.parse(
-      readFileSync(new URL("../package.json", import.meta.url), "utf8")
-    );
-    if (typeof manifest.version !== "string" || !manifest.version) {
-      throw new Error("Missing package version");
-    }
-    process.stdout.write(`${manifest.version}\n`);
+    process.stdout.write(`${packageVersion()}\n`);
     return 0;
   } catch {
     process.stderr.write("Cannot read Runnel package version.\n");
@@ -792,10 +769,7 @@ async function main(): Promise<number> {
   const status = await runCommand();
   if (status === 0) {
     try {
-      const [{ catalogDirectory }, { maybePromptForSkillInstall }] = await Promise.all([
-        import("./catalog.js"),
-        import("./skill.js"),
-      ]);
+      const { maybePromptForSkillInstall } = await import("./skill.js");
       await maybePromptForSkillInstall(catalogDirectory());
     } catch {
       // A missing or invalid config path, or a failed prompt, is silent here.

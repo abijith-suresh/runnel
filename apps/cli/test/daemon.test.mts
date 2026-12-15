@@ -14,13 +14,13 @@ import { readFrame } from "../dist/daemon-frame.js";
 import type { DaemonDescriptor, DaemonResponse } from "../dist/daemon-protocol.js";
 import { startDaemon } from "../dist/daemon-server.js";
 import {
-  packageVersion,
   privateDirectory,
   readDaemonState,
   runtimeDirectory,
   socketPath,
   writeDaemonState,
 } from "../dist/daemon-state.js";
+import { packageVersion } from "../dist/paths.js";
 import { instanceArgument, serverProcessGone } from "../dist/server-process.js";
 
 const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));

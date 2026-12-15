@@ -7,8 +7,6 @@ import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  SKILLS_CLI_TIMEOUT_MS,
-  SKILLS_CLI_VERSION,
   executableInvocation,
   getSkillStatus,
   installSkill,
@@ -16,6 +14,8 @@ import {
   readLastSelectedAgents,
   readSkillPreference,
   runInvocationCapture,
+  SKILLS_CLI_TIMEOUT_MS,
+  SKILLS_CLI_VERSION,
   shouldPromptForSkillInstall,
   skillCopyMatchesBundled,
   skillInstallArgs,
@@ -25,17 +25,17 @@ import {
   writeSkillPreference,
 } from "../dist/skill.js";
 import {
-  NPM_INSTALL_TIMEOUT_MS,
-  NPM_VIEW_TIMEOUT_MS,
-  VERIFY_TIMEOUT_MS,
   assessUpdateTarget,
   channelDistTag,
   compareVersions,
   inferUpdateChannel,
   isGlobalNpmInstall,
   isPlaceholderVersion,
+  NPM_INSTALL_TIMEOUT_MS,
+  NPM_VIEW_TIMEOUT_MS,
   runUpdate,
   updateEntryInvocation,
+  VERIFY_TIMEOUT_MS,
 } from "../dist/update.js";
 
 const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -1000,7 +1000,7 @@ test("update --json keeps npm install noise off stdout", async (t) => {
     timeout: 30000,
   });
   assert.equal(ran.status, 0, ran.stderr);
-  assert.match(ran.stdout, /RESULT:.*\"ok\":true/);
+  assert.match(ran.stdout, /RESULT:.*"ok":true/);
   assert.doesNotMatch(ran.stdout, /npm-install-noise/);
 });
 

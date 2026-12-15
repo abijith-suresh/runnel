@@ -15,10 +15,10 @@ import {
 import {
   CorruptServerState,
   daemonStateError,
-  packageVersion,
   readDaemonState,
   serverLockHeld,
 } from "./daemon-state.js";
+import { packageVersion } from "./paths.js";
 import {
   forceServer,
   instanceArgument,
