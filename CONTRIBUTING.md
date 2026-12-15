@@ -189,6 +189,16 @@ publishing through GitHub OIDC. See the [npm trusted publishing docs](https://do
   Merge that PR to publish the new version under `latest` and create a GitHub
   Release tagged `v<version>`. The first Version Packages PR targets `1.0.0`.
 
+Dev runs coalesce in their own `dev-build` concurrency group: a running dev
+build always finishes, and newer pushes replace any queued run instead of
+building every intermediate merge, while the stable `release` job keeps its
+queued `publish` group so every push still runs it in order. A final
+`failure-issue` job tracks dev-build outages in a single `Dev build is failing
+on main` issue (assigned to the repository owner under the `dev-build-failed`
+label), commenting on repeat failures and closing it on the next run that
+publishes a dev build; skipped, cancelled, or no-op runs neither open nor close
+the issue.
+
 Before opening the first Version Packages PR, enable **Allow GitHub Actions to
 create and approve pull requests** under Settings → Actions → General →
 Workflow permissions. If the generated PR shows **Approve workflows to run**,
