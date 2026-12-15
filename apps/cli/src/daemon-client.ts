@@ -275,6 +275,16 @@ export async function daemonCommand(
   }
 }
 
+/** Start the server on demand when stopped (the same path normal commands use). */
+export async function ensureDaemon(directory: string): Promise<boolean> {
+  try {
+    const ready = await readyDaemon(directory);
+    return !("ok" in ready) || ready.ok === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function managerLink(directory: string): Promise<DaemonResponse> {
   try {
     return await submit(directory, { action: "ui" });

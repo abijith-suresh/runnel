@@ -59,7 +59,11 @@ run it.
 
 `runnel <command> --help` lists exact flags. `runnel guide <topic>` prints
 one section of this file: `query`, `scripts`, `errors`, `management` or `all`.
-`runnel skill path` prints where this file is installed.
+`runnel skill path` prints where this file is installed. `runnel skill install`
+installs it for the coding agents the user picks there (and `runnel skill status`
+reports them);
+`runnel update` updates the CLI and refreshes an installed skill. You should
+not need `--help` for everyday work: the commands and flags above are complete.
 
 ## Query
 
@@ -250,12 +254,18 @@ runnel history                               # recent operations, newest first
 runnel config                                # catalog and settings, no credentials
 runnel server status
 runnel server stop                           # --force if it hangs
+runnel skill status                          # add --json for machine output
+runnel skill install                         # install this skill for the agents you pick
+runnel update --check                        # report an available update; add --channel dev|stable to pick one
 ```
 
 Database commands and `runnel ui` start the background server on demand. It
 holds the connection pools and stops itself after 30 idle minutes. You never
 need to start it. After an upgrade or a crash the next command starts a fresh
-one.
+one. `runnel update` (only when the user asks) stops the server, installs the
+exact new release, verifies the new binary and refreshes an installed skill.
+Ask the user before running `runnel update` or `runnel skill remove`; both
+change their setup, and removal also forgets which agents had the skill.
 
 `RUNNEL_HOME`, set to an absolute path, points Runnel at a separate catalog.
 Run `runnel server stop` before switching it.

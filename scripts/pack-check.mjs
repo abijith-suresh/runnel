@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { installLocal, packageDirectory, packageName, readManifest } from "./local-install.mjs";
@@ -186,6 +186,84 @@ try {
   assert.equal(guide.stderr, "");
   assert.match(guide.stdout, /^## Scripts\r?\n/);
   assert(skillText.includes(guide.stdout.trimEnd()));
+  if (process.platform === "win32") {
+    // Windows installed-package smoke: the real pinned Skills CLI installs and
+    // removes the skill against a temp HOME (non-interactive via the stored
+    // codex agent), and one update check runs against a stubbed npm.
+    const smokeHome = join(temporary, "skill-smoke-home");
+    const smokeConfig = join(temporary, "skill-smoke-config");
+    mkdirSync(smokeHome, { recursive: true });
+    mkdirSync(smokeConfig, { recursive: true });
+    writeFileSync(
+      join(smokeConfig, "preferences.json"),
+      JSON.stringify({
+        skill: {
+          choice: "declined",
+          version: manifest.version,
+          at: new Date().toISOString(),
+          agents: ["codex"],
+        },
+      })
+    );
+    const smokeEnv = {
+      ...process.env,
+      HOME: smokeHome,
+      USERPROFILE: smokeHome,
+      RUNNEL_HOME: smokeConfig,
+    };
+    const smokeCli = (args) =>
+      spawnSync(process.execPath, [executable, ...args], {
+        cwd: temporary,
+        env: smokeEnv,
+        encoding: "utf8",
+        timeout: 180000,
+      });
+    const smokeInstall = smokeCli(["skill", "install"]);
+    assert.equal(smokeInstall.status, 0, smokeInstall.stdout + smokeInstall.stderr);
+    const smokeStatus = smokeCli(["skill", "status", "--json"]);
+    assert.equal(smokeStatus.status, 0, smokeStatus.stdout + smokeStatus.stderr);
+    const smokeData = JSON.parse(smokeStatus.stdout);
+    assert.equal(smokeData.installed, true);
+    // The seeded codex pick was replayed, but the lock field did not change
+    // during this run, so no agents are recorded (see skill status semantics).
+    assert.deepEqual(smokeData.agents, []);
+    const smokeRemove = smokeCli(["skill", "remove"]);
+    assert.equal(smokeRemove.status, 0, smokeRemove.stdout + smokeRemove.stderr);
+    assert.equal(JSON.parse(smokeCli(["skill", "status", "--json"]).stdout).installed, false);
+
+    const stubDir = join(temporary, "update-stub-bin");
+    mkdirSync(stubDir, { recursive: true });
+    writeFileSync(
+      join(stubDir, "npm-stub.mjs"),
+      [
+        "const args = process.argv.slice(2);",
+        'if (args[0] === "view") { process.stdout.write("9.9.9\\n"); process.exit(0); }',
+        'if (args[0] === "root") { process.stdout.write(process.env.FAKE_GLOBAL_ROOT + "\\n"); process.exit(0); }',
+        "process.exit(1);",
+        "",
+      ].join("\n")
+    );
+    writeFileSync(
+      join(stubDir, "npm.cmd"),
+      `@echo off\r\n"${process.execPath}" "${join(stubDir, "npm-stub.mjs")}" %*\r\n`
+    );
+    const stubPath = `${stubDir}${delimiter}${process.env.PATH ?? ""}`;
+    const updateCheck = spawnSync(process.execPath, [executable, "update", "--check", "--json"], {
+      cwd: temporary,
+      env: {
+        ...smokeEnv,
+        PATH: stubPath,
+        Path: stubPath,
+        FAKE_GLOBAL_ROOT: join(temporary, "smoke-global"),
+      },
+      encoding: "utf8",
+      timeout: 60000,
+    });
+    assert.equal(updateCheck.status, 0, updateCheck.stdout + updateCheck.stderr);
+    const updateData = JSON.parse(updateCheck.stdout);
+    assert.equal(updateData.to, "9.9.9");
+    assert.equal(updateData.updateAvailable, true);
+  }
   const cli = offline(["--help"]);
   assert.equal(cli.status, 0, cli.stderr);
   assert.equal(cli.stderr, "");
