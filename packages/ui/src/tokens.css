@@ -59,6 +59,13 @@
   --rn-warning: light-dark(#a46400, #e9a23b);
   --rn-warning-soft: light-dark(rgb(164 100 0 / 0.1), rgb(233 162 59 / 0.12));
 
+  /* Code: JSON keys, strings, numbers and literals, and $-prefixed type keys. Each is at least
+     4.5:1 on bg, surface, raised and hover in both themes. */
+  --rn-code-key: light-dark(#1d5fb8, #7cb3f5);
+  --rn-code-string: light-dark(#16773a, #7dd49a);
+  --rn-code-number: light-dark(#a34a00, #eea25f);
+  --rn-code-type: light-dark(#8137b0, #c89cf0);
+
   --rn-shadow-popover:
     0 0 0 1px var(--rn-line), 0 8px 24px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.5));
   --rn-shadow-dialog:
@@ -97,6 +104,7 @@
   --rn-row: 2.5rem; /* 40px: table and list rows */
   --rn-topbar: 3rem; /* 48px: the top bar on narrow screens */
   --rn-sidebar: 14rem; /* 224px */
+  --rn-rail: calc(3rem + 1px); /* the collapsed sidebar: 48px and its border */
 
   --rn-radius-sm: 4px;
   --rn-radius: 6px;

@@ -182,12 +182,35 @@ const wrapper = (value: unknown): boolean => {
     wrapper((value as Record<string, unknown>)[keys[0]])
   );
 };
-const inline = (value: unknown): string =>
-  value !== null && typeof value === "object"
-    ? Object.entries(value)
-        .map(([k, v]) => `{ ${JSON.stringify(k)}: ${inline(v)} }`)
-        .join("")
-    : JSON.stringify(value);
+
+/**
+ * A display token. The kinds colour keys, $-prefixed type keys ({ "$oid": … }), strings,
+ * numbers and literals; "plain" is punctuation and whitespace. The tokens joined are the text
+ * that is shown and copied.
+ */
+type Kind = "key" | "type" | "string" | "number" | "literal" | "plain";
+type Token = [kind: Kind, text: string];
+
+const scalar = (value: unknown): Token => [
+  typeof value === "string" ? "string" : typeof value === "number" ? "number" : "literal",
+  JSON.stringify(value),
+];
+const label = (name: string): Token => [
+  name.startsWith("$") ? "type" : "key",
+  JSON.stringify(name),
+];
+
+const inline = (value: unknown, out: Token[]) => {
+  if (value === null || typeof value !== "object") {
+    out.push(scalar(value));
+    return;
+  }
+  for (const [k, v] of Object.entries(value)) {
+    out.push(["plain", "{ "], label(k), ["plain", ": "]);
+    inline(v, out);
+    out.push(["plain", " }"]);
+  }
+};
 
 const safe = (text: string) => {
   const n = Number(text);
@@ -222,18 +245,52 @@ function relaxed(value: unknown): unknown {
 }
 
 /** Indented EJSON, with type wrappers kept on their value's line. */
-function ejson(value: unknown, depth = 0): string {
-  if (wrapper(value)) return inline(value);
+function ejson(value: unknown, out: Token[] = [], depth = 0): Token[] {
+  if (wrapper(value)) {
+    inline(value, out);
+    return out;
+  }
   const pad = "  ".repeat(depth + 1);
   const end = "  ".repeat(depth);
-  if (Array.isArray(value))
-    return value.length
-      ? `[\n${value.map((item) => pad + ejson(item, depth + 1)).join(",\n")}\n${end}]`
-      : "[]";
+  const array = Array.isArray(value);
   const entries = Object.entries(value as Record<string, unknown>);
-  return entries.length
-    ? `{\n${entries.map(([k, v]) => `${pad}${JSON.stringify(k)}: ${ejson(v, depth + 1)}`).join(",\n")}\n${end}}`
-    : "{}";
+  if (entries.length === 0) {
+    out.push(["plain", array ? "[]" : "{}"]);
+    return out;
+  }
+  out.push(["plain", array ? "[\n" : "{\n"]);
+  entries.forEach(([k, v], i) => {
+    out.push(["plain", i === 0 ? pad : `,\n${pad}`]);
+    if (!array) out.push(label(k), ["plain", ": "]);
+    ejson(v, out, depth + 1);
+  });
+  out.push(["plain", `\n${end}${array ? "]" : "}"}`]);
+  return out;
+}
+
+const tone: Record<Kind, string | undefined> = {
+  key: "text-code-key",
+  type: "text-code-type",
+  string: "text-code-string",
+  number: "text-code-number",
+  literal: "text-code-number",
+  plain: undefined,
+};
+/** Past this many tokens a document shows as plain text, so a huge page stays light. */
+const highlightLimit = 10_000;
+
+/** The tokens as text nodes, coloured by kind; never parsed as markup. */
+function Highlighted(props: { tokens: Token[] }) {
+  return (
+    <Show
+      when={props.tokens.length <= highlightLimit}
+      fallback={<span class="text-fg">{props.tokens.map((t) => t[1]).join("")}</span>}
+    >
+      {props.tokens.map(([kind, text]) =>
+        kind === "plain" ? text : <span class={tone[kind]}>{text}</span>
+      )}
+    </Show>
+  );
 }
 const kib = (bytes: number) => `${Math.round(bytes / 1024)} KiB`;
 
@@ -308,11 +365,12 @@ function Documents(props: { result: Extract<Result, { kind: "find" }> }) {
         <ol aria-label="Documents" class="flex flex-col">
           <For each={documents()}>
             {(document, i) => {
-              const text = ejson(relaxed(document));
+              const tokens = ejson(relaxed(document));
+              const text = tokens.map((t) => t[1]).join("");
               return (
                 <li class={`group relative border-b border-line last:border-b-0 ${enter(i())}`}>
-                  <pre class="overflow-x-auto py-3 pr-12 pl-4 font-mono text-[0.8rem] leading-5 text-fg max-md:wrap-anywhere max-md:whitespace-pre-wrap">
-                    {text}
+                  <pre class="overflow-x-auto py-3 pr-12 pl-4 font-mono text-[0.8rem] leading-5 text-fg-muted max-md:wrap-anywhere max-md:whitespace-pre-wrap">
+                    <Highlighted tokens={tokens} />
                   </pre>
                   <CopyButton
                     text={() => text}
@@ -557,60 +615,63 @@ export function Browse() {
           }
         >
           <Panel class={`grid md:grid-cols-[14rem_minmax(0,1fr)] ${enter(1)}`}>
-            <nav
-              aria-label="Collections"
-              class="max-h-64 overflow-y-auto border-b border-line py-1 md:max-h-[calc(100dvh-12rem)] md:border-r md:border-b-0"
-            >
-              <Show
-                when={(collections() ?? []).length > 0}
-                fallback={
-                  <Show
-                    when={collections() !== null}
-                    fallback={
-                      <Show when={busy()}>
-                        <div aria-hidden="true" class="flex flex-col gap-px px-1">
-                          <For each={[0.7, 0.5, 0.6]}>
-                            {(width) => (
-                              <div class="flex h-8 items-center px-3">
-                                <span
-                                  class="rn-skeleton h-3"
-                                  style={{ width: `${width * 100}%` }}
-                                />
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
-                    }
-                  >
-                    <p class={`px-4 py-3 text-sm text-fg-subtle ${enter(0)}`}>
-                      No collections in this database
-                    </p>
-                  </Show>
-                }
+            {/* The divider sits on this wrapper so it runs the panel's full height. */}
+            <div class="border-b border-line md:border-r md:border-b-0">
+              <nav
+                aria-label="Collections"
+                class="max-h-64 overflow-y-auto py-1 md:max-h-[calc(100dvh-12rem)]"
               >
-                <ul class="relative flex flex-col gap-px px-1">
-                  <ListIndicator
-                    index={(collections() ?? []).indexOf(collection() ?? "")}
-                    class="inset-x-1"
-                  />
-                  <For each={collections() ?? []}>
-                    {(name, i) => (
-                      <li class={enter(i())}>
-                        <button
-                          type="button"
-                          aria-current={collection() === name ? "true" : undefined}
-                          class="relative flex h-8 w-full cursor-pointer items-center rounded-md px-3 text-left font-mono text-[0.8rem] text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=true]:text-fg"
-                          onClick={() => chooseCollection(name)}
-                        >
-                          <span class="truncate">{name}</span>
-                        </button>
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              </Show>
-            </nav>
+                <Show
+                  when={(collections() ?? []).length > 0}
+                  fallback={
+                    <Show
+                      when={collections() !== null}
+                      fallback={
+                        <Show when={busy()}>
+                          <div aria-hidden="true" class="flex flex-col gap-px px-1">
+                            <For each={[0.7, 0.5, 0.6]}>
+                              {(width) => (
+                                <div class="flex h-8 items-center px-3">
+                                  <span
+                                    class="rn-skeleton h-3"
+                                    style={{ width: `${width * 100}%` }}
+                                  />
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                      }
+                    >
+                      <p class={`px-4 py-3 text-sm text-fg-subtle ${enter(0)}`}>
+                        No collections in this database
+                      </p>
+                    </Show>
+                  }
+                >
+                  <ul class="relative flex flex-col gap-px px-1">
+                    <ListIndicator
+                      index={(collections() ?? []).indexOf(collection() ?? "")}
+                      class="inset-x-1"
+                    />
+                    <For each={collections() ?? []}>
+                      {(name, i) => (
+                        <li class={enter(i())}>
+                          <button
+                            type="button"
+                            aria-current={collection() === name ? "true" : undefined}
+                            class="relative flex h-8 w-full cursor-pointer items-center rounded-md px-3 text-left font-mono text-[0.8rem] text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=true]:text-fg"
+                            onClick={() => chooseCollection(name)}
+                          >
+                            <span class="truncate">{name}</span>
+                          </button>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
+              </nav>
+            </div>
             {/* Dims stale results only once a load has taken 200 ms, like the skeleton. */}
             <div
               class={cn(

@@ -40,8 +40,30 @@ function syntheticCollections() {
     { _id: "oversized", body: "x".repeat(600 * 1024) },
     { _id: "small", body: `${"abcdefghij".repeat(20)}-body-end`, nested },
   ];
+  // Every value kind the viewer colours, and text that must never render as markup.
+  const invoices = [
+    {
+      _id: new BSON.ObjectId("65a1f00000000000000000ff"),
+      number: "INV-0001",
+      note: 'Quoted "text", a \\ backslash and <b>not markup</b>',
+      total: new BSON.Decimal128("1499.99"),
+      ledger: BSON.Long.fromString("9007199254740993"),
+      ratio: new BSON.Double(0.25),
+      paid: true,
+      voidedAt: null,
+      checksum: new BSON.Binary(Buffer.from("runnel"), 0),
+      lines: [{ sku: "seat", qty: new BSON.Int32(3), tags: [] }],
+      meta: {},
+    },
+  ];
   const documents = (name) =>
-    name === "customers" ? customers : name === "attachments" ? attachments : [];
+    name === "customers"
+      ? customers
+      : name === "attachments"
+        ? attachments
+        : name === "invoices"
+          ? invoices
+          : [];
   const cursor = (items) => ({
     async *[Symbol.asyncIterator]() {
       yield* items;
