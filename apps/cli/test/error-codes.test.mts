@@ -29,6 +29,5 @@ test("every CLI and server error code is registered", async () => {
   for (const [code, file] of codes) {
     assert(isErrorCode(code), `${file} emits unregistered code ${code}`);
     assert(errorRegistry[code].message.trim(), `${code} needs a default message`);
-    assert([0, 1].includes(errorRegistry[code].exitCode));
   }
 });

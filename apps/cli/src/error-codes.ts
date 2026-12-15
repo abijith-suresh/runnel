@@ -1,6 +1,6 @@
-const diagnostic = (message: string) => ({ message, exitCode: 1 });
+const diagnostic = (message: string) => ({ message });
 
-/** Default diagnostics and CLI exit status for application error and warning codes. */
+/** Default diagnostics for application error and warning codes. Every error exits with status 1. */
 export const errorRegistry = {
   AuthenticationFailed: diagnostic("The database rejected the configured credentials."),
   Busy: diagnostic("The manager is busy. Refresh before making another change."),
@@ -144,8 +144,4 @@ export function isErrorCode(code: string): code is ErrorCode {
 
 export function registeredErrorCode(code: string): ErrorCode {
   return isErrorCode(code) ? code : "OperationFailed";
-}
-
-export function resultExitCode(result: { ok: boolean; error?: { code: string } }): number {
-  return result.ok ? 0 : errorRegistry[registeredErrorCode(result.error?.code ?? "")].exitCode;
 }
