@@ -1,6 +1,6 @@
 {
   "name": "@abijith-suresh/runnel",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Let coding agents query MongoDB by name while you manage connections locally.",
   "type": "module",
   "license": "MIT",
