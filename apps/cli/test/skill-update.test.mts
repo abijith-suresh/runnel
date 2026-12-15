@@ -2,41 +2,26 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { getAgentSkillPath } from "../dist/agent-help.js";
 import {
-  executableInvocation,
   getSkillStatus,
   installSkill,
   maybePromptForSkillInstall,
-  readLastSelectedAgents,
+  readSkillLockSnapshot,
   readSkillPreference,
-  runInvocationCapture,
-  SKILLS_CLI_TIMEOUT_MS,
-  SKILLS_CLI_VERSION,
   shouldPromptForSkillInstall,
-  skillCopyMatchesBundled,
   skillInstallArgs,
   skillLockPath,
   skillRemoveArgs,
-  windowsNpmScriptPath,
+  skillsCliVersion,
   writeSkillPreference,
 } from "../dist/skill.js";
-import {
-  assessUpdateTarget,
-  channelDistTag,
-  compareVersions,
-  inferUpdateChannel,
-  isGlobalNpmInstall,
-  isPlaceholderVersion,
-  NPM_INSTALL_TIMEOUT_MS,
-  NPM_VIEW_TIMEOUT_MS,
-  runUpdate,
-  updateEntryInvocation,
-  VERIFY_TIMEOUT_MS,
-} from "../dist/update.js";
+import { npmInvocation, run } from "../dist/subprocess.js";
+import { compareVersions, isPlaceholderVersion, runUpdate } from "../dist/update.js";
 
 const executable = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const manifestVersion = (
@@ -244,10 +229,8 @@ test("prompt gating covers TTY, CI, --json, help, version, env var, stored prefe
     env: {} as NodeJS.ProcessEnv,
     stdinIsTTY: true,
     stdoutIsTTY: true,
-    hasStoredPreference: false,
   };
   assert.equal(shouldPromptForSkillInstall(base), true);
-  assert.equal(shouldPromptForSkillInstall({ ...base, hasStoredPreference: true }), false);
   assert.equal(shouldPromptForSkillInstall({ ...base, stdinIsTTY: false }), false);
   assert.equal(shouldPromptForSkillInstall({ ...base, stdoutIsTTY: false }), false);
   assert.equal(shouldPromptForSkillInstall({ ...base, env: { CI: "true" } }), false);
@@ -299,101 +282,63 @@ test("prompt gating covers TTY, CI, --json, help, version, env var, stored prefe
   assert.equal(shouldPromptForSkillInstall({ ...base, args: [] }), false);
 });
 
-test("channel inference, dist tags and version ordering", () => {
-  assert.equal(inferUpdateChannel("1.2.3"), "stable");
-  assert.equal(inferUpdateChannel("1.3.0-dev.20261215.1"), "dev");
-  assert.equal(inferUpdateChannel("0.0.0-dev.0"), "dev");
-  assert.equal(channelDistTag("stable"), "latest");
-  assert.equal(channelDistTag("dev"), "dev");
+test("version ordering and placeholders", () => {
   assert.equal(compareVersions("1.0.0-dev.2", "1.0.0-dev.10"), -1);
   assert.equal(compareVersions("1.0.0", "1.0.0-dev.1"), 1);
+  assert.equal(compareVersions("1.0.0-dev.1", "1.0.0"), -1);
+  assert.equal(compareVersions("1.0.0-alpha", "1.0.0-1"), 1);
   assert.equal(compareVersions("2.0.0", "10.0.0"), -1);
   assert.equal(compareVersions("1.2.3", "1.2.3"), 0);
-});
-
-test("placeholder and downgrade refusal, with explicit-channel escape", () => {
   assert.equal(isPlaceholderVersion("0.0.0"), true);
   assert.equal(isPlaceholderVersion("0.0.0-dev.1"), true);
   assert.equal(isPlaceholderVersion("0.0.1"), false);
   assert.equal(isPlaceholderVersion("1.0.0-0"), false);
-  assert.deepEqual(
-    assessUpdateTarget({
-      installedVersion: "1.0.0",
-      targetVersion: "0.0.0-dev.1",
-      explicitChannel: true,
-    }),
-    {
-      kind: "refuse",
-      code: "no-stable-release",
-      message: "Refusing to update: 0.0.0-dev.1 is a placeholder build, not a release.",
-    }
-  );
-  const downgrade = assessUpdateTarget({
-    installedVersion: "2.0.0",
-    targetVersion: "1.0.0",
-    explicitChannel: false,
-  });
-  assert.equal(downgrade.kind, "refuse");
-  if (downgrade.kind === "refuse") assert.equal(downgrade.code, "downgrade");
-  assert.deepEqual(
-    assessUpdateTarget({
-      installedVersion: "2.0.0",
-      targetVersion: "1.0.0",
-      explicitChannel: true,
-    }),
-    { kind: "update" }
-  );
-  assert.deepEqual(
-    assessUpdateTarget({
-      installedVersion: "1.0.0",
-      targetVersion: "1.0.0",
-      explicitChannel: false,
-    }),
-    { kind: "up-to-date" }
-  );
 });
 
-test("install-method detection and Windows npm invocation", () => {
-  const root = join(tmpdir(), "global-root");
-  assert.equal(isGlobalNpmInstall(join(root, "@abijith-suresh", "runnel"), root), true);
-  assert.equal(isGlobalNpmInstall(join(tmpdir(), "checkout", "apps", "cli"), root), false);
-  assert.equal(isGlobalNpmInstall(join(root, "runnel-cache"), root), false);
-  // Windows fallback: no shim/script anywhere -> npm.cmd with a shell.
+test("npm invocation never interpolates through a shell unless Windows has no npm script", () => {
+  assert.deepEqual(npmInvocation("npm", ["root", "-g"], "linux"), {
+    command: "npm",
+    args: ["root", "-g"],
+    shell: false,
+  });
+  // No npm.cmd on PATH and no npm script next to node: fall back to npm.cmd through a shell.
   assert.deepEqual(
-    executableInvocation("npm", ["install", "-g", "x@1.0.0"], "win32", {
-      env: { PATH: "" },
-      execPath: join(tmpdir(), "runnel-no-node", "node.exe"),
-    }),
+    npmInvocation(
+      "npm",
+      ["install", "-g", "x@1.0.0"],
+      "win32",
+      { PATH: "" },
+      join(tmpdir(), "runnel-no-node", "node.exe")
+    ),
     { command: "npm.cmd", args: ["install", "-g", "x@1.0.0"], shell: true }
   );
-  // Windows preferred: node's own npm/npx entry script next to the shim, even
-  // when the path contains spaces (no shell involved).
+  // Node's own npx script next to the npx.cmd on PATH, even under a path with spaces.
   const spacedParent = mkdtempSync(join(tmpdir(), "runnel-spaced-"));
   try {
     const spaced = join(spacedParent, "John Doe");
     const script = join(spaced, "node_modules", "npm", "bin", "npx-cli.js");
-    mkdirSync(join(spaced, "node_modules", "npm", "bin"), { recursive: true });
+    mkdirSync(dirname(script), { recursive: true });
     writeFileSync(join(spaced, "npx.cmd"), "@echo off\r\n");
     writeFileSync(script, "");
-    assert.equal(windowsNpmScriptPath("npx", [spaced], join(spaced, "node.exe")), script);
     assert.deepEqual(
-      executableInvocation("npx", ["--yes", "skills@1"], "win32", {
-        env: { PATH: spaced },
-        execPath: join(spaced, "node.exe"),
-      }),
+      npmInvocation(
+        "npx",
+        ["--yes", "skills@1"],
+        "win32",
+        { PATH: spaced },
+        join(spaced, "node.exe")
+      ),
       { command: join(spaced, "node.exe"), args: [script, "--yes", "skills@1"], shell: false }
     );
   } finally {
     rmSync(spacedParent, { recursive: true, force: true });
   }
-  assert.deepEqual(executableInvocation("npm", ["root", "-g"], "linux"), {
-    command: "npm",
-    args: ["root", "-g"],
-    shell: false,
-  });
+});
+
+test("skill install and remove arguments", () => {
   const base = [
     "--yes",
-    `skills@${SKILLS_CLI_VERSION}`,
+    `skills@${skillsCliVersion}`,
     "add",
     "/abs/skills/runnel",
     "-g",
@@ -423,34 +368,26 @@ test("install-method detection and Windows npm invocation", () => {
   );
   assert.deepEqual(skillRemoveArgs(), [
     "--yes",
-    `skills@${SKILLS_CLI_VERSION}`,
+    `skills@${skillsCliVersion}`,
     "remove",
     "runnel",
     "-g",
     "-y",
     "--no-telemetry",
   ]);
-  assert.equal(NPM_VIEW_TIMEOUT_MS, 120_000);
-  assert.equal(NPM_INSTALL_TIMEOUT_MS, 600_000);
-  assert.equal(VERIFY_TIMEOUT_MS, 60_000);
-  assert.equal(SKILLS_CLI_TIMEOUT_MS, 300_000);
 });
 
 test("subprocess timeout terminates a hung child", async () => {
   const started = Date.now();
-  const result = await runInvocationCapture(
-    {
-      command: process.execPath,
-      args: ["-e", "setTimeout(() => {}, 60000)"],
-      shell: false,
-    },
-    { timeoutMs: 150, killGraceMs: 200 }
+  const result = await run(
+    { command: process.execPath, args: ["-e", "setTimeout(() => {}, 60000)"], shell: false },
+    { timeoutMs: 150 }
   );
   assert.equal(result.code, 124);
   assert.ok(Date.now() - started < 10000, "hung child was not terminated promptly");
 });
 
-test("skill lock path follows skills@1.11.0 and lastSelectedAgents round-trips", async (t) => {
+test("skill lock path follows skills@1.11.0 and lastSelectedAgents is read", async (t) => {
   const environment = stubEnvironment(t);
   const xdgState = join(environment.parent, "state");
   assert.equal(
@@ -466,11 +403,11 @@ test("skill lock path follows skills@1.11.0 and lastSelectedAgents round-trips",
     join(xdgState, "skills", ".skill-lock.json"),
     JSON.stringify({ version: 3, skills: {}, lastSelectedAgents: ["codex", "claude-code"] })
   );
-  assert.deepEqual(await readLastSelectedAgents({ XDG_STATE_HOME: xdgState }), [
+  assert.deepEqual((await readSkillLockSnapshot({ XDG_STATE_HOME: xdgState })).agents, [
     "codex",
     "claude-code",
   ]);
-  assert.equal(await readLastSelectedAgents({ HOME: environment.fakeHome }), null);
+  assert.deepEqual((await readSkillLockSnapshot({ HOME: environment.fakeHome })).agents, []);
 });
 
 test("status reflects files on disk: byte-compare against the bundled copy", async (t) => {
@@ -484,14 +421,12 @@ test("status reflects files on disk: byte-compare against the bundled copy", asy
   assert.deepEqual(stale.agents, ["codex"]);
 
   const { cpSync } = await import("node:fs");
-  const { bundledSkillDirectory } = await import("../dist/skill.js");
-  cpSync(bundledSkillDirectory(), join(environment.fakeHome, ".agents", "skills", "runnel"), {
+  cpSync(dirname(getAgentSkillPath()), join(environment.fakeHome, ".agents", "skills", "runnel"), {
     recursive: true,
   });
   const fresh = await getSkillStatus(environment.configHome, environment.fakeHome);
   assert.equal(fresh.installed, true);
   assert.equal(fresh.matchesBundled, true);
-  assert.equal(await skillCopyMatchesBundled(environment.fakeHome), true);
 
   writeFileSync(
     join(environment.fakeHome, ".agents", "skills", "runnel", "SKILL.md"),
@@ -568,15 +503,19 @@ test("re-sorted lock entry on confirm-cancel is not landed; a real change is", a
 });
 
 test("Windows .cmd fallback rejects whitespace args with a clear error; spawn throws resolve", async () => {
-  const rejected = await runInvocationCapture(
-    executableInvocation("npm", ["install", "-g", "bad arg"], "win32", {
-      env: { PATH: "" },
-      execPath: join(tmpdir(), "runnel-no-node", "node.exe"),
-    })
+  const rejected = await run(
+    npmInvocation(
+      "npm",
+      ["install", "-g", "bad arg"],
+      "win32",
+      { PATH: "" },
+      join(tmpdir(), "runnel-no-node", "node.exe")
+    ),
+    { timeoutMs: 1000 }
   );
   assert.equal(rejected.code, 1);
   assert.match(rejected.stderr, /Refusing to run through a shell/);
-  const spawned = await runInvocationCapture({ command: "", args: [], shell: false });
+  const spawned = await run({ command: "", args: [], shell: false }, { timeoutMs: 1000 });
   assert.equal(spawned.code, 1);
 });
 
@@ -603,7 +542,7 @@ test("skill installs, reports status, removes, and stores preference in the conf
   assert.match(
     logAfterInstall,
     new RegExp(
-      `npx \\["--yes","skills@${SKILLS_CLI_VERSION.replace(".", "\\.")}","add","[^"]*skills[/\\\\]+runnel","-g","--skill","\\*","--copy","--no-telemetry","--agent","universal","-y"\\]`
+      `npx \\["--yes","skills@${skillsCliVersion.replace(".", "\\.")}","add","[^"]*skills[/\\\\]+runnel","-g","--skill","\\*","--copy","--no-telemetry","--agent","universal","-y"\\]`
     )
   );
   const preference = await readSkillPreference(environment.configHome);
@@ -652,11 +591,10 @@ test("skill lock read refuses a FIFO instead of hanging", async (t) => {
   mkdirSync(stateDir, { recursive: true });
   const fifo = spawnSync("mkfifo", [join(stateDir, ".skill-lock.json")], { encoding: "utf8" });
   assert.equal(fifo.status, 0, fifo.stderr);
-  const { readSkillLockSnapshot } = await import("../dist/skill.js");
   const snapshot = await readSkillLockSnapshot({
     XDG_STATE_HOME: join(environment.parent, "fifo-state"),
   });
-  assert.deepEqual(snapshot, { agents: null, entry: null });
+  assert.deepEqual(snapshot, { agents: [], entry: undefined });
 });
 
 test("failed skill install stores nothing and exits 1", (t) => {
@@ -792,35 +730,38 @@ function capture() {
   };
 }
 
-test("update entry invocation: win32 always uses the JS entry under node, never a shell", () => {
-  const jsBinary = join(tmpdir(), "pkg", "dist", "cli.js");
-  assert.deepEqual(
-    updateEntryInvocation(["--version"], {
-      platform: "win32",
-      shimPath: join(tmpdir(), "runnel.cmd"),
-      useShim: true,
-      jsBinary,
-    }),
-    { command: process.execPath, args: [jsBinary, "--version"], shell: false }
-  );
-  assert.deepEqual(
-    updateEntryInvocation(["--version"], {
-      platform: "linux",
-      shimPath: "/usr/local/bin/runnel",
-      useShim: true,
-      jsBinary,
-    }),
-    { command: "/usr/local/bin/runnel", args: ["--version"], shell: false }
-  );
-  assert.deepEqual(
-    updateEntryInvocation(["--version"], {
-      platform: "linux",
-      shimPath: "/usr/local/bin/runnel",
-      useShim: false,
-      jsBinary,
-    }),
-    { command: process.execPath, args: [jsBinary, "--version"], shell: false }
-  );
+test("update infers the channel from the installed version; only --channel may downgrade", async (t) => {
+  const environment = stubEnvironment(t);
+  const packageRoot = fakePackage(environment);
+  const check = (installedVersion: string, channel?: "stable") =>
+    runUpdate({
+      directory: environment.configHome,
+      installedVersion,
+      ...(channel === undefined ? {} : { channel }),
+      check: true,
+      json: true,
+      env: environment.env(),
+      packageRoot,
+      stdout: capture().stream as never,
+      stderr: capture().stream as never,
+    });
+  const dev = await check("1.3.0-dev.20261201.1");
+  assert.deepEqual(dev.result, {
+    ok: true,
+    channel: "dev",
+    from: "1.3.0-dev.20261201.1",
+    to: "1.3.0-dev.20261215.1",
+    updated: false,
+    skillRefreshed: false,
+    updateAvailable: true,
+    installMethod: "npm-global",
+  });
+  const implicit = await check("2.0.0");
+  assert.equal(implicit.result.updateAvailable, false);
+  assert.match(implicit.result.note ?? "", /Refusing to downgrade runnel from 2\.0\.0 to 1\.2\.3/);
+  const explicit = await check("2.0.0", "stable");
+  assert.equal(explicit.result.updateAvailable, true);
+  assert.equal(explicit.result.note, undefined);
 });
 
 test("update stops the server, installs the exact target, verifies and refreshes the skill", async (t) => {
@@ -835,7 +776,6 @@ test("update stops the server, installs the exact target, verifies and refreshes
     installedVersion: "1.0.0",
     env: environment.env(),
     packageRoot: pkg,
-    globalRoot: environment.globalRoot,
     stopServer: async () => {
       events.push("stop");
       return true;
@@ -871,7 +811,6 @@ test("failed skill refresh after a successful update exits 0 with skillRefreshed
     installedVersion: "1.0.0",
     env: environment.env({ FAKE_BINARY_SKILL_EXIT: "3" }),
     packageRoot: pkg,
-    globalRoot: environment.globalRoot,
     stopServer: async () => false,
     stdout: capture().stream as never,
     stderr: stderr.stream as never,
@@ -898,7 +837,6 @@ test("update failures: downgrade refusal, install failure and verification failu
     installedVersion: "2.0.0",
     env: environment.env({ FAKE_LATEST_VERSION: "1.0.0" }),
     packageRoot: pkg,
-    globalRoot: environment.globalRoot,
     stopServer: async () => {
       stopped.push("stop");
       return false;
@@ -920,7 +858,6 @@ test("update failures: downgrade refusal, install failure and verification failu
     installedVersion: "1.0.0",
     env: environment.env(),
     packageRoot: pkg,
-    globalRoot: environment.globalRoot,
     stopServer: async () => {
       throw new Error("busy");
     },
@@ -941,7 +878,6 @@ test("update failures: downgrade refusal, install failure and verification failu
     installedVersion: "1.0.0",
     env: environment.env({ FAKE_NPM_INSTALL_FAIL: "1" }),
     packageRoot: pkg,
-    globalRoot: environment.globalRoot,
     stopServer: async () => true,
     relaunchServer: async (directory) => {
       relaunched.push(directory);
@@ -965,7 +901,6 @@ test("update failures: downgrade refusal, install failure and verification failu
     installedVersion: "1.0.0",
     env: environment.env({ FAKE_INSTALLED_VERSION: "9.9.9" }),
     packageRoot: pkg,
-    globalRoot: environment.globalRoot,
     stopServer: async () => true,
     relaunchServer: async (directory) => {
       verifyRelaunched.push(directory);
@@ -991,7 +926,7 @@ test("update --json keeps npm install noise off stdout", async (t) => {
   writeFileSync(
     runner,
     `import { runUpdate } from ${JSON.stringify(new URL("../dist/update.js", import.meta.url).href)};\n` +
-      `const outcome = await runUpdate({ directory: process.env.RUNNEL_HOME, installedVersion: "1.0.0", packageRoot: ${JSON.stringify(pkg)}, globalRoot: process.env.FAKE_GLOBAL_ROOT, stopServer: async () => false, json: true });\n` +
+      `const outcome = await runUpdate({ directory: process.env.RUNNEL_HOME, installedVersion: "1.0.0", packageRoot: ${JSON.stringify(pkg)}, stopServer: async () => false, json: true });\n` +
       `process.stdout.write("RESULT:" + JSON.stringify(outcome.result) + "\\n");\n`
   );
   const ran = spawnSync(process.execPath, [runner], {

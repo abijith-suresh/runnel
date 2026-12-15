@@ -1,64 +1,33 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { constants, type Dirent, existsSync } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { getAgentSkillPath } from "./agent-help.js";
-import { retryWindowsFileOperation } from "./files.js";
+import { readBoundedFile, writeFileAtomic } from "./files.js";
 import { packageVersion } from "./paths.js";
+import { npmInvocation, run } from "./subprocess.js";
 
-/** Pinned Vercel Skills CLI release used for every skill install/remove. */
-export const SKILLS_CLI_VERSION = "1.11.0";
-export const SKILL_NAME = "runnel";
-export const NO_SKILL_PROMPT_ENV = "RUNNEL_NO_SKILL_PROMPT";
-/** Internal: forces the non-interactive skill path (used by `update` refreshes). */
-export const SKILL_NONINTERACTIVE_ENV = "RUNNEL_SKILL_INSTALL_NONINTERACTIVE";
-/** Per-call budget for the Skills CLI subprocess (SIGTERM, then SIGKILL). */
-export const SKILLS_CLI_TIMEOUT_MS = 300_000;
-export const SKILL_PROMPT_TIMEOUT_MS = 60000;
+/** Pinned Vercel Skills CLI release used for every skill install and removal. */
+export const skillsCliVersion = "1.11.0";
+const skillName = "runnel";
+/** Set by `runnel update` so the refreshed skill replays stored agents instead of prompting. */
+export const nonInteractiveSkillEnv = "RUNNEL_SKILL_INSTALL_NONINTERACTIVE";
+export const skillsCliTimeoutMs = 300_000;
 
-export type SkillChoice = "installed" | "declined";
 export interface SkillPreference {
-  choice: SkillChoice;
+  choice: "installed" | "declined";
   version: string;
   at: string;
   agents?: string[];
 }
-export interface SkillStatus {
-  installed: boolean;
-  skillVersion: string | null;
-  cliVersion: string;
-  upToDate: boolean | null;
-  preference: SkillPreference | null;
-  agents: string[];
-  matchesBundled: boolean;
-  path: string;
-}
-export interface CommandInvocation {
-  command: string;
-  args: string[];
-  shell: boolean;
-}
 
-/** Agent ids from the Skills CLI lock (`lastSelectedAgents`) look like `claude-code`. */
-export function isValidAgentId(value: string): boolean {
-  return value.length > 0 && value.length <= 64 && /^[a-z0-9][a-z0-9-]*$/.test(value);
-}
+/** Skills CLI agent ids look like `claude-code`. */
+const isAgentId = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 64 && /^[a-z0-9][a-z0-9-]*$/.test(value);
 
-function validAgents(value: unknown): string[] | null {
-  if (!Array.isArray(value) || value.length > 128) return null;
-  if (!value.every((entry) => typeof entry === "string" && isValidAgentId(entry))) return null;
-  return [...new Set(value)];
-}
+const agentIds = (value: unknown): string[] =>
+  Array.isArray(value) ? [...new Set(value.filter(isAgentId))] : [];
 
-/** Filter/dedupe untrusted agent ids (lock file, stored preference). */
-function cleanAgents(value: unknown): string[] | null {
-  if (!Array.isArray(value)) return null;
-  return [...new Set(value.filter((entry) => typeof entry === "string" && isValidAgentId(entry)))];
-}
-
-/** The CLI version from the installed package manifest. */
 export function cliVersion(): string {
   try {
     return packageVersion();
@@ -67,176 +36,90 @@ export function cliVersion(): string {
   }
 }
 
-/** Absolute path of the bundled skill directory inside the installed package. */
-export function bundledSkillDirectory(): string {
-  return dirname(getAgentSkillPath());
-}
-
-/** Universal Agent Skills location written by `skills add -g`. */
-export function installedSkillDirectory(home: string = homedir()): string {
-  return join(home, ".agents", "skills", SKILL_NAME);
-}
-
-export function skillPreferencesPath(directory: string): string {
-  return join(directory, "preferences.json");
-}
+const installedSkillDirectory = (home: string) => join(home, ".agents", "skills", skillName);
 
 function isSkillPreference(value: unknown): value is SkillPreference {
   if (typeof value !== "object" || value === null) return false;
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record).sort().join(",");
-  if (keys !== "at,choice,version" && keys !== "agents,at,choice,version") return false;
+  const { choice, version, at, agents, ...rest } = value as Record<string, unknown>;
   return (
-    (record["choice"] === "installed" || record["choice"] === "declined") &&
-    typeof record["version"] === "string" &&
-    record["version"].length > 0 &&
-    typeof record["at"] === "string" &&
-    !Number.isNaN(Date.parse(record["at"])) &&
-    (record["agents"] === undefined || validAgents(record["agents"]) !== null)
+    Object.keys(rest).length === 0 &&
+    (choice === "installed" || choice === "declined") &&
+    typeof version === "string" &&
+    version !== "" &&
+    typeof at === "string" &&
+    !Number.isNaN(Date.parse(at)) &&
+    (agents === undefined || (Array.isArray(agents) && agents.every(isAgentId)))
   );
 }
 
 /**
- * Stored skill preference, or null when none/corrupt. The preference lives in its
- * own `preferences.json`, read tolerantly, so older Runnel versions that do not
- * know `agents` simply see no preference instead of failing to decode a config.
+ * The stored choice from `preferences.json`, or null when missing or unreadable. It lives apart
+ * from the catalog so an older Runnel that does not know it never fails to decode its catalog.
  */
 export async function readSkillPreference(directory: string): Promise<SkillPreference | null> {
-  let file: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    file = await open(
-      skillPreferencesPath(directory),
-      process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NONBLOCK
+    const parsed: unknown = JSON.parse(
+      (await readBoundedFile(join(directory, "preferences.json"), 65536)).toString("utf8")
     );
-    const info = await file.stat();
-    if (!info.isFile() || info.size > 65536) return null;
-    const buffer = Buffer.alloc(65537);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await file.read(buffer, length, buffer.length - length, null);
-      if (bytesRead === 0) break;
-      length += bytesRead;
-    }
-    if (length > 65536) return null;
-    const parsed: unknown = JSON.parse(buffer.toString("utf8", 0, length));
     if (typeof parsed !== "object" || parsed === null) return null;
-    const record = parsed as Record<string, unknown>;
-    if (Object.keys(record).join(",") !== "skill") return null;
-    return isSkillPreference(record["skill"]) ? record["skill"] : null;
+    const { skill, ...rest } = parsed as Record<string, unknown>;
+    return Object.keys(rest).length === 0 && isSkillPreference(skill) ? skill : null;
   } catch {
     return null;
-  } finally {
-    await file?.close().catch(() => undefined);
   }
 }
 
-/** Atomically store `{ "skill": { choice, version, at, agents? } }` in the config directory. */
+/** `agents` is stored only when given; an empty list means none were picked. */
 export async function writeSkillPreference(
   directory: string,
-  choice: SkillChoice,
+  choice: SkillPreference["choice"],
   version: string = cliVersion(),
   at: Date = new Date(),
   agents?: string[]
-): Promise<SkillPreference> {
-  const cleaned = agents === undefined ? undefined : [...new Set(agents.filter(isValidAgentId))];
-  const preference: SkillPreference = {
+): Promise<void> {
+  const skill: SkillPreference = {
     choice,
     version,
     at: at.toISOString(),
-    // Explicit [] is stored (meaning "no agents recorded"); undefined omits the key.
-    ...(cleaned === undefined ? {} : { agents: cleaned }),
+    ...(agents === undefined ? {} : { agents }),
   };
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const temporary = join(directory, `.preferences-${process.pid}.tmp`);
-  try {
-    const file = await open(temporary, "wx", 0o600);
-    try {
-      await file.writeFile(`${JSON.stringify({ skill: preference }, null, 2)}\n`);
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    await retryWindowsFileOperation(() => rename(temporary, skillPreferencesPath(directory)));
-  } finally {
-    await rm(temporary, { force: true }).catch(() => undefined);
-  }
-  return preference;
+  await writeFileAtomic(
+    join(directory, "preferences.json"),
+    `${JSON.stringify({ skill }, null, 2)}\n`
+  );
 }
 
-async function listSkillFiles(root: string): Promise<string[]> {
-  const files: string[] = [];
-  async function walk(directory: string, relative: string): Promise<void> {
-    let entries: Dirent[];
-    try {
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const entry of entries) {
-      const childRelative = relative === "" ? entry.name : `${relative}/${entry.name}`;
-      const child = join(directory, entry.name);
-      let isDirectory = entry.isDirectory();
-      if (entry.isSymbolicLink()) {
-        try {
-          isDirectory = (await stat(child)).isDirectory();
-        } catch {
-          continue;
-        }
-      }
-      if (isDirectory) await walk(child, childRelative);
-      else if (entry.isFile() || entry.isSymbolicLink())
-        files.push(childRelative.split(sep).join("/"));
-    }
-  }
-  await walk(root, "");
-  return files.sort();
-}
-
-/** Whether the copy in the canonical dir matches the bundled skill, file by file. */
-export async function skillCopyMatchesBundled(
-  home: string = homedir(),
-  bundledDirectory: string = bundledSkillDirectory()
-): Promise<boolean> {
-  try {
-    const installedDirectory = installedSkillDirectory(home);
-    const bundledFiles = await listSkillFiles(bundledDirectory);
-    const installedFiles = await listSkillFiles(installedDirectory);
-    if (bundledFiles.length === 0 || bundledFiles.join("\n") !== installedFiles.join("\n"))
+async function sameTree(expected: string, actual: string): Promise<boolean> {
+  const [left, right] = await Promise.all([
+    readdir(expected, { recursive: true }),
+    readdir(actual, { recursive: true }),
+  ]);
+  left.sort();
+  right.sort();
+  if (left.length === 0 || left.join("\0") !== right.join("\0")) return false;
+  for (const entry of left) {
+    const [a, b] = await Promise.all([stat(join(expected, entry)), stat(join(actual, entry))]);
+    if (a.isDirectory() !== b.isDirectory()) return false;
+    if (
+      a.isFile() &&
+      !(await readFile(join(expected, entry))).equals(await readFile(join(actual, entry)))
+    )
       return false;
-    for (const relative of bundledFiles) {
-      const [expected, actual] = await Promise.all([
-        readFile(join(bundledDirectory, relative)),
-        readFile(join(installedDirectory, relative)),
-      ]);
-      if (expected.length > 1024 * 1024 || actual.length > 1024 * 1024 || !expected.equals(actual))
-        return false;
-    }
-    return true;
-  } catch {
-    return false;
   }
+  return true;
 }
 
-async function installedSkillFileExists(home: string): Promise<boolean> {
-  try {
-    return (await lstat(join(installedSkillDirectory(home), "SKILL.md"))).isFile();
-  } catch {
-    return false;
-  }
-}
-
-/** Installed state comes from the universal skill location or a recorded install. */
-export async function getSkillStatus(
-  directory: string,
-  home: string = homedir()
-): Promise<SkillStatus> {
+/** Installed means the files are on disk; a stored preference alone is not proof. */
+export async function getSkillStatus(directory: string, home: string = homedir()) {
   const preference = await readSkillPreference(directory);
   const version = cliVersion();
   const recorded = preference?.choice === "installed" ? preference.version : null;
-  const fileInstalled = await installedSkillFileExists(home);
-  // Installed means the files are on disk; the preference alone is not proof.
-  const installed = fileInstalled;
+  const path = installedSkillDirectory(home);
+  const installed = await lstat(join(path, "SKILL.md")).then(
+    (info) => info.isFile(),
+    () => false
+  );
   return {
     installed,
     skillVersion: recorded,
@@ -244,461 +127,241 @@ export async function getSkillStatus(
     upToDate: recorded === null ? null : recorded === version,
     preference,
     agents: preference?.agents ?? [],
-    matchesBundled: fileInstalled ? await skillCopyMatchesBundled(home) : false,
-    path: installedSkillDirectory(home),
+    matchesBundled:
+      installed && (await sameTree(dirname(getAgentSkillPath()), path).catch(() => false)),
+    path,
   };
 }
 
-function homeFromEnv(env: NodeJS.ProcessEnv): string {
-  return env["HOME"] || env["USERPROFILE"] || homedir();
+/** The Skills CLI global lock, resolved exactly as `skills@1.11.0` resolves it. */
+export function skillLockPath(env: NodeJS.ProcessEnv = process.env): string {
+  const state = env["XDG_STATE_HOME"];
+  if (state) return join(state, "skills", ".skill-lock.json");
+  return join(env["HOME"] || env["USERPROFILE"] || homedir(), ".agents", ".skill-lock.json");
 }
 
-/** Skills CLI global lock path, resolved exactly as `skills@1.11.0` resolves it. */
-export function skillLockPath(
-  env: NodeJS.ProcessEnv = process.env,
-  home: string = homeFromEnv(env)
-): string {
-  const xdgStateHome = env["XDG_STATE_HOME"];
-  if (xdgStateHome) return join(xdgStateHome, "skills", ".skill-lock.json");
-  return join(home, ".agents", ".skill-lock.json");
-}
-
-/** Snapshot of the Skills CLI lock fields an install can change. */
-export interface SkillLockSnapshot {
-  agents: string[] | null;
-  entry: unknown;
-}
+/** Key order is not a change: skills >= 1.10 re-sorts the lock even when the picker is cancelled. */
+const sortedJson = (value: unknown): string | undefined =>
+  value === undefined
+    ? undefined
+    : JSON.stringify(value, (_key, entry: unknown) =>
+        entry !== null && typeof entry === "object" && !Array.isArray(entry)
+          ? Object.fromEntries(
+              Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            )
+          : entry
+      );
 
 /**
- * Read `lastSelectedAgents` plus this product's lock entry. The snapshot lets
- * install detection tell a landed install (entry new/changed) from a picker
- * cancel the CLI reports as exit 0, and a fresh agent choice from a stale field.
+ * The lock fields an install can change. The Skills CLI exits 0 when its picker is cancelled,
+ * so an interactive install counts only when this skill's entry changed.
  */
-export async function readSkillLockSnapshot(
-  env: NodeJS.ProcessEnv = process.env
-): Promise<SkillLockSnapshot> {
-  let file: Awaited<ReturnType<typeof open>> | undefined;
+export async function readSkillLockSnapshot(env: NodeJS.ProcessEnv = process.env) {
   try {
-    // Bounded like the preference read: nonblocking open plus a regular-file and
-    // size check, so a FIFO or oversized lock can never hang or exhaust memory.
-    file = await open(
-      skillLockPath(env),
-      process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NONBLOCK
+    const lock: unknown = JSON.parse(
+      (await readBoundedFile(skillLockPath(env), 1024 * 1024)).toString("utf8")
     );
-    const info = await file.stat();
-    if (!info.isFile() || info.size > 1024 * 1024) return { agents: null, entry: null };
-    const buffer = Buffer.alloc(1024 * 1024 + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await file.read(buffer, length, buffer.length - length, null);
-      if (bytesRead === 0) break;
-      length += bytesRead;
-    }
-    if (length > 1024 * 1024) return { agents: null, entry: null };
-    const parsed: unknown = JSON.parse(buffer.toString("utf8", 0, length));
-    if (typeof parsed !== "object" || parsed === null) return { agents: null, entry: null };
-    const record = parsed as Record<string, unknown>;
-    const skills = record["skills"];
-    const entry =
-      typeof skills === "object" && skills !== null
-        ? ((skills as Record<string, unknown>)[SKILL_NAME] ?? null)
-        : null;
-    return { agents: cleanAgents(record["lastSelectedAgents"]), entry };
+    if (typeof lock !== "object" || lock === null) throw new Error("Invalid lock");
+    const { skills, lastSelectedAgents } = lock as Record<string, unknown>;
+    return {
+      agents: agentIds(lastSelectedAgents),
+      entry: sortedJson(
+        typeof skills === "object" && skills !== null
+          ? (skills as Record<string, unknown>)[skillName]
+          : undefined
+      ),
+    };
   } catch {
-    return { agents: null, entry: null };
-  } finally {
-    await file?.close().catch(() => undefined);
+    return { agents: [], entry: undefined };
   }
 }
 
-/** Agents the user last picked in the Skills CLI picker (`lastSelectedAgents`). */
-export async function readLastSelectedAgents(
-  env: NodeJS.ProcessEnv = process.env
-): Promise<string[] | null> {
-  return (await readSkillLockSnapshot(env)).agents;
-}
-
-function sameAgentList(a: string[] | null, b: string[] | null): boolean {
-  return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-}
-
-/** Recursive sorted-key stringify, mirroring the Skills CLI's `stringifyLock`. */
-function stableStringify(value: unknown): string {
-  return JSON.stringify(value, (_key, entry: unknown) =>
-    entry !== null && typeof entry === "object" && !Array.isArray(entry)
-      ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : entry
-  );
-}
-
-function lockEntryChanged(before: unknown, after: unknown): boolean {
-  return stableStringify(before) !== stableStringify(after);
-}
-
-/** The canonical universal agent id in skills@1.11.0 (`AGENT_SPECS.universal`). */
-export const UNIVERSAL_AGENT_ID = "universal";
-
-/** Host coding agent implied by the environment, mapped to Skills CLI agent ids. */
-export function hostAgentsFromEnv(env: NodeJS.ProcessEnv): string[] {
-  const present = (key: string) => {
-    const value = env[key];
-    return value !== undefined && value.trim() !== "";
-  };
-  const hasPrefix = (prefix: string) =>
-    Object.keys(env).some((key) => key.toUpperCase().startsWith(prefix));
+/** Coding agents whose environment variables this process inherited, as Skills CLI agent ids. */
+function hostAgents(env: NodeJS.ProcessEnv): string[] {
+  const keys = Object.keys(env).map((key) => key.toUpperCase());
+  const prefixed = (prefix: string) => keys.some((key) => key.startsWith(prefix));
   const hosts: string[] = [];
-  if (present("CLAUDECODE") || hasPrefix("CLAUDE_CODE")) hosts.push("claude-code");
-  if (hasPrefix("CODEX_")) hosts.push("codex");
-  if (hasPrefix("OPENCODE") || env["AI_AGENT"]?.trim().toLowerCase() === "opencode")
+  if (env["CLAUDECODE"]?.trim() || prefixed("CLAUDE_CODE")) hosts.push("claude-code");
+  if (prefixed("CODEX_")) hosts.push("codex");
+  if (prefixed("OPENCODE") || env["AI_AGENT"]?.trim().toLowerCase() === "opencode")
     hosts.push("opencode");
-  if (hasPrefix("COPILOT_")) hosts.push("github-copilot");
+  if (prefixed("COPILOT_")) hosts.push("github-copilot");
   return hosts;
 }
 
-/** Bounded non-interactive fallback: universal target plus any host agent. Never bare `-y`. */
-export function fallbackAgents(env: NodeJS.ProcessEnv = process.env): string[] {
-  return [...new Set([UNIVERSAL_AGENT_ID, ...hostAgentsFromEnv(env)])];
-}
-
 /**
- * Agents for a non-interactive install: replay the stored picks plus the
- * universal target (so the canonical copy exists), or the bounded fallback.
- */
-export function nonInteractiveAgents(
-  stored: readonly string[] | undefined,
-  env: NodeJS.ProcessEnv = process.env
-): string[] {
-  const valid = (stored ?? []).filter(isValidAgentId);
-  if (valid.length === 0) return fallbackAgents(env);
-  return [...new Set([...valid, UNIVERSAL_AGENT_ID])];
-}
-
-/**
- * On Windows, prefer spawning `process.execPath` with the `npm-cli.js`/`npx-cli.js`
- * shipped next to the npm shim found on PATH (or next to node). Returns null when
- * a shim exists on PATH without its script (e.g. a stub) or no script is found, in
- * which case the caller falls back to `<name>.cmd` with a shell — never interpolated.
- */
-export function windowsNpmScriptPath(
-  name: string,
-  pathEntries: readonly string[],
-  execPath: string = process.execPath
-): string | null {
-  for (const entry of pathEntries) {
-    const trimmed = entry.trim().replace(/^"|"$/g, "");
-    if (trimmed === "") continue;
-    if (!existsSync(join(trimmed, `${name}.cmd`))) continue;
-    const candidate = join(trimmed, "node_modules", "npm", "bin", `${name}-cli.js`);
-    return existsSync(candidate) ? candidate : null;
-  }
-  const candidate = join(dirname(execPath), "node_modules", "npm", "bin", `${name}-cli.js`);
-  return existsSync(candidate) ? candidate : null;
-}
-
-/**
- * Invocation for npm/npx. POSIX spawns through PATH without a shell. Windows uses
- * node's own npm/npx entry script when present (spaces in paths are safe), and
- * only falls back to `<name>.cmd` with `shell: true` when every arg is validated
- * by the caller (spawn helpers refuse shell-unsafe args outright).
- */
-export function executableInvocation(
-  name: string,
-  args: readonly string[],
-  platform: NodeJS.Platform = process.platform,
-  options: {
-    env?: NodeJS.ProcessEnv | undefined;
-    execPath?: string | undefined;
-    pathEntries?: readonly string[] | undefined;
-  } = {}
-): CommandInvocation {
-  if (platform !== "win32") return { command: name, args: [...args], shell: false };
-  const env = options.env ?? process.env;
-  const execPath = options.execPath ?? process.execPath;
-  const entries =
-    options.pathEntries ??
-    (env["PATH"] ?? env["Path"] ?? "").split(delimiter).filter((entry) => entry !== "");
-  const script = windowsNpmScriptPath(name, entries, execPath);
-  if (script !== null) return { command: execPath, args: [script, ...args], shell: false };
-  return { command: `${name}.cmd`, args: [...args], shell: true };
-}
-
-export interface RunResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-const spawnOptions = (env: NodeJS.ProcessEnv | undefined, shell: boolean) => ({
-  env: env ?? process.env,
-  shell,
-  windowsHide: true,
-});
-
-export const SHELL_UNSAFE_MESSAGE =
-  "Refusing to run through a shell with whitespace or quotes in arguments. Install Node.js/npm in a supported layout and retry.";
-
-/** Refuse shell interpolation entirely when an arg cannot be passed safely. */
-function shellUnsafe(invocation: CommandInvocation): boolean {
-  return (
-    invocation.shell &&
-    (invocation.args.some((arg) => /[\s"]/.test(arg)) || /["\r\n]/.test(invocation.command))
-  );
-}
-
-export interface RunInvocationOptions {
-  env?: NodeJS.ProcessEnv | undefined;
-  timeoutMs?: number | undefined;
-  killGraceMs?: number | undefined;
-}
-
-/** Arm SIGTERM-then-SIGKILL timeout timers for a child; returns a disarm function. */
-function armTimeout(
-  child: ChildProcess,
-  options: RunInvocationOptions,
-  onTimeout: () => void
-): () => void {
-  if (options.timeoutMs === undefined) return () => undefined;
-  let timedOut = false;
-  const termTimer = setTimeout(() => {
-    timedOut = true;
-    onTimeout();
-    child.kill("SIGTERM");
-    const killTimer = setTimeout(() => child.kill("SIGKILL"), options.killGraceMs ?? 5000);
-    killTimer.unref?.();
-  }, options.timeoutMs);
-  termTimer.unref?.();
-  return () => {
-    clearTimeout(termTimer);
-    return timedOut;
-  };
-}
-
-export function runInvocationCapture(
-  invocation: CommandInvocation,
-  options: RunInvocationOptions = {}
-): Promise<RunResult> {
-  if (shellUnsafe(invocation))
-    return Promise.resolve({ code: 1, stdout: "", stderr: SHELL_UNSAFE_MESSAGE });
-  return new Promise((resolve) => {
-    let child: ChildProcess;
-    try {
-      child = spawn(invocation.command, invocation.args, {
-        ...spawnOptions(options.env, invocation.shell),
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    } catch {
-      resolve({ code: 1, stdout: "", stderr: "Failed to start the command." });
-      return;
-    }
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout = (stdout + chunk).slice(-65536);
-    });
-    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
-      stderr = (stderr + chunk).slice(-65536);
-    });
-    const disarm = armTimeout(child, options, () => {
-      timedOut = true;
-    });
-    let settled = false;
-    const done = (code: number) => {
-      if (settled) return;
-      settled = true;
-      disarm();
-      resolve({ code: timedOut ? 124 : code, stdout, stderr });
-    };
-    child.on("error", () => done(1));
-    child.on("close", (code) => done(code ?? 1));
-  });
-}
-
-export function runInvocationInherit(
-  invocation: CommandInvocation,
-  options: RunInvocationOptions & {
-    input?: NodeJS.ReadableStream | undefined;
-  } = {}
-): Promise<number> {
-  if (shellUnsafe(invocation)) {
-    process.stderr.write(`${SHELL_UNSAFE_MESSAGE}\n`);
-    return Promise.resolve(1);
-  }
-  return new Promise((resolve) => {
-    let child: ChildProcess;
-    try {
-      child = spawn(invocation.command, invocation.args, {
-        ...spawnOptions(options.env, invocation.shell),
-        stdio: [options.input ? "pipe" : "inherit", "inherit", "inherit"],
-      });
-    } catch {
-      resolve(1);
-      return;
-    }
-    let timedOut = false;
-    const disarm = armTimeout(child, options, () => {
-      timedOut = true;
-    });
-    let settled = false;
-    const done = (code: number) => {
-      if (settled) return;
-      settled = true;
-      disarm();
-      resolve(timedOut ? 124 : code);
-    };
-    child.on("error", () => done(1));
-    child.on("close", (code) => done(code ?? 1));
-  });
-}
-
-/**
- * Base `skills add` flags, identical across the sibling CLIs — change here only.
- * Agent selection is delegated to the Skills CLI: interactive runs show its
- * picker, non-interactive runs pass the stored agents (or none) with `-y`.
- * `--copy` so the installed skill survives the package being replaced on update.
- */
-export const SKILL_ADD_BASE_FLAGS = ["-g", "--skill", "*", "--copy", "--no-telemetry"] as const;
-
-/** Flags for `skills remove`, identical across the sibling CLIs — change here only. */
-export const SKILL_REMOVE_FLAGS = ["-g", "-y", "--no-telemetry"] as const;
-
-export interface SkillInstallArgsOptions {
-  interactive?: boolean;
-  agents?: readonly string[] | undefined;
-  env?: NodeJS.ProcessEnv | undefined;
-}
-
-/**
- * `skills add`: interactive shows the picker (no `--agent`, no `-y`); non-interactive
- * always passes a bounded `--agent` list (stored picks + universal, or the bounded
- * fallback) with `-y` — never bare `-y`, never `'*'`.
+ * `skills add` arguments. Interactive installs show the Skills CLI picker. Non-interactive installs
+ * name their agents, the stored picks or else the host agent, always with the universal location
+ * so the canonical copy exists; never a bare `-y` or `*`. `--copy` keeps the skill when an update
+ * replaces this package.
  */
 export function skillInstallArgs(
-  skillDirectory: string = bundledSkillDirectory(),
-  options: SkillInstallArgsOptions = {}
+  skillDirectory: string,
+  options: { interactive?: boolean; agents?: string[]; env?: NodeJS.ProcessEnv } = {}
 ): string[] {
   const base = [
     "--yes",
-    `skills@${SKILLS_CLI_VERSION}`,
+    `skills@${skillsCliVersion}`,
     "add",
     skillDirectory,
-    ...SKILL_ADD_BASE_FLAGS,
+    "-g",
+    "--skill",
+    "*",
+    "--copy",
+    "--no-telemetry",
   ];
-  if (options.interactive === true) return base;
-  const agents = nonInteractiveAgents(options.agents, options.env ?? process.env);
+  if (options.interactive) return base;
+  const stored = options.agents ?? [];
+  const agents =
+    stored.length > 0
+      ? [...new Set([...stored, "universal"])]
+      : [...new Set(["universal", ...hostAgents(options.env ?? process.env)])];
   return [...base, "--agent", ...agents, "-y"];
 }
 
-/** Non-interactive global removal of this skill, per `skills remove --help`. */
-export function skillRemoveArgs(): string[] {
-  return ["--yes", `skills@${SKILLS_CLI_VERSION}`, "remove", SKILL_NAME, ...SKILL_REMOVE_FLAGS];
+export const skillRemoveArgs = (): string[] => [
+  "--yes",
+  `skills@${skillsCliVersion}`,
+  "remove",
+  skillName,
+  "-g",
+  "-y",
+  "--no-telemetry",
+];
+
+async function runSkillsCli(args: string[], env: NodeJS.ProcessEnv, json: boolean) {
+  const result = await run(npmInvocation("npx", args, process.platform, env), {
+    env,
+    timeoutMs: skillsCliTimeoutMs,
+    inherit: !json,
+  });
+  if (result.code !== 0 && result.stderr) process.stderr.write(result.stderr);
+  return result.code === 0;
 }
 
-export interface SkillInstallResult {
+export interface SkillOutcome {
   ok: boolean;
   version: string;
   agents: string[];
   installed: boolean;
 }
 
-interface SkillCommandOptions {
-  directory?: string;
-  json?: boolean | undefined;
-  env?: NodeJS.ProcessEnv | undefined;
-  platform?: NodeJS.Platform;
-  interactive?: boolean | undefined;
-  stdinIsTTY?: boolean | undefined;
-  stdoutIsTTY?: boolean | undefined;
-}
-
-async function runSkillsCli(args: string[], options: SkillCommandOptions): Promise<number> {
-  const invocation = executableInvocation("npx", args, options.platform, { env: options.env });
-  if (options.json) {
-    const result = await runInvocationCapture(invocation, {
-      env: options.env,
-      timeoutMs: SKILLS_CLI_TIMEOUT_MS,
-    });
-    if (result.code !== 0 && result.stderr) process.stderr.write(result.stderr);
-    return result.code;
-  }
-  return runInvocationInherit(invocation, {
-    env: options.env,
-    timeoutMs: SKILLS_CLI_TIMEOUT_MS,
-  });
-}
-
-function skillInstallIsInteractive(options: SkillCommandOptions, env: NodeJS.ProcessEnv): boolean {
-  if (options.interactive !== undefined) return options.interactive;
-  if (env[SKILL_NONINTERACTIVE_ENV] === "1") return false;
-  const stdinIsTTY = options.stdinIsTTY ?? Boolean(process.stdin.isTTY);
-  const stdoutIsTTY = options.stdoutIsTTY ?? Boolean(process.stdout.isTTY);
-  return stdinIsTTY && stdoutIsTTY;
-}
-
 /**
- * Install the bundled skill for the agents the user picks (interactive) or the
- * previously picked agents (non-interactive). The Skills CLI can exit 0 after a
- * picker cancel while installing nothing, so the lock entry is snapshotted first
- * and the install only counts as landed when this product's entry is new or
- * changed. `lastSelectedAgents` is stored only when it changed during this run.
+ * Install the bundled skill. Agents picked during this run are stored with the preference; an
+ * unchanged `lastSelectedAgents` is stale and stores none.
  */
-export async function installSkill(options: SkillCommandOptions = {}): Promise<SkillInstallResult> {
+export async function installSkill(options: {
+  directory: string;
+  json?: boolean | undefined;
+  env?: NodeJS.ProcessEnv;
+  interactive?: boolean;
+}): Promise<SkillOutcome> {
   const version = cliVersion();
   const env = options.env ?? process.env;
-  const interactive = skillInstallIsInteractive(options, env);
-  const previous =
-    options.directory === undefined ? null : await readSkillPreference(options.directory);
-  const storedAgents = (previous?.agents ?? []).filter(isValidAgentId);
+  const interactive =
+    options.interactive ??
+    (env[nonInteractiveSkillEnv] !== "1" &&
+      Boolean(process.stdin.isTTY) &&
+      Boolean(process.stdout.isTTY));
+  const failed = { ok: false, version, agents: [], installed: false };
   const before = await readSkillLockSnapshot(env);
-  const args = skillInstallArgs(undefined, {
+  const args = skillInstallArgs(dirname(getAgentSkillPath()), {
     interactive,
-    agents: interactive ? undefined : storedAgents,
+    agents: interactive ? [] : ((await readSkillPreference(options.directory))?.agents ?? []),
     env,
   });
-  const code = await runSkillsCli(args, options);
-  if (code !== 0) return { ok: false, version, agents: [], installed: false };
+  if (!(await runSkillsCli(args, env, options.json ?? false))) return failed;
   const after = await readSkillLockSnapshot(env);
-  if (interactive && !lockEntryChanged(before.entry, after.entry))
-    return { ok: false, version, agents: [], installed: false };
-  const changed = !sameAgentList(before.agents, after.agents);
-  const agents = changed ? (after.agents ?? []) : [];
-  if (options.directory !== undefined) {
-    try {
-      await writeSkillPreference(options.directory, "installed", version, new Date(), agents);
-    } catch {
-      return { ok: false, version, agents, installed: false };
-    }
+  if (interactive && before.entry === after.entry) return failed;
+  const agents = before.agents.join() === after.agents.join() ? [] : after.agents;
+  try {
+    await writeSkillPreference(options.directory, "installed", version, new Date(), agents);
+  } catch {
+    return { ...failed, agents };
   }
   return { ok: true, version, agents, installed: true };
 }
 
-/** Remove the skill user-wide. On success the preference becomes `declined` with no agents. */
-export async function removeSkill(options: SkillCommandOptions = {}): Promise<SkillInstallResult> {
+/** Remove the skill user-wide and record the choice as declined. */
+export async function removeSkill(options: {
+  directory: string;
+  json?: boolean | undefined;
+}): Promise<SkillOutcome> {
   const version = cliVersion();
-  const code = await runSkillsCli(skillRemoveArgs(), options);
-  if (code !== 0) return { ok: false, version, agents: [], installed: true };
-  if (options.directory !== undefined) {
-    try {
-      await writeSkillPreference(options.directory, "declined", version);
-    } catch {
-      return { ok: false, version, agents: [], installed: true };
-    }
+  const failed = { ok: false, version, agents: [], installed: true };
+  if (!(await runSkillsCli(skillRemoveArgs(), process.env, options.json ?? false))) return failed;
+  try {
+    await writeSkillPreference(options.directory, "declined", version);
+  } catch {
+    return failed;
   }
   return { ok: true, version, agents: [], installed: false };
 }
 
-export interface SkillPromptGateInput {
-  args: readonly string[];
-  env: NodeJS.ProcessEnv;
-  stdinIsTTY: boolean;
-  stdoutIsTTY: boolean;
-  hasStoredPreference: boolean;
+/** `runnel skill install | remove | status`. */
+export async function skillCommand(
+  action: "install" | "remove" | "status",
+  directory: string,
+  json: boolean
+): Promise<number> {
+  const write = (text: string) => process.stdout.write(text);
+  if (action === "status") {
+    const status = await getSkillStatus(directory);
+    if (json) {
+      write(`${JSON.stringify({ ok: true, ...status })}\n`);
+      return 0;
+    }
+    write(
+      status.installed
+        ? `Runnel agent skill: installed at ${status.path} (skill ${status.skillVersion ?? "unknown"}, CLI ${status.cliVersion})\n`
+        : "Runnel agent skill: not installed\n"
+    );
+    write(
+      status.agents.length > 0
+        ? `Agents: ${status.agents.join(", ")}\n`
+        : "Agents: none recorded. You choose them when you run `runnel skill install`.\n"
+    );
+    if (status.installed)
+      write(
+        status.matchesBundled
+          ? "Bundled copy: matches this CLI version.\n"
+          : "Bundled copy: differs from this CLI version. Run `runnel skill install` to refresh it.\n"
+      );
+    write(
+      status.preference === null
+        ? "Preference: none recorded. Run `runnel skill install` to install it.\n"
+        : `Preference: ${status.preference.choice} (CLI ${status.preference.version}, ${status.preference.at})\n`
+    );
+    if (status.installed && status.upToDate === false)
+      write(
+        "Installed skill version differs from the CLI. Run `runnel skill install` to refresh it.\n"
+      );
+    return 0;
+  }
+  const { ok, installed, version, agents } =
+    action === "install"
+      ? await installSkill({ directory, json })
+      : await removeSkill({ directory, json });
+  if (json)
+    write(
+      `${JSON.stringify({ ok, installed, version, agents, ...(ok ? {} : { code: `skill-${action}-failed` }) })}\n`
+    );
+  else if (!ok)
+    process.stderr.write(
+      action === "install"
+        ? "Cannot install the runnel agent skill. Check that npx is available and you are online, then run `runnel skill install` again.\n"
+        : "Cannot remove the runnel agent skill. Run `runnel skill remove` again.\n"
+    );
+  else
+    write(
+      action === "install"
+        ? `Installed the runnel agent skill (CLI ${version}).\n`
+        : "Removed the runnel agent skill.\n"
+    );
+  return ok ? 0 : 1;
 }
 
-const promptExcludedCommands = new Set(["skill", "update", "help"]);
-const promptExcludedTokens = new Set(["--json", "--help", "-h", "--version", "-v"]);
-const promptOptOutValues = new Set(["1", "true", "yes"]);
-const agentEnvExact = new Set([
+const agentVariables = new Set([
   "AI_AGENT",
   "CLAUDECODE",
   "CURSOR_AGENT",
@@ -712,128 +375,110 @@ const agentEnvExact = new Set([
   "COPILOT_ALLOW_ALL",
   "COPILOT_GITHUB_TOKEN",
 ]);
-const agentEnvPrefixes = ["CLAUDE_CODE", "CODEX_", "OPENCODE", "AIDER_"];
-
-/** Env vars that betray a command running inside a coding agent (even under a PTY). */
-export function runsInsideCodingAgent(env: NodeJS.ProcessEnv): boolean {
-  for (const key of Object.keys(env)) {
-    const upper = key.toUpperCase();
-    if (agentEnvExact.has(upper) || agentEnvPrefixes.some((prefix) => upper.startsWith(prefix)))
-      return true;
-  }
-  return false;
-}
+const agentPrefixes = ["CLAUDE_CODE", "CODEX_", "OPENCODE", "AIDER_"];
 
 /**
- * First-run prompt gate: only a human at a terminal, only once, never inside a
- * coding agent, never in CI, never for `--json`/`--help`/`--version`, `skill …`,
- * `update`, `server stop`-type commands or internal entry points.
+ * Only a person at a terminal is asked: never in CI, inside a coding agent (even under a PTY),
+ * after opting out, or for help, version, `--json`, `skill`, `update`, `server stop` and internal
+ * entry points.
  */
-export function shouldPromptForSkillInstall(input: SkillPromptGateInput): boolean {
-  if (input.hasStoredPreference) return false;
-  const optOut = input.env[NO_SKILL_PROMPT_ENV]?.trim().toLowerCase();
-  if (optOut !== undefined && promptOptOutValues.has(optOut)) return false;
-  if (input.env["CI"] !== undefined) return false;
-  if (runsInsideCodingAgent(input.env)) return false;
-  if (!input.stdinIsTTY || !input.stdoutIsTTY) return false;
-  let command: string | undefined;
+export function shouldPromptForSkillInstall(input: {
+  args: readonly string[];
+  env: NodeJS.ProcessEnv;
+  stdinIsTTY: boolean;
+  stdoutIsTTY: boolean;
+}): boolean {
+  if (!input.stdinIsTTY || !input.stdoutIsTTY || input.env["CI"] !== undefined) return false;
+  const optOut = input.env["RUNNEL_NO_SKILL_PROMPT"]?.trim().toLowerCase();
+  if (optOut === "1" || optOut === "true" || optOut === "yes") return false;
+  for (const key of Object.keys(input.env)) {
+    const upper = key.toUpperCase();
+    if (agentVariables.has(upper) || agentPrefixes.some((prefix) => upper.startsWith(prefix)))
+      return false;
+  }
   const positionals: string[] = [];
   for (const token of input.args) {
     if (token === "--") break;
     if (
-      promptExcludedTokens.has(token) ||
+      ["--json", "--help", "-h", "--version", "-v"].includes(token) ||
       token.startsWith("--json=") ||
-      token.startsWith("--help=")
+      token.startsWith("--help=") ||
+      token.startsWith("--runnel-")
     )
       return false;
-    if (token.startsWith("--runnel-")) return false;
-    if (!token.startsWith("-")) {
-      positionals.push(token);
-      command ??= token;
-    }
+    if (!token.startsWith("-")) positionals.push(token);
   }
-  if (command === undefined || promptExcludedCommands.has(command)) return false;
-  if (positionals[0] === "server" && positionals[1] === "stop") return false;
-  return true;
+  const [command, action] = positionals;
+  return (
+    command !== undefined &&
+    !["skill", "update", "help"].includes(command) &&
+    !(command === "server" && action === "stop")
+  );
 }
 
-export interface SkillPromptOptions {
-  args?: readonly string[];
-  env?: NodeJS.ProcessEnv;
-  stdin?: NodeJS.ReadableStream;
-  stdout?: Pick<NodeJS.WriteStream, "write">;
-  stderr?: Pick<NodeJS.WriteStream, "write">;
-  stdinIsTTY?: boolean;
-  stdoutIsTTY?: boolean;
-  promptTimeoutMs?: number | undefined;
-}
-
-type PromptAnswer = { kind: "line"; value: string } | { kind: "eof" } | { kind: "timeout" };
-
-function readAnswer(
-  stdin: NodeJS.ReadableStream,
-  timeoutMs: number = SKILL_PROMPT_TIMEOUT_MS
-): Promise<PromptAnswer> {
+/** A line, or undefined for EOF, a stream error or the timeout. */
+function readAnswer(stdin: NodeJS.ReadableStream, timeoutMs: number): Promise<string | undefined> {
   return new Promise((resolve) => {
     const lines = createInterface({ input: stdin, terminal: false });
-    let settled = false;
-    const timer = setTimeout(() => done({ kind: "timeout" }), timeoutMs);
-    timer.unref?.();
-    const done = (answer: PromptAnswer) => {
-      if (settled) return;
-      settled = true;
+    const done = (answer: string | undefined) => {
       clearTimeout(timer);
       // Resolve before closing: close() emits `close` synchronously.
       resolve(answer);
       lines.close();
     };
-    lines.once("line", (value) => done({ kind: "line", value }));
-    lines.once("close", () => done({ kind: "eof" }));
-    lines.once("error", () => done({ kind: "eof" }));
+    const timer = setTimeout(() => done(undefined), timeoutMs);
+    timer.unref();
+    lines.once("line", done);
+    lines.once("close", () => done(undefined));
+    lines.once("error", () => done(undefined));
   });
 }
 
 /**
- * Ask once after a command finishes. Only an explicit Enter (empty line), `y` or
- * `yes` installs; any other line records `declined`. EOF/Ctrl-D and the 60-second
- * timeout count as no answer: nothing is stored and nothing is installed. A failed
- * install prints a one-line hint, stores nothing and never throws, so the finished
- * command's exit code is untouched.
+ * Ask once, after a successful command. Enter, `y` or `yes` installs; any other line records
+ * `declined`; EOF and the 60-second timeout store nothing. Never throws, so the finished command's
+ * exit code stands. Returns whether the question was asked.
  */
 export async function maybePromptForSkillInstall(
   directory: string,
-  options: SkillPromptOptions = {}
+  options: {
+    args?: readonly string[];
+    env?: NodeJS.ProcessEnv;
+    stdin?: NodeJS.ReadableStream & { isTTY?: boolean };
+    stdout?: NodeJS.WritableStream & { isTTY?: boolean };
+    stderr?: NodeJS.WritableStream;
+    stdinIsTTY?: boolean;
+    stdoutIsTTY?: boolean;
+    promptTimeoutMs?: number;
+  } = {}
 ): Promise<boolean> {
   try {
     const env = options.env ?? process.env;
-    const stdout = options.stdout ?? process.stdout;
-    const stderr = options.stderr ?? process.stderr;
     const stdin = options.stdin ?? process.stdin;
-    const preference = await readSkillPreference(directory);
+    const stdout = options.stdout ?? process.stdout;
     if (
       !shouldPromptForSkillInstall({
         args: options.args ?? process.argv.slice(2),
         env,
-        stdinIsTTY: options.stdinIsTTY ?? Boolean((stdin as { isTTY?: boolean }).isTTY),
-        stdoutIsTTY: options.stdoutIsTTY ?? Boolean((stdout as { isTTY?: boolean }).isTTY),
-        hasStoredPreference: preference !== null,
-      })
+        stdinIsTTY: options.stdinIsTTY ?? Boolean(stdin.isTTY),
+        stdoutIsTTY: options.stdoutIsTTY ?? Boolean(stdout.isTTY),
+      }) ||
+      (await readSkillPreference(directory)) !== null
     )
       return false;
     stdout.write(
       "Install the runnel agent skill so your coding agents know how to use runnel? You'll choose which agents next. [Y/n] "
     );
-    const answer = await readAnswer(stdin, options.promptTimeoutMs ?? SKILL_PROMPT_TIMEOUT_MS);
-    if (answer.kind !== "line") return true;
-    const normalized = answer.value.trim().toLowerCase();
-    const accepted = normalized === "" || normalized === "y" || normalized === "yes";
-    if (!accepted) {
+    const answer = await readAnswer(stdin, options.promptTimeoutMs ?? 60_000);
+    if (answer === undefined) return true;
+    if (!["", "y", "yes"].includes(answer.trim().toLowerCase())) {
       await writeSkillPreference(directory, "declined").catch(() => undefined);
       return true;
     }
-    const result = await installSkill({ directory, env, interactive: true });
-    if (!result.ok)
-      stderr.write("Tip: run `runnel skill install` later to install the agent skill.\n");
+    if (!(await installSkill({ directory, env, interactive: true })).ok)
+      (options.stderr ?? process.stderr).write(
+        "Tip: run `runnel skill install` later to install the agent skill.\n"
+      );
     return true;
   } catch {
     return false;

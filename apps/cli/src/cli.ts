@@ -400,76 +400,19 @@ async function runCommand(): Promise<number> {
       command === "skill" &&
       (skillAction === "install" || skillAction === "remove" || skillAction === "status")
     ) {
-      const skill = await import("./skill.js");
+      const { cliVersion, skillCommand } = await import("./skill.js");
       let directory: string;
       try {
         directory = catalogDirectory();
       } catch {
         if (values.json)
           process.stdout.write(
-            `${JSON.stringify({ ok: false, installed: false, skillVersion: null, cliVersion: skill.cliVersion(), upToDate: null, preference: null, agents: [], matchesBundled: false, path: null, code: "CatalogInvalid" })}\n`
+            `${JSON.stringify({ ok: false, installed: false, skillVersion: null, cliVersion: cliVersion(), upToDate: null, preference: null, agents: [], matchesBundled: false, path: null, code: "CatalogInvalid" })}\n`
           );
         else process.stderr.write(`${invalidPathMessage}\n`);
         return 1;
       }
-      if (skillAction === "status") {
-        const status = await skill.getSkillStatus(directory);
-        if (values.json) {
-          process.stdout.write(`${JSON.stringify({ ok: true, ...status })}\n`);
-        } else {
-          process.stdout.write(
-            status.installed
-              ? `Runnel agent skill: installed at ${status.path} (skill ${status.skillVersion ?? "unknown"}, CLI ${status.cliVersion})\n`
-              : "Runnel agent skill: not installed\n"
-          );
-          process.stdout.write(
-            status.agents.length > 0
-              ? `Agents: ${status.agents.join(", ")}\n`
-              : "Agents: none recorded. You choose them when you run `runnel skill install`.\n"
-          );
-          if (status.installed)
-            process.stdout.write(
-              status.matchesBundled
-                ? "Bundled copy: matches this CLI version.\n"
-                : "Bundled copy: differs from this CLI version. Run `runnel skill install` to refresh it.\n"
-            );
-          process.stdout.write(
-            status.preference === null
-              ? "Preference: none recorded. Run `runnel skill install` to install it.\n"
-              : `Preference: ${status.preference.choice} (CLI ${status.preference.version}, ${status.preference.at})\n`
-          );
-          if (status.installed && status.upToDate === false)
-            process.stdout.write(
-              `Installed skill version differs from the CLI. Run \`runnel skill install\` to refresh it.\n`
-            );
-        }
-        return 0;
-      }
-      const outcome =
-        skillAction === "install"
-          ? await skill.installSkill({ directory, json: values.json })
-          : await skill.removeSkill({ directory, json: values.json });
-      if (!outcome.ok) {
-        if (values.json)
-          process.stdout.write(
-            `${JSON.stringify({ ok: false, installed: outcome.installed, version: outcome.version, agents: outcome.agents, code: skillAction === "install" ? "skill-install-failed" : "skill-remove-failed" })}\n`
-          );
-        else
-          process.stderr.write(
-            skillAction === "install"
-              ? "Cannot install the runnel agent skill. Check that npx is available and you are online, then run `runnel skill install` again.\n"
-              : "Cannot remove the runnel agent skill. Run `runnel skill remove` again.\n"
-          );
-        return 1;
-      }
-      if (values.json)
-        process.stdout.write(
-          `${JSON.stringify({ ok: true, installed: outcome.installed, version: outcome.version, agents: outcome.agents })}\n`
-        );
-      else if (skillAction === "install")
-        process.stdout.write(`Installed the runnel agent skill (CLI ${outcome.version}).\n`);
-      else process.stdout.write("Removed the runnel agent skill.\n");
-      return 0;
+      return skillCommand(skillAction, directory, values.json ?? false);
     }
     try {
       const { getAgentGuide, getAgentSkillPath, readAgentSkill } = await import("./agent-help.js");
@@ -491,30 +434,12 @@ async function runCommand(): Promise<number> {
     }
   }
   if (command === "update") {
-    const [{ runUpdate }, skill] = await Promise.all([import("./update.js"), import("./skill.js")]);
-    const channel =
-      values.channel === "dev" || values.channel === "stable" ? values.channel : undefined;
-    let directory: string;
-    try {
-      directory = catalogDirectory();
-    } catch {
-      const inferred = channel ?? (skill.cliVersion().includes("-dev.") ? "dev" : "stable");
-      if (values.json)
-        process.stdout.write(
-          `${JSON.stringify({ ok: false, channel: inferred, from: skill.cliVersion(), to: null, updated: false, skillRefreshed: false, code: "CatalogInvalid" })}\n`
-        );
-      else process.stderr.write(`${invalidPathMessage}\n`);
-      return 1;
-    }
-    const { result, exitCode } = await runUpdate({
-      directory,
-      ...(channel === undefined ? {} : { channel }),
-      explicitChannel: channel !== undefined,
+    const { updateCommand } = await import("./update.js");
+    return updateCommand({
+      channel: values.channel === "dev" || values.channel === "stable" ? values.channel : undefined,
       check: values.check,
       json: values.json,
     });
-    if (values.json) process.stdout.write(`${JSON.stringify(result)}\n`);
-    return exitCode;
   }
   if (command === "ui") {
     const { runManager } = await import("./ui.js");
@@ -759,20 +684,15 @@ async function runCommand(): Promise<number> {
   }
 }
 
-/**
- * First-run skill prompt, after a successful command only. The gate inside
- * `maybePromptForSkillInstall` excludes non-TTY streams, CI, `--json`, help,
- * version, `skill …`, `update` and internal entry points; prompting never
- * changes the finished command's exit code.
- */
+/** After a successful command, a person at a terminal may be offered the agent skill once. */
 async function main(): Promise<number> {
   const status = await runCommand();
-  if (status === 0) {
+  if (status === 0 && process.stdin.isTTY && process.stdout.isTTY) {
     try {
       const { maybePromptForSkillInstall } = await import("./skill.js");
       await maybePromptForSkillInstall(catalogDirectory());
     } catch {
-      // A missing or invalid config path, or a failed prompt, is silent here.
+      // An invalid configuration path skips the prompt; the command already succeeded.
     }
   }
   return status;
