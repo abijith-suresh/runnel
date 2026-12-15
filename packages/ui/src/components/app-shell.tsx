@@ -51,9 +51,11 @@ export interface AppShellProps {
 
 /**
  * Links are keyed by address, so a new nav array (the current page changed) updates them in
- * place: keyboard focus stays on the link that was followed, and the indicator slides.
+ * place: keyboard focus stays on the link that was followed, and the indicator slides. In the
+ * collapsed rail a link shows only its icon; the label stays as its accessible name and its
+ * tooltip.
  */
-function NavList(props: { items: NavItem[]; onNavigate?: () => void }) {
+function NavList(props: { items: NavItem[]; collapsed?: boolean; onNavigate?: () => void }) {
   return (
     <nav aria-label="Main" class="relative flex flex-col gap-px px-2">
       <ListIndicator index={props.items.findIndex((item) => item.current)} class="inset-x-2" />
@@ -62,11 +64,15 @@ function NavList(props: { items: NavItem[]; onNavigate?: () => void }) {
           <a
             href={item().href}
             aria-current={item().current ? "page" : undefined}
+            title={props.collapsed ? item().label : undefined}
             onClick={() => props.onNavigate?.()}
-            class="relative flex h-8 items-center gap-2.5 rounded-md px-2 text-base text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=page]:font-medium aria-[current=page]:text-fg"
+            class={cn(
+              "relative flex h-8 items-center gap-2.5 rounded-md px-2 text-base text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=page]:font-medium aria-[current=page]:text-fg",
+              props.collapsed && "justify-center"
+            )}
           >
             <Show when={item().icon}>{(name) => <Icon name={name()} />}</Show>
-            {item().label}
+            <span class={cn(props.collapsed && "sr-only")}>{item().label}</span>
           </a>
         )}
       </For>
@@ -74,14 +80,24 @@ function NavList(props: { items: NavItem[]; onNavigate?: () => void }) {
   );
 }
 
-function SidebarBody(props: AppShellProps & { onNavigate?: () => void }) {
+function SidebarBody(
+  props: AppShellProps & { collapsed?: boolean; toggle?: JSX.Element; onNavigate?: () => void }
+) {
   return (
     <>
-      <div class="flex h-topbar shrink-0 items-center px-4">{props.brand}</div>
-      <div class="flex-1 overflow-y-auto py-2">
-        <NavList items={props.nav} onNavigate={props.onNavigate} />
+      <div
+        class={cn(
+          "flex h-topbar shrink-0 items-center gap-2",
+          props.collapsed ? "justify-center px-2" : "justify-between pr-2 pl-4"
+        )}
+      >
+        <Show when={!props.collapsed}>{props.brand}</Show>
+        {props.toggle}
       </div>
-      <Show when={props.actions}>
+      <div class="flex-1 overflow-y-auto py-2">
+        <NavList items={props.nav} collapsed={props.collapsed} onNavigate={props.onNavigate} />
+      </div>
+      <Show when={props.actions && !props.collapsed}>
         <div class="flex shrink-0 items-center gap-2 border-t border-line px-4 py-3">
           {props.actions}
         </div>
@@ -91,14 +107,23 @@ function SidebarBody(props: AppShellProps & { onNavigate?: () => void }) {
 }
 
 /**
- * Full-width page frame. From the md breakpoint up: a fixed-width sidebar with the brand,
- * the main navigation and an actions slot, next to the page. Below it: a top bar whose
- * menu button opens the same sidebar as a drawer.
+ * Full-width page frame. From the md breakpoint up: a sidebar with the brand, the main
+ * navigation and an actions slot, next to the page. Its button collapses it to an icon rail
+ * for more room and expands it again; the choice lasts while the shell is mounted. Below md:
+ * a top bar whose menu button opens the same sidebar as a drawer.
  */
 export function AppShell(props: AppShellProps) {
   const [open, setOpen] = createSignal(false);
+  const [collapsed, setCollapsed] = createSignal(false);
   return (
-    <div class="min-h-dvh md:grid md:grid-cols-[var(--rn-sidebar)_minmax(0,1fr)]">
+    <div
+      class={cn(
+        "min-h-dvh md:grid",
+        collapsed()
+          ? "md:grid-cols-[var(--rn-rail)_minmax(0,1fr)]"
+          : "md:grid-cols-[var(--rn-sidebar)_minmax(0,1fr)]"
+      )}
+    >
       <a
         href="#main"
         class="sr-only z-50 rounded-md bg-primary px-3 py-1.5 text-primary-fg focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
@@ -106,8 +131,27 @@ export function AppShell(props: AppShellProps) {
         Skip to content
       </a>
 
-      <aside class="sticky top-0 hidden h-dvh flex-col border-r border-line bg-surface md:flex">
-        <SidebarBody {...props} />
+      <aside
+        id="sidebar"
+        data-collapsed={collapsed() ? "" : undefined}
+        class="sticky top-0 hidden h-dvh flex-col border-r border-line bg-surface md:flex"
+      >
+        <SidebarBody
+          {...props}
+          collapsed={collapsed()}
+          toggle={
+            <button
+              type="button"
+              aria-label={collapsed() ? "Expand sidebar" : "Collapse sidebar"}
+              aria-controls="sidebar"
+              title={collapsed() ? "Expand sidebar" : "Collapse sidebar"}
+              onClick={() => setCollapsed(!collapsed())}
+              class="inline-flex size-control shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-muted rn-press [--rn-press-scale:0.92] hover:bg-hover hover:text-fg"
+            >
+              <Icon name="sidebar" />
+            </button>
+          }
+        />
       </aside>
 
       <header class="sticky top-0 z-40 flex h-topbar items-center gap-2 border-b border-line bg-bg/85 px-2 backdrop-blur-md md:hidden">
@@ -161,7 +205,7 @@ export interface PageHeaderProps {
 
 export function PageHeader(props: PageHeaderProps) {
   return (
-    <header class="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+    <header class="flex min-h-control flex-wrap items-end justify-between gap-x-6 gap-y-3">
       <div class="flex min-w-0 flex-col gap-1">
         <Show when={props.eyebrow}>
           <div class="text-sm text-fg-subtle">{props.eyebrow}</div>

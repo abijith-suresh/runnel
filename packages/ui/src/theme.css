@@ -41,6 +41,10 @@
   --color-danger-soft: var(--rn-danger-soft);
   --color-warning: var(--rn-warning);
   --color-warning-soft: var(--rn-warning-soft);
+  --color-code-key: var(--rn-code-key);
+  --color-code-string: var(--rn-code-string);
+  --color-code-number: var(--rn-code-number);
+  --color-code-type: var(--rn-code-type);
   --color-transparent: transparent;
   --color-current: currentColor;
 
@@ -85,6 +89,7 @@
   --spacing-row: var(--rn-row);
   --spacing-topbar: var(--rn-topbar);
   --spacing-sidebar: var(--rn-sidebar);
+  --spacing-rail: var(--rn-rail);
 }
 
 @layer base {

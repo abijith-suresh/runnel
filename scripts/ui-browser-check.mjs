@@ -545,6 +545,15 @@ try {
     { dark: noOverflow, light: noOverflow },
     "Browse document or page overflows at 390 px"
   );
+  // The long string is one coloured value, and the document copies exactly at phone width.
+  assert.equal(
+    await longDocument.locator("span", { hasText: "-body-end" }).textContent(),
+    `"${"abcdefghij".repeat(20)}-body-end"`
+  );
+  const longItem = documentsList.getByRole("listitem").first();
+  await longItem.getByRole("button", { name: "Copy document", exact: true }).click();
+  await longItem.getByRole("button", { name: "Copied", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), longDocumentText);
   await page.setViewportSize(sizes[0]);
   await page.getByRole("button", { name: "Previous page", exact: true }).click();
   await page.getByText("Truncated at 512 KiB", { exact: true }).waitFor();
@@ -552,7 +561,133 @@ try {
     await page.getByRole("button", { name: "Previous page", exact: true }).isDisabled(),
     true
   );
-  process.stdout.write("Browse, filtered find, paging and count passed\n");
+
+  // Highlighting: keys, $ type keys, strings and numbers each take their own colour, at least
+  // 4.5:1 in both themes. Values are text, never markup, and copy exactly as shown.
+  await collectionsNav.getByRole("button", { name: "invoices", exact: true }).click();
+  await page.getByText("1–1", { exact: true }).waitFor();
+  const invoice = documentsList.getByRole("listitem").first();
+  const invoicePre = invoice.locator("pre");
+  const invoiceText = await invoicePre.textContent();
+  for (const line of [
+    '"_id": { "$oid": "65a1f00000000000000000ff" },',
+    String.raw`"note": "Quoted \"text\", a \\ backslash and <b>not markup</b>",`,
+    '"total": { "$numberDecimal": "1499.99" },',
+    '"ledger": { "$numberLong": "9007199254740993" },',
+    '"ratio": 0.25,',
+    '"paid": true,',
+    '"voidedAt": null,',
+    '"$binary": {',
+    '"qty": 3,',
+    '"tags": []',
+    '"meta": {}',
+  ])
+    assert(invoiceText.includes(line), `${line} missing from ${invoiceText}`);
+  assert.equal(
+    await invoicePre.evaluate((pre) =>
+      [...pre.querySelectorAll("*")].every((el) => el.tagName === "SPAN" && !el.children.length)
+    ),
+    true,
+    "Document text rendered as markup"
+  );
+  const palette = {};
+  for (const colorScheme of ["dark", "light"]) {
+    await page.emulateMedia({ colorScheme });
+    palette[colorScheme] = await invoicePre.evaluate((pre) => {
+      const rgb = (css) =>
+        css
+          .match(/[\d.]+/g)
+          .slice(0, 3)
+          .map(Number);
+      const luminance = (css) => {
+        const [r, g, b] = rgb(css).map((v) => {
+          const c = v / 255;
+          return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      let backdrop = pre;
+      while (getComputedStyle(backdrop).backgroundColor === "rgba(0, 0, 0, 0)")
+        backdrop = backdrop.parentElement;
+      const behind = luminance(getComputedStyle(backdrop).backgroundColor);
+      const contrast = (css) => {
+        const [a, b] = [luminance(css), behind].sort((x, y) => y - x);
+        return (a + 0.05) / (b + 0.05);
+      };
+      const spans = [...pre.querySelectorAll("span")];
+      const colour = (text) => getComputedStyle(spans.find((s) => s.textContent === text)).color;
+      return {
+        key: colour('"number"'),
+        type: colour('"$oid"'),
+        string: colour('"INV-0001"'),
+        number: colour("0.25"),
+        literals: [colour("true"), colour("null")],
+        plain: getComputedStyle(pre).color,
+        minimum: Math.min(
+          contrast(getComputedStyle(pre).color),
+          ...spans.map((s) => contrast(getComputedStyle(s).color))
+        ),
+      };
+    });
+  }
+  for (const [colorScheme, colours] of Object.entries(palette)) {
+    const { key, type, string, number, plain } = colours;
+    assert.equal(new Set([key, type, string, number, plain]).size, 5, colorScheme);
+    assert.deepEqual(colours.literals, [number, number], colorScheme);
+    assert(colours.minimum >= 4.5, `${colorScheme} code contrast ${colours.minimum}`);
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await capture("browse-highlighting");
+  await invoice.hover();
+  await invoice.getByRole("button", { name: "Copy document", exact: true }).click();
+  await invoice.getByRole("button", { name: "Copied", exact: true }).waitFor();
+  const copiedInvoice = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(copiedInvoice, invoiceText);
+  assert.equal(
+    JSON.parse(copiedInvoice).note,
+    'Quoted "text", a \\ backslash and <b>not markup</b>'
+  );
+
+  // The sidebar collapses to an icon rail from the keyboard, for more room on a laptop. Links
+  // keep their names and still navigate; it expands again from the same button.
+  const sidebar = page.locator("aside#sidebar");
+  const width = async (locator) => Math.round((await locator.boundingBox()).width);
+  const mainWide = await width(page.locator("main"));
+  await page.getByRole("button", { name: "Collapse sidebar", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  const expandSidebar = page.getByRole("button", { name: "Expand sidebar", exact: true });
+  await expandSidebar.waitFor();
+  assert.equal(await expandSidebar.evaluate((button) => button === document.activeElement), true);
+  assert.equal(await width(sidebar), 49);
+  assert.equal(await width(page.locator("main")), mainWide + 224 - 49);
+  const rail = sidebar.getByRole("navigation", { name: "Main" });
+  // Each link is an icon-only square that keeps its name.
+  for (const name of ["Connections", "Browse", "Activity", "Settings"])
+    assert.equal(await width(rail.getByRole("link", { name, exact: true })), 32, name);
+  await capture("browse-collapsed");
+  await rail.getByRole("link", { name: "Activity", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
+  await noSideScroll();
+  // Below md the rail gives way to the top bar, and the drawer keeps its labels.
+  await page.setViewportSize(sizes[1]);
+  assert.equal(await expandSidebar.isVisible(), false);
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  assert.equal(
+    await page.getByRole("dialog").getByText("Browse", { exact: true }).isVisible(),
+    true
+  );
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.setViewportSize(sizes[0]);
+  await expandSidebar.focus();
+  await page.keyboard.press(" ");
+  await page.getByRole("button", { name: "Collapse sidebar", exact: true }).waitFor();
+  assert.equal(await width(sidebar), 224);
+  assert((await width(sidebar.getByRole("link", { name: "Activity", exact: true }))) > 32);
+  process.stdout.write(
+    "Browse, filtered find, paging and count, highlighting and sidebar collapse passed\n"
+  );
 
   const pairUrl = (await requestFixture("pair")).url;
   const pairCode = new URLSearchParams(new URL(pairUrl).hash.slice(1)).get("pair");

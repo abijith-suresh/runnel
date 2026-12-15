@@ -46,4 +46,42 @@ describe("AppShell", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(menu));
   });
+
+  it("collapses the sidebar to a rail from the keyboard and expands it again", async () => {
+    const user = userEvent.setup();
+    render(() => <Shell />);
+    const sidebar = document.getElementById("sidebar");
+    const collapse = screen.getByRole("button", { name: "Collapse sidebar" });
+    collapse.focus();
+    await user.keyboard("{Enter}");
+    // The same button stays focused and now expands; links keep their names as tooltips.
+    expect(document.activeElement).toBe(collapse);
+    expect(collapse.getAttribute("aria-label")).toBe("Expand sidebar");
+    expect(sidebar?.hasAttribute("data-collapsed")).toBe(true);
+    const rail = within(sidebar as HTMLElement).getByRole("navigation", { name: "Main" });
+    const links = within(rail).getAllByRole("link");
+    expect(links.map((l) => l.getAttribute("title"))).toEqual([
+      "Connections",
+      "Activity",
+      "Settings",
+    ]);
+    expect(within(rail).getByRole("link", { name: "Activity" })).toBeTruthy();
+    expect(within(sidebar as HTMLElement).queryByRole("link", { name: "runnel" })).toBeNull();
+    await user.keyboard(" ");
+    expect(collapse.getAttribute("aria-label")).toBe("Collapse sidebar");
+    expect(sidebar?.hasAttribute("data-collapsed")).toBe(false);
+    expect(links.map((l) => l.getAttribute("title"))).toEqual([null, null, null]);
+  });
+
+  it("keeps labels in the narrow-screen drawer while the sidebar is collapsed", async () => {
+    const user = userEvent.setup();
+    render(() => <Shell />);
+    await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    await user.click(screen.getByRole("button", { name: "Open navigation" }));
+    const drawer = await screen.findByRole("dialog", { name: "Navigation" });
+    expect(within(drawer).queryByRole("button", { name: /sidebar/ })).toBeNull();
+    expect(within(drawer).getByRole("link", { name: "Activity" }).textContent).toBe("Activity");
+    for (const link of within(drawer).getAllByRole("link"))
+      expect(link.getAttribute("title")).toBeNull();
+  });
 });
