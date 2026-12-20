@@ -17,7 +17,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ServerRecord } from "../src/protocol.ts";
 
-const root = fileURLToPath(new URL("..", import.meta.url));
+const { RUNNEL_TEST_PACKAGE } = process.env;
+const root = RUNNEL_TEST_PACKAGE ?? fileURLToPath(new URL("..", import.meta.url));
 const keyring = `
 import {existsSync,readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";

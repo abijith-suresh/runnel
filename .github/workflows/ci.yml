@@ -195,12 +195,7 @@ jobs:
           tarball="$(npm pack --ignore-scripts --workspace @abijith-suresh/runnel --pack-destination "$RUNNER_TEMP")"
           echo "RUNNEL_TARBALL=$RUNNER_TEMP/$tarball" >> "$GITHUB_ENV"
       - name: Enforce Linux server budgets
-        env:
-          RUNNEL_ENFORCE_SERVER_BUDGETS: "1"
-        run: >-
-          node --test --test-concurrency=1
-          --test-name-pattern='^a crashed server releases|^a runaway script times out|^Linux server budgets'
-          apps/cli/test/daemon.test.mts apps/cli/test/server-operations.test.mts
+        run: npm run measure -- --enforce
       - name: Set up minimum Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
