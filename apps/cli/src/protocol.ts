@@ -243,7 +243,6 @@ export const ERRORS = {
   Cancelled: "The operation was cancelled. A write may already have happened.",
   OutcomeUnknown:
     "The server connection closed before the result arrived. It was not retried. Check before repeating a write.",
-  Busy: "Too much is running at once. Retry shortly.",
   ServerUnavailable: "The Runnel server did not start.",
   ServerStopping: "The Runnel server is stopping. Retry shortly.",
   Unauthorized: "This session has ended. Run runnel ui for a new link.",

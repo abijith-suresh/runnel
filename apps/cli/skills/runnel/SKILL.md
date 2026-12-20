@@ -47,10 +47,10 @@ Environment names such as `sandbox` promise nothing about isolation.
 
 Each database command prints one JSON object on stdout. Read `ok` first.
 Success puts the result under `data`; failure puts `code` and `message` under
-`error` and exits 1. Bounded results carry `data.truncated`. When it is true,
-you have part of the answer, and `data.truncationReason` says whether the
-document cap or the byte cap stopped it. A mistyped command or flag prints a
-usage line on stderr instead, with empty stdout.
+`error` and exits 1. Bounded results carry `data.truncated`: `false` when the
+result is complete, otherwise `"documents"` or `"bytes"`, the cap that stopped
+it. A mistyped command or flag prints a usage line on stderr instead, with
+empty stdout.
 
 The database user's permissions decide what you can read and write. Runnel
 adds no read-only mode and no approval step. Aggregation stages such as `$out`
@@ -59,11 +59,6 @@ run it.
 
 `runnel <command> --help` lists exact flags. `runnel guide <topic>` prints
 one section of this file: `query`, `scripts`, `errors`, `management` or `all`.
-`runnel skill path` prints where this file is installed. `runnel skill install`
-installs it for the coding agents the user picks there (and `runnel skill status`
-reports them);
-`runnel update` updates the CLI and refreshes an installed skill. You should
-not need `--help` for everyday work: the commands and flags above are complete.
 
 ## Query
 
@@ -80,7 +75,7 @@ runnel aggregate orders -d app --pipeline-file revenue.json
 ```
 
 ```json
-{"ok":true,"data":{"env":"work","db":"identity","collection":"accounts","format":"ejson","count":5}}
+{"ok":true,"data":{"env":"work","connection":"primary","db":"identity","collection":"accounts","count":5}}
 ```
 
 MongoDB returns nothing, not an error, for a collection that doesn't exist.
@@ -100,7 +95,7 @@ Results come back as canonical Extended JSON (EJSON) unless you pass
 `{"$date":{"$numberLong":"1704067200000"}}`. Read the string inside the
 wrapper as the value. Reuse the same wrappers in filters to match exact
 values, for example `{"seq":{"$gte":{"$numberLong":"9007199254740993"}}}`.
-`--format json` gives plainer numbers but fails with `ResultPrecisionLoss`
+`--format json` gives plainer numbers but fails with `ResultInexact`
 rather than round an Int64 that JavaScript can't hold exactly.
 
 `find`, `aggregate` and `export` return 100 documents unless you pass
@@ -120,7 +115,7 @@ runnel export orders -d app --filter '{"status":"paid"}' --sort '{"_id":1}' --ou
 ```
 
 ```json
-{"ok":true,"data":{"env":"work","db":"app","collection":"orders","format":"ejson","output":"/home/me/paid-orders.ejson","documents":100,"bytes":24048,"truncated":true,"truncationReason":"documents","limits":{"documents":100,"bytes":524288}}}
+{"ok":true,"data":{"env":"work","connection":"primary","db":"app","collection":"orders","format":"ejson","truncated":"documents","output":"/home/me/paid-orders.ejson","documents":100,"bytes":24048}}
 ```
 
 `--output` must name a file that doesn't exist yet, in a directory that
@@ -165,7 +160,7 @@ runnel run admins.mjs -d app --args '{"role":"admin"}' --timeout 30s
 ```
 
 ```json
-{"ok":true,"data":{"env":"work","db":"app","format":"ejson","value":{"admins":{"$numberInt":"5"},"orders":{"$numberInt":"32"}},"limits":{"bytes":524288}}}
+{"ok":true,"data":{"env":"work","connection":"primary","db":"app","format":"ejson","value":{"admins":{"$numberInt":"5"},"orders":{"$numberInt":"32"}}}}
 ```
 
 - `db` is the MongoDB Node driver's own `Db` for the database you selected
@@ -179,9 +174,9 @@ runnel run admins.mjs -d app --args '{"role":"admin"}' --timeout 30s
 - `connect({ env, connection, db })` returns a `Db` for any registered target,
   chosen by name with the same rule as the CLI flags. Leave out a key only
   when that level has one choice. `connect` does not inherit the script's own
-  flags.
+  flags. A failed lookup throws an error whose `code` is in the list below.
 - `args` is `{}` by default. `--args '<json>'` or `--args-file <file>` passes
-  an object. Words after `--` arrive as an array of strings:
+  a JSON value. Words after `--` arrive as an array of strings:
   `runnel run s.mjs -d app -- 42 eu` gives `["42","eu"]`.
 - `bson` is the driver's BSON library: `new bson.ObjectId(id)`,
   `bson.Long.fromString(s)`, `bson.Decimal128.fromString(s)`. Arguments are
@@ -189,21 +184,21 @@ runnel run admins.mjs -d app --args '{"role":"admin"}' --timeout 30s
   strings.
 - `signal` aborts when the run ends. Pass it to driver calls as `{ signal }`.
 
-Return plain data: documents, arrays, numbers, strings. Runnel encodes it as
-EJSON under `data.value`, up to 512 KiB. Don't return cursors or handles.
-`undefined` at the top level becomes `null`; nested `undefined` fails with
-`ResultEncodingFailed`. Runnel discards `console.log` output, so put anything
+Return plain data: documents, arrays, numbers, strings and BSON values. Runnel
+encodes it as EJSON under `data.value`, up to 512 KiB. `undefined` at the top
+level becomes `null`. Anything EJSON would silently drop or flatten, such as
+nested `undefined`, functions, `Set`s, class instances, cursors and handles,
+fails with `ResultInvalid`. Runnel discards `console.log` output, so put anything
 you need in the return value.
 
 Every run has a deadline. `--timeout` takes one integer and one unit: `500ms`,
 `30s`, `5m` or `1h`. Write `150s`, not `2m30s`. `0` turns the deadline off.
 Without the flag the user's default applies, five minutes unless they changed
 it. The clock starts when the command does. At the deadline Runnel aborts
-`signal`, kills the script's database sessions and returns
-`OperationTimedOut` or `ScriptTimedOut`.
-Ctrl+C or a dropped CLI cancels the same way.
+`signal`, stops the script's process, ends its database sessions and returns
+`ScriptTimedOut`. Ctrl+C or a dropped CLI cancels the same way.
 
-Runnel loads the script fresh on every run, resolves its path from your
+Every run gets its own process. Runnel resolves the script's path from your
 current directory and resolves its imports from the script's own directory.
 The script runs as the user's OS account with the database user's
 permissions.
@@ -215,23 +210,25 @@ fix, and target errors list the valid names.
 
 - `EnvironmentRequired`, `ConnectionRequired`, `DatabaseRequired`, or the
   `NotFound` variants: pick a name from the list in the message.
-- `InputInvalid`, `InputTooLarge`: the message names the flag. JSON inputs are
-  limited to 256 KiB each, and only one flag per command can read stdin.
+- `InputInvalid`: a name, value or JSON input is malformed. Check the quoting,
+  or move the JSON to a file. `InputTooLarge`: a command's inputs are limited to
+  1 MiB together.
 - `QueryInvalid`: MongoDB rejected an operator or value.
-- `ResultPrecisionLoss`: drop `--format json`.
+- `ResultInexact`: drop `--format json`.
 - `ResultTooLarge`: return less, or project fewer fields.
 - `OutputExists`: choose a new `--output` file name.
-- `OperationTimedOut`, `ScriptTimedOut`: raise `--timeout`, or do less per run.
+- `ScriptTimedOut`: raise `--timeout`, or do less per run. `DatabaseTimedOut`:
+  other commands stop after 15 seconds, so narrow the query or use a script.
 - `ScriptInvalid`: the module failed to load or has no default-exported
   function. `ScriptFailed` means the function threw; Runnel hides the thrown
   message, so return diagnostic values instead of throwing while you debug.
 - `PermissionDenied`, `AuthenticationFailed`: the database user isn't allowed.
   Tell the user. Don't look for another way in.
-- `SecretNotFound`, `SecretUnavailable`: the stored credential is missing or
+- `CredentialNotFound`, `CredentialStoreUnavailable`: the stored credential is missing or
   the OS keychain is locked. The user fixes this; see Management.
 
-A timeout, cancellation, `WorkerCrashed`, `OperationOutcomeUnknown` or a lost
-connection does not mean a write failed. It may have committed. Runnel never
+A timeout, cancellation, `ScriptFailed`, `OutcomeUnknown` or a lost connection
+does not mean a write failed. It may have committed. Runnel never
 replays a request. Before running anything that writes a second time, query
 the data to see what happened. `runnel history` lists recent operations and
 their outcomes, without arguments or results.
@@ -248,24 +245,16 @@ connection string at a hidden prompt.
 Commands for you:
 
 ```sh
-runnel connection test primary -e work       # ping, then refresh known databases
-runnel connection databases primary -e work  # refresh known databases only
-runnel history                               # recent operations, newest first
-runnel config                                # catalog and settings, no credentials
+runnel connection test primary -e work  # connect, then refresh known databases
+runnel history                          # recent operations, newest first
+runnel settings                         # timeouts, history and theme
 runnel server status
-runnel server stop                           # --force if it hangs
-runnel skill status                          # add --json for machine output
-runnel skill install                         # install this skill for the agents you pick
-runnel update --check                        # report an available update; add --channel dev|stable to pick one
+runnel server stop
 ```
 
-Database commands and `runnel ui` start the background server on demand. It
-holds the connection pools and stops itself after 30 idle minutes. You never
-need to start it. After an upgrade or a crash the next command starts a fresh
-one. `runnel update` (only when the user asks) stops the server, installs the
-exact new release, verifies the new binary and refreshes an installed skill.
-Ask the user before running `runnel update` or `runnel skill remove`; both
-change their setup, and removal also forgets which agents had the skill.
+Commands start the background server on demand. It holds the database clients
+and stops itself after 30 idle minutes. You never need to start it. After an
+upgrade or a crash the next command starts a fresh one.
 
 `RUNNEL_HOME`, set to an absolute path, points Runnel at a separate catalog.
 Run `runnel server stop` before switching it.

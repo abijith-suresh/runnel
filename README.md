@@ -20,8 +20,6 @@ npm install -g @abijith-suresh/runnel@dev
 runnel ui
 ```
 
-On first run, it offers to install the agent skill (or run `runnel skill install`). Update with `runnel update`.
-
 Open the one-time link yourself. Choose an environment, name the connection
 and enter the connection string on the local page. Check that the database you
 want appears. Keep the setup link private.
@@ -31,9 +29,12 @@ want appears. Keep the setup link private.
 > Run `runnel guide` and `runnel ls`. Find the reporting database. If several
 > connections match, ask me which one to use.
 
-Then ask your question. Run `runnel skill install` first and pick your coding
-agents there; `runnel skill status` reports the installed skill. The bundled
-copy still prints offline at the path from `runnel skill path`, even before
-setup.
+Then ask your question. To teach your agents Runnel up front, add its skill once:
+
+```sh
+npx skills add abijith-suresh/runnel
+```
+
+To update Runnel, run the `npm install` command again.
 
 [Agent skill](apps/cli/skills/runnel/SKILL.md) · [CLI reference](apps/cli/skills/runnel/references/cli.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
