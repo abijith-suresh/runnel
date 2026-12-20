@@ -20,7 +20,18 @@ test("help, version, guide, syntax errors and bounded input need no server and n
   const h = harness(t);
   assert.match((await h.run("--version")).stdout, /^\d+\.\d+\.\d+/);
   assert.match((await h.run("--help")).stdout, /runnel find/);
-  assert.match((await h.run("help", "connection", "rotate")).stdout, /hidden prompt/);
+  const rotate = (await h.run("help", "connection", "rotate")).stdout;
+  assert.match(rotate, /hidden prompt/);
+  assert.match(rotate, /Example +runnel connection rotate reports -e work/);
+  assert.match(
+    (await h.run("help", "run")).stdout,
+    /--args-file.*[\s\S]+--timeout.*[\s\S]+Example +runnel run/
+  );
+  assert.match((await h.run("help", "export")).stdout, /--output.*[\s\S]+Example +runnel export/);
+  assert.match((await h.run("export", "items")).stderr, /--output/);
+  assert.match((await h.run("connection", "rotate", "db")).stderr, /--env/);
+  assert.match((await h.run("find", "items", "--limit")).stderr, /--limit/);
+  assert.match((await h.run("run")).stderr, /<path>/);
   assert.equal((await h.run("help", "find")).stdout, (await h.run("find", "--help")).stdout);
   assert.match((await h.run("guide")).stdout, /^## Overview/);
   const all = (await h.run("guide", "all")).stdout;
@@ -58,6 +69,7 @@ test("help, version, guide, syntax errors and bounded input need no server and n
     "TerminalRequired"
   );
   await h.error("EnvironmentNotFound", "connection", "rotate", "db", "-e", "work");
+  await h.error("InputInvalid", "run", "missing.mjs", "--args", '{"nested":[9007199254740993]}');
 });
 
 test("real terminal prompt suppresses echo and Ctrl-C cancels", {
@@ -104,9 +116,8 @@ test("export checks first and commits private, complete arrays without replacing
   const m = await mongod(t, {
     databases: ["shop", "not.allowed", "x".repeat(70)],
     documents: [{ name: "a" }, { name: "b" }],
-    onCommand: (command) => {
-      if ("find" in command && command["filter"].race)
-        writeFileSync(join(h.dir, "race.json"), "winner");
+    onCommand: ({ find, filter }) => {
+      if (find && filter.race) writeFileSync(join(h.dir, "race.json"), "winner");
       return undefined;
     },
   });

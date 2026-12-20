@@ -8,6 +8,7 @@ import {
   type Data,
   type Failure,
   type Input,
+  type Json,
   LIMITS,
   type Databases as Names,
   type OperationName,
@@ -32,6 +33,12 @@ import type { history } from "./history.ts";
 import type { Scripts, ScriptTarget } from "./scripts.ts";
 import { fields, integer } from "./settings.ts";
 import { resolve } from "./targets.ts";
+
+function exactNumbers(value: Json): boolean {
+  if (typeof value === "number")
+    return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
+  return !value || typeof value !== "object" || Object.values(value).every(exactNumbers);
+}
 
 const empty = S.Record(S.String, S.Never);
 const pair = { env: name, connection: name };
@@ -398,7 +405,7 @@ export function makeOperations(
         format,
         path: S.String.check(S.makeFilter(isAbsolute)),
         timeoutMs: fields.scriptTimeoutMs,
-        args: S.optionalKey(S.Json),
+        args: S.optionalKey(S.Json.check(S.makeFilter(exactNumbers))),
       }),
       browser: false,
       run: (input, terminal) =>
