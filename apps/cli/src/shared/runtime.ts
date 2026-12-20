@@ -63,14 +63,10 @@ export function readRecord({ dir, record }: Runtime): ServerRecord | undefined {
     }
     return state;
   } catch (error) {
-    if (
-      missing(error) ||
-      error instanceof SyntaxError ||
-      // Invalid UTF-8.
-      error instanceof TypeError ||
-      (error instanceof RunnelError && error.code === "InputTooLarge")
-    )
-      return;
-    throw new RunnelError("ServerUnavailable");
+    if (error instanceof RunnelError && error.code !== "InputTooLarge")
+      throw new RunnelError("ServerUnavailable");
+    // Missing or damaged. Windows also denies access to a file that is being deleted.
+    // Either way the next server writes a new one.
+    return;
   }
 }
