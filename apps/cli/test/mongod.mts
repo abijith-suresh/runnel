@@ -167,6 +167,7 @@ export async function mongod(t: TestContext, options: Options = {}) {
   }
 
   const server = createServer((socket) => {
+    socket.unref();
     sockets.add(socket);
     socket.on("error", () => socket.destroy());
     socket.once("close", () => sockets.delete(socket));
@@ -180,6 +181,8 @@ export async function mongod(t: TestContext, options: Options = {}) {
       }
     });
   });
+  // A failed hook skips the ones after it. Do not let that keep the test process running.
+  server.unref();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(async () => {
