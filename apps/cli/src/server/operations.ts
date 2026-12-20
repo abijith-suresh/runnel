@@ -65,6 +65,7 @@ type Operation<K extends OperationName> = {
 type Control = {
   status: () => Data<"server status">;
   stop: () => Promise<void>;
+  cancel: Effect.Effect<never, RunnelError>;
   link: () => Promise<string>;
 };
 
@@ -109,6 +110,8 @@ export function makeOperations(
   log: ReturnType<typeof history>,
   control: Control
 ) {
+  // Shutdown interrupts database work, never the reply from a completed catalog commit.
+  const interruptOnStop = Effect.raceFirst(control.cancel);
   const lookup = (input: ConnectionName) =>
     Effect.flatMap(readCatalog, (catalog) =>
       Effect.try({ try: () => entry(catalog, input), catch: asRunnelError })
@@ -116,7 +119,9 @@ export function makeOperations(
   function test(input: ConnectionName) {
     return Effect.gen(function* () {
       const current = yield* lookup(input);
-      const names = yield* db.use(current, (client, signal) => client.databases(signal));
+      const names = yield* db
+        .use(current, (client, signal) => client.databases(signal))
+        .pipe(interruptOnStop);
       let host = current.host;
       if (!host) {
         const uri = yield* Effect.tryPromise({
@@ -148,7 +153,7 @@ export function makeOperations(
         const target = yield* resolve(catalog, input);
         const { env, connection, db } = target;
         names = { env, connection };
-        const result = yield* run(target, catalog);
+        const result = yield* run(target, catalog).pipe(interruptOnStop);
         return data({ env, connection, db, ...result });
       });
       if (!terminal || !historyEnabled) return yield* work;
@@ -246,7 +251,7 @@ export function makeOperations(
         Effect.gen(function* () {
           const input = { env, connection };
           const expected = yield* lookup(input);
-          const { provider, host, databases } = yield* db.check(uri);
+          const { provider, host, databases } = yield* db.check(uri).pipe(interruptOnStop);
           return yield* edit(async (catalog, store) => {
             const current = entry(catalog, input, expected);
             const known = databases ? cache(databases) : { refreshedAt: null };

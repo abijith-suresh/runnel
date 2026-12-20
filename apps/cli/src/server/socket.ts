@@ -6,6 +6,7 @@ import { dirname } from "node:path";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Latch from "effect/Latch";
 import {
   ERRORS,
   type ErrorCode,
@@ -77,15 +78,15 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
         const db = yield* makeDatabases(settings.poolIdleTimeoutMs);
         const scripts = yield* makeScripts(db);
         const log = history(settings.historyLimit);
-        const active = new Set<AbortController>();
+        let active = 0;
         const drained = Promise.withResolvers<void>();
-        let stopping = false;
+        const stopping = Latch.makeUnsafe();
         let idle: NodeJS.Timeout | undefined;
         let browser: ReturnType<typeof startHttp> | undefined;
         let sessionUntil: (() => number) | undefined;
 
         function armIdle() {
-          if (!settings.idleTimeoutMs || active.size || stopping) return;
+          if (!settings.idleTimeoutMs || active || stopping.isOpen()) return;
           const check = () => {
             const left = (sessionUntil?.() ?? 0) - Date.now();
             if (left > 0) idle = setTimeout(check, left);
@@ -94,12 +95,10 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
           idle = setTimeout(check, settings.idleTimeoutMs);
         }
         function stop() {
-          if (!stopping) {
-            stopping = true;
+          if (stopping.openUnsafe()) {
             clearTimeout(idle);
             setTimeout(() => process.exit(1), 10000).unref();
-            for (const work of active) work.abort();
-            if (!active.size) drained.resolve();
+            if (!active) drained.resolve();
           }
           return drained.promise;
         }
@@ -109,9 +108,10 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
             pid: process.pid,
             version,
             rssBytes: process.memoryUsage.rss(),
-            active: active.size,
+            active,
           }),
           stop,
+          cancel: stopping.whenOpen(Effect.fail(new RunnelError("Cancelled"))),
           async link() {
             browser ??= import("./http.ts")
               .then((m) => m.startHttp(dispatch))
@@ -125,20 +125,15 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
           },
         });
         const dispatch: Dispatch = async (caller, operation, input, signal) => {
-          if (stopping) return fail("ServerStopping");
+          if (stopping.isOpen()) return fail("ServerStopping");
           if (typeof operation !== "string") return fail("InputInvalid");
-          const work =
-            operation === "server stop" || operation === "server status"
-              ? undefined
-              : new AbortController();
+          const work = operation !== "server stop" && operation !== "server status";
           if (work) {
             clearTimeout(idle);
-            active.add(work);
+            active++;
           }
           try {
-            const exit = await Effect.runPromiseExit(invoke(caller, operation, input), {
-              signal: work ? AbortSignal.any([signal, work.signal]) : signal,
-            });
+            const exit = await Effect.runPromiseExit(invoke(caller, operation, input), { signal });
             if (Exit.isSuccess(exit)) return { ok: true, ...exit.value };
             if (Cause.hasInterruptsOnly(exit.cause)) return fail("Cancelled");
             const error = Cause.squash(exit.cause);
@@ -149,8 +144,8 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
             return fail("InternalError");
           } finally {
             if (work) {
-              active.delete(work);
-              if (stopping && !active.size) drained.resolve();
+              active--;
+              if (stopping.isOpen() && !active) drained.resolve();
               armIdle();
             }
           }

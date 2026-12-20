@@ -43,9 +43,9 @@ export function resolve(catalog: Catalog, target: Target) {
               .sort()
               .map((d) => JSON.stringify(d))
               .join(", ")}.`
-          : (!item.refreshedAt && !names.length
-              ? "Database choices are unknown."
-              : "No matching databases are cached.") + " Run runnel ls --refresh.";
+          : !item.refreshedAt && !names.length
+            ? "Database choices are unknown. Run runnel ls --refresh."
+            : "No matching databases are cached. Run runnel ls --refresh.";
         fail(target.db === undefined ? "DatabaseRequired" : "DatabaseNotFound", hint);
       }
       return { env, connection, db, provider: item.provider, secretRef: item.secretRef };

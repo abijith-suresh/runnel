@@ -78,7 +78,7 @@ test("stop waits for an in-flight credential commit and refuses new work", async
   const stop = h.ok("server", "stop");
   await until(async () => (await api("overview")).error?.code === "ServerStopping");
   rmSync(h.file("slow"));
-  await pending;
+  assert.equal((await pending).ok, true);
   assert.deepEqual(await stop, { stopped: true });
   assert.equal((await h.ok("ls")).environments[0].connections[0].name, "one");
   assert.equal(Object.keys(JSON.parse(readFileSync(h.file("keyring.json"), "utf8"))).length, 1);
@@ -136,4 +136,15 @@ test("a lost internal stop reply still lets the new build run the unsent command
   await pending;
   assert.equal((await result).theme, "light");
   assert.notEqual(h.record().instance, old.instance);
+});
+
+test("stop cancels a blocked database operation and delivers its outcome", async (t) => {
+  const h = harness(t);
+  const { api } = await h.pair();
+  assert((await api("add", { env: "work", connection: "db", uri: "mongodb://localhost" })).ok);
+  writeFileSync(h.file("slow"), "");
+  const pending = h.error("Cancelled", "connection", "test", "db", "-e", "work");
+  await until(() => existsSync(h.file("waiting")));
+  assert.deepEqual(await h.ok("server", "stop"), { stopped: true });
+  await pending;
 });
