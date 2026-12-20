@@ -67,7 +67,12 @@ for (const field of [
   assert.deepEqual(Object.keys(manifest[field] ?? {}), []);
 for (const hook of ["preinstall", "install", "postinstall", "prepare"])
   assert(!manifest.scripts[hook]);
-assert.equal(typeof require("@napi-rs/keyring").AsyncEntry, "function");
+// Windows cannot delete a native library that this process has loaded.
+execFileSync(
+  process.execPath,
+  ["-e", 'require("node:assert")(require("@napi-rs/keyring").AsyncEntry)'],
+  { cwd: pkg }
+);
 
 const windows = process.platform === "win32";
 const launcher = join(prefix, windows ? "runnel.cmd" : "bin/runnel");

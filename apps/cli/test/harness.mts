@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -138,7 +139,8 @@ export function harness(t: TestContext) {
       await run("server", "stop");
       await until(() => !existsSync(file("server/server.json")));
     }
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+    // Unlike rmSync, this retries on Windows while the stopped server lets go of its lock.
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 });
   });
   return { dir, pkg, cli, home, env, file, record, start, run, ok, error, link, pair };
 }
