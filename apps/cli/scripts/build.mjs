@@ -1,0 +1,63 @@
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "rolldown";
+import { build as buildUi } from "vite";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const { version, dependencies } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const dist = join(root, "dist");
+/** Compression, encryption and cloud-login packages the MongoDB driver uses only when present. */
+const optional = Object.keys(
+  JSON.parse(readFileSync(new URL(import.meta.resolve("mongodb/package.json")), "utf8"))
+    .peerDependenciesMeta
+);
+
+const packages = new Set();
+const collectPackages = {
+  name: "collect-packages",
+  generateBundle(_options, bundle) {
+    for (const chunk of Object.values(bundle))
+      for (const id of chunk.moduleIds ?? []) {
+        const directory = /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/.exec(id)?.[0];
+        if (directory) packages.add(directory);
+      }
+  },
+};
+
+async function bundle(input) {
+  await build({
+    input,
+    platform: "node",
+    external: [...Object.keys(dependencies), ...optional],
+    transform: { define: { RUNNEL_VERSION: JSON.stringify(version) } },
+    plugins: [collectPackages],
+    output: { dir: dist, format: "es", minify: true, chunkFileNames: "[name]-[hash].js" },
+  });
+}
+
+rmSync(dist, { recursive: true, force: true });
+// The client is its own build, so no shared chunk can slow every command down.
+await bundle({ cli: join(root, "src/client/cli.ts") });
+await bundle({
+  server: join(root, "src/server/main.ts"),
+  "mongodb-script": join(root, "src/providers/mongodb/script/main.ts"),
+});
+chmodSync(join(dist, "cli.js"), 0o755);
+await buildUi({
+  configFile: join(root, "ui/vite.config.ts"),
+  plugins: [collectPackages],
+  logLevel: "warn",
+});
+
+const licenses = [...packages]
+  .map((directory) => {
+    const { name, version } = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+    const file = ["LICENSE", "LICENSE.md", "LICENSE.txt", "license", "LICENSE-MIT"]
+      .map((candidate) => join(directory, candidate))
+      .find(existsSync);
+    if (!file) throw new Error(`${name} ships no license file.`);
+    return `${name} ${version}\n\n${readFileSync(file, "utf8").trim()}\n`;
+  })
+  .sort();
+writeFileSync(join(dist, "THIRD-PARTY-LICENSES.txt"), licenses.join("\n---\n\n"));

@@ -1,42 +1,49 @@
-import type { WorkerOperation, WorkerResult } from "../worker-protocol.js";
+import type {
+  Aggregate,
+  Collections,
+  Databases,
+  Description,
+  Documents,
+  Find,
+  Format,
+} from "../protocol.ts";
 
-type Operation<K> = Extract<WorkerOperation, { operation: K }>;
-export type DatabaseNames = { readonly databases: readonly string[]; readonly truncated: boolean };
-
-export interface RegistrationProvider {
+/** A database type. The server loads one only when a connection needs it. */
+export interface Provider {
   readonly name: string;
   readonly schemes: readonly string[];
-  validateConnection(uri: string): void;
-  /** Host names only, for display. Must never include credentials or options. */
-  host?(uri: string): string;
+  /** Checks the syntax offline and returns the host list, never a user, password or option. */
+  hosts(uri: string): string;
+  /** Does no I/O. The first operation connects. */
+  open(uri: string): ProviderClient;
+  /** The entry point of a script process for this provider, when it supports scripts. */
+  readonly script?: URL;
 }
 
-export interface ProviderConnection {
-  readonly key: string;
-  credential(): Promise<string>;
-}
-
-export interface ProviderDatabase extends ProviderConnection {
-  readonly env: string;
-  readonly db: string;
-}
-
-/** Worker-owned provider. Native handles stay inside the provider. */
-export interface Provider extends RegistrationProvider {
-  test(connection: ProviderConnection, signal?: AbortSignal): Promise<void>;
-  listDatabases(connection: ProviderConnection, signal?: AbortSignal): Promise<DatabaseNames>;
-  listCollections(database: ProviderDatabase, signal?: AbortSignal): Promise<WorkerResult>;
+/**
+ * An open client. Native handles stay inside it. Every method rejects only with a `RunnelError`
+ * whose message holds no credential, document or driver text.
+ */
+export interface ProviderClient {
+  databases(signal: AbortSignal): Promise<Databases>;
+  collections(db: string, signal: AbortSignal): Promise<Collections>;
   describe(
-    database: ProviderDatabase,
-    request: Operation<"describe">,
-    signal?: AbortSignal
-  ): Promise<WorkerResult>;
-  query(
-    request: Operation<"find" | "count" | "export">,
-    database: ProviderDatabase,
-    signal?: AbortSignal
-  ): Promise<WorkerResult>;
-  scriptDatabase(database: ProviderDatabase, signal?: AbortSignal): Promise<object>;
-  mapError(error: unknown): WorkerResult;
+    db: string,
+    input: { collection: string; format: Format },
+    signal: AbortSignal
+  ): Promise<Description>;
+  find(db: string, input: Find & { format: Format }, signal: AbortSignal): Promise<Documents>;
+  count(
+    db: string,
+    input: { collection: string; filter?: string },
+    signal: AbortSignal
+  ): Promise<number>;
+  aggregate?(
+    db: string,
+    input: Aggregate & { format: Format },
+    signal: AbortSignal
+  ): Promise<Documents>;
+  /** Ends what a killed script left running in the database. */
+  endSessions?(ids: readonly string[]): Promise<void>;
   close(): Promise<void>;
 }
