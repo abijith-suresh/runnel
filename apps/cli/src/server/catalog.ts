@@ -52,7 +52,7 @@ const decode = S.decodeUnknownSync(schema, { onExcessProperty: "error" });
 function read(): Catalog {
   let text: string;
   try {
-    text = readText(path);
+    text = readText(path, LIMITS.messageBytes, "catalog");
   } catch (error) {
     if (missing(error)) return { schemaVersion: 3, settings: { ...defaults }, environments: {} };
     throw new RunnelError(

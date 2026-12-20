@@ -26,9 +26,7 @@ const mime: Record<string, string> = {
   ".svg": "image/svg+xml",
 };
 async function assets() {
-  const root = fileURLToPath(
-    new URL(import.meta.url.endsWith(".ts") ? "../../dist/ui/" : "./ui/", import.meta.url)
-  );
+  const root = fileURLToPath(new URL("./ui/", import.meta.url));
   const files = new Map<string, { type: string; body: Buffer }>();
   for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
     const type = mime[extname(entry.name)];

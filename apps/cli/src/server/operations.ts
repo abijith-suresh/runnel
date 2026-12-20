@@ -97,8 +97,10 @@ function list(catalog: Catalog, overview: boolean, errors?: Map<string, Failure>
   return { environments };
 }
 function cache({ databases }: Names) {
-  if (!databases.every(S.is(database))) throw new RunnelError("ResultInvalid");
-  return { knownDatabases: databases, refreshedAt: new Date().toISOString() };
+  return {
+    knownDatabases: databases.filter(S.is(database)),
+    refreshedAt: new Date().toISOString(),
+  };
 }
 
 export function makeOperations(

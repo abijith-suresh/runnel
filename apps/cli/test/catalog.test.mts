@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -215,4 +217,29 @@ test("unwritable history never fails a request or follows a link", {
   assert.equal((await h.ok("history")).entries.length, 1);
   await h.ok("server", "stop");
   assert.equal(readFileSync(other, "utf8"), "private");
+});
+
+test("a hand-edited catalog stays readable while the runtime and replacements stay private", {
+  skip: !process.getuid,
+}, async (t) => {
+  const h = harness(t);
+  chmodSync(h.home, 0o755);
+  mkdirSync(h.file("server"), { mode: 0o755 });
+  const path = h.file("catalog.json");
+  writeFileSync(
+    path,
+    JSON.stringify({
+      schemaVersion: 3,
+      settings: { idleTimeoutMs: 12345, scriptTimeoutMs: 0 },
+      environments: {},
+    })
+  );
+  chmodSync(path, 0o644);
+  linkSync(path, h.file("original"));
+  assert.equal((await h.ok("settings")).idleTimeoutMs, 12345);
+  assert.equal(lstatSync(h.home).mode & 0o777, 0o755);
+  assert.equal(lstatSync(h.file("server")).mode & 0o777, 0o700);
+  await h.ok("settings", "set", "--theme", "dark");
+  assert.equal(lstatSync(path).mode & 0o777, 0o600);
+  assert.equal(lstatSync(h.file("original")).mode & 0o777, 0o644);
 });

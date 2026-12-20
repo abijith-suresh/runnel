@@ -119,3 +119,21 @@ test("socket authentication, framing and an interrupted CLI do not affect the ne
   await until(async () => (await h.ok("server", "status")).active === 0);
   rmSync(h.file("slow"));
 });
+
+test("a lost internal stop reply still lets the new build run the unsent command", async (t) => {
+  const h = harness(t);
+  const { api } = await h.pair();
+  const old = h.record();
+  writeFileSync(h.file("slow"), "");
+  const pending = api("add", { env: "work", connection: "db", uri: "mongodb://localhost" }).catch(
+    () => {}
+  );
+  await until(() => existsSync(h.file("waiting")));
+  appendFileSync(join(h.pkg, "dist/server.js"), "\n");
+  const result = h.ok("settings", "set", "--theme", "light");
+  await until(async () => (await api("overview")).error?.code === "ServerStopping");
+  process.kill(old.pid, "SIGKILL");
+  await pending;
+  assert.equal((await result).theme, "light");
+  assert.notEqual(h.record().instance, old.instance);
+});

@@ -3,7 +3,7 @@ import { readText } from "../shared/files.ts";
 
 export async function readInput(file: string) {
   try {
-    if (file !== "-") return readText(file, LIMITS.messageBytes, true);
+    if (file !== "-") return readText(file, LIMITS.messageBytes, "input");
     const chunks: Buffer[] = [];
     let length = 0;
     for await (const chunk of process.stdin) {

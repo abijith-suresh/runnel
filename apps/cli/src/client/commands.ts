@@ -146,10 +146,7 @@ function help(command: string) {
 
 function guide(topic = "overview") {
   if (!topics.includes(topic)) throw new Usage(`Choose a guide topic from ${topics.join(", ")}.`);
-  const url = new URL(
-    version === "dev" ? "../../skills/runnel/SKILL.md" : "../skills/runnel/SKILL.md",
-    import.meta.url
-  );
+  const url = new URL("../skills/runnel/SKILL.md", import.meta.url);
   const body = readFileSync(url, "utf8").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
   const sections = body.split(/(?=^## )/m);
   return sections

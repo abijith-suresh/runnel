@@ -66,7 +66,6 @@ async function own(lock: DatabaseSync) {
 }
 
 try {
-  privateDirectory(paths.home);
   privateDirectory(paths.dir);
   const file = join(paths.dir, "lock");
   const info = lstatSync(file, { throwIfNoEntry: false });

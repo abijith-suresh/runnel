@@ -105,8 +105,9 @@ export async function call(operation: OperationName, input: unknown): Promise<Re
     const record = readRecord(paths);
     if (record) {
       const upgrade = !control && record.build !== paths.build;
+      // Losing the upgrade stop reply is safe. The user's request has not been sent.
       const reply = upgrade
-        ? await exchange(record, "server stop", {})
+        ? await exchange(record, "server stop", {}).catch(() => undefined)
         : await exchange(record, operation, input);
       if (
         reply &&

@@ -6,10 +6,8 @@ import { RunnelError, type ServerRecord } from "../protocol.ts";
 import { missing, privateMode, readText } from "./files.ts";
 
 declare const RUNNEL_VERSION: string;
-export const version = typeof RUNNEL_VERSION === "string" ? RUNNEL_VERSION : "dev";
-export const serverFile = fileURLToPath(
-  new URL(version === "dev" ? "../server/main.ts" : "./server.js", import.meta.url)
-);
+export const version = RUNNEL_VERSION;
+export const serverFile = fileURLToPath(new URL("./server.js", import.meta.url));
 
 export function runtime() {
   const { RUNNEL_HOME, APPDATA, XDG_CONFIG_HOME } = process.env;
@@ -49,7 +47,8 @@ export function socketPath(dir: string, instance: string) {
 export function readRecord({ dir, record }: Runtime): ServerRecord | undefined {
   try {
     const info = lstatSync(dir);
-    if (!info.isDirectory() || !privateMode(info)) throw new RunnelError("ServerUnavailable");
+    if (!info.isDirectory()) throw new RunnelError("ServerUnavailable");
+    if (!privateMode(info)) return;
     const state: ServerRecord = JSON.parse(readText(record, 4096));
     if (
       !state ||

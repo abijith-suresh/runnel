@@ -102,6 +102,7 @@ test("export checks first and commits private, complete arrays without replacing
   }
   assert(!existsSync(h.file("server")));
   const m = await mongod(t, {
+    databases: ["shop", "not.allowed", "x".repeat(70)],
     documents: [{ name: "a" }, { name: "b" }],
     onCommand: (command) => {
       if ("find" in command && command["filter"].race)
@@ -151,7 +152,7 @@ test("rotation checks before committing and refuses a credential replaced during
       return undefined;
     },
   });
-  const next = await mongod(t, { databases: ["new"] });
+  const next = await mongod(t, { databases: ["new", "not.allowed"] });
   const limited = await mongod(t, {
     onCommand: (command) => ("listDatabases" in command ? { ok: 0, code: 13 } : undefined),
   });

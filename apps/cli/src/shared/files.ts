@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   closeSync,
   constants,
   fstatSync,
@@ -21,7 +22,9 @@ export const noFollow =
 export function privateDirectory(path: string) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const info = lstatSync(path);
-  if (!info.isDirectory() || !privateMode(info)) throw new RunnelError("ServerUnavailable");
+  if (!info.isDirectory() || (process.getuid && info.uid !== process.getuid()))
+    throw new RunnelError("ServerUnavailable");
+  if (process.getuid && (info.mode & 0o777) !== 0o700) chmodSync(path, 0o700);
 }
 
 export function checkFile(info: Stats) {
@@ -30,11 +33,18 @@ export function checkFile(info: Stats) {
 }
 
 // A FIFO must not block a caller, and a growing file must not evade the byte limit.
-export function readText(path: string, limit: number = LIMITS.messageBytes, userInput = false) {
-  const fd = openSync(path, constants.O_RDONLY | (userInput ? constants.O_NONBLOCK : noFollow));
+export function readText(
+  path: string,
+  limit: number = LIMITS.messageBytes,
+  kind: "private" | "catalog" | "input" = "private"
+) {
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | (kind === "input" ? constants.O_NONBLOCK : noFollow)
+  );
   try {
     const info = fstatSync(fd);
-    if (!userInput) checkFile(info);
+    if (kind === "private") checkFile(info);
     if (!info.isFile()) throw new RunnelError("InputUnavailable");
     if (info.size > limit) throw new RunnelError("InputTooLarge");
     const bytes = Buffer.allocUnsafe(info.size + 1);

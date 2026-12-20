@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { request } from "node:http";
+import { createConnection } from "node:net";
 import test from "node:test";
 import { harness, post } from "./harness.mts";
 
@@ -100,4 +102,24 @@ test("pairing codes are single-use under contention and at most eight sessions a
   for (let i = 0; i < 7; i++) await h.pair();
   const next = await h.link();
   assert.equal((await post(origin, "session", { code: next.code })).status, 401);
+});
+
+test("server stop promptly closes idle browser keep-alive sockets", {
+  timeout: 4000,
+}, async (t) => {
+  const h = harness(t);
+  const { origin } = await h.pair();
+  const { host, port } = new URL(origin);
+  const socket = createConnection(Number(port), "127.0.0.1");
+  t.after(() => {
+    socket.destroy();
+  });
+  socket.write(`GET / HTTP/1.1\r\nHost: ${host}\r\nConnection: keep-alive\r\n\r\n`);
+  const [chunk] = await once(socket, "data");
+  assert.match(chunk.toString(), /connection: keep-alive/i);
+  assert(!socket.destroyed);
+  const closed = once(socket, "close");
+  assert.deepEqual(await h.ok("server", "stop"), { stopped: true });
+  await closed;
+  assert.deepEqual(await h.ok("server", "status"), { running: false });
 });
