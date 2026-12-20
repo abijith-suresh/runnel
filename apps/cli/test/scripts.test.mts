@@ -171,6 +171,31 @@ test("a blocked script does not outlive a killed server", async (t) => {
   await f.ok("ls");
 });
 
+test("a script's session ends even when its connection was removed meanwhile", async (t) => {
+  const f = await fixture(t);
+  // A new server has no client for the connection yet.
+  await f.ok("server", "stop");
+  const marker = f.file("inserted");
+  f.script(`
+    import {writeFileSync} from "node:fs";
+    export default async ({db})=>{
+      await db.client.withSession(async session=>{
+        session.startTransaction();
+        await db.collection("items").insertOne({x:1},{session});
+        writeFileSync(${JSON.stringify(marker)},"");
+        while(true){}
+      });
+    }`);
+  const { child, done } = f.start(f.args);
+  await until(() => existsSync(marker));
+  await f.ok("connection", "remove", "primary", "-e", "local");
+  child.kill("SIGTERM");
+  await done;
+  const { lsid } = await f.waitFor("insert");
+  const { killSessions } = await f.waitFor("killSessions");
+  assert.deepEqual(killSessions, [lsid]);
+});
+
 test("handles, driver errors, process arguments, environment and IPC contain no connection string", async (t) => {
   const f = await fixture(t);
   const vault = f.file("keyring.json");

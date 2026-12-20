@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { checkFile, privateDirectory } from "../shared/files.ts";
-import { readRecord, runtime, socketPath } from "../shared/runtime.ts";
+import { build, readRecord, runtime, socketPath } from "../shared/runtime.ts";
 
 process.umask(0o077);
 const paths = runtime();
@@ -82,7 +82,7 @@ try {
         pid: process.pid,
         endpoint: socketPath(paths.dir, instance),
         token: randomBytes(32).toString("hex"),
-        build: paths.build,
+        build,
       },
       report
     );

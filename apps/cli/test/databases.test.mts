@@ -102,6 +102,9 @@ test("concurrent callers share the same client until interruption, including wit
   await assert.rejects(blocked);
   assert.equal(signal.aborted, true);
   assert.notEqual(await get(), a);
+  const kept = await get();
+  await Effect.runPromise(databases.forget(connection));
+  assert.notEqual(await get(), kept);
   await deleteCredential(connection.secretRef);
   connection.secretRef = "keyring:runnel/missing";
   await assert.rejects(get(), { code: "CredentialNotFound" });
@@ -155,6 +158,11 @@ test("queries keep all predicates and BSON types, bound results and close partia
     code: "ResultInexact",
   });
   assert.equal(await client.count("shop", input, signal), 3);
+  documents[0] = { n: new BSON.BSONRegExp("(?i)a b", "x") };
+  const regex = { $regularExpression: { pattern: "(?i)a b", options: "x" } };
+  assert.deepEqual((await client.find("shop", { ...input, limit: 1 }, signal)).documents, [
+    { n: regex },
+  ]);
   documents[0] = { n: "é".repeat(LIMITS.resultBytes / 2) };
   const pipeline = '[{"$match":{"active":true}},{"$merge":"target"}]';
   assert.deepEqual(await client.aggregate?.("shop", { ...input, pipeline, limit: 1 }, signal), {

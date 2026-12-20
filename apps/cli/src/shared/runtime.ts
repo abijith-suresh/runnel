@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +6,9 @@ import { RunnelError, type ServerRecord } from "../protocol.ts";
 import { missing, privateMode, readText } from "./files.ts";
 
 declare const RUNNEL_VERSION: string;
+declare const RUNNEL_BUILD: string;
 export const version = RUNNEL_VERSION;
+export const build = RUNNEL_BUILD;
 export const serverFile = fileURLToPath(new URL("./server.js", import.meta.url));
 
 export function runtime() {
@@ -24,13 +26,11 @@ export function runtime() {
     if (!missing(error)) throw error;
   }
   const dir = join(home, "server");
-  const { size, mtimeMs } = statSync(serverFile);
   return {
     home,
     dir,
     record: join(dir, "server.json"),
     log: join(dir, "server.log"),
-    build: `${version}-${size}-${mtimeMs}`,
   };
 }
 export type Runtime = ReturnType<typeof runtime>;
@@ -66,6 +66,8 @@ export function readRecord({ dir, record }: Runtime): ServerRecord | undefined {
     if (
       missing(error) ||
       error instanceof SyntaxError ||
+      // Invalid UTF-8.
+      error instanceof TypeError ||
       (error instanceof RunnelError && error.code === "InputTooLarge")
     )
       return;

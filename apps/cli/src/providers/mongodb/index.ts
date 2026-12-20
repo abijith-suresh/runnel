@@ -6,6 +6,9 @@ import { failure, number, openClient } from "./client.ts";
 import { filter, pipeline, sort } from "./input.ts";
 import { collect, encode } from "./output.ts";
 
+// Keep every BSON type as it was stored, including regular expressions JavaScript cannot hold.
+const exact = { promoteValues: false, bsonRegExp: true };
+
 async function query<A>(run: () => Promise<A>) {
   try {
     return await run();
@@ -39,7 +42,7 @@ function open(uri: string): ProviderClient {
     describe: (db, { collection, format }, signal) =>
       query(async () => {
         const database = client.db(db);
-        const options = { signal, promoteValues: false };
+        const options = { signal, ...exact };
         for await (const item of database.listCollections({ name: collection }, options)) {
           const metadata = encode(item, format);
           const bytes = Buffer.byteLength(JSON.stringify(metadata));
@@ -59,7 +62,7 @@ function open(uri: string): ProviderClient {
           .collection(input.collection)
           .find(filter(input.filter), {
             signal,
-            promoteValues: false,
+            ...exact,
             limit: limit + 1,
             skip: input.skip ?? 0,
             batchSize: Math.min(limit + 1, 100),
@@ -75,7 +78,7 @@ function open(uri: string): ProviderClient {
           .collection(input.collection)
           .aggregate([{ $match: filter(input.filter) }, { $count: "count" }], {
             signal,
-            promoteValues: false,
+            ...exact,
           });
         for await (const { count } of cursor) {
           const n = number(count);
@@ -93,7 +96,7 @@ function open(uri: string): ProviderClient {
           .collection(input.collection)
           .aggregate(pipeline(input.pipeline), {
             signal,
-            promoteValues: false,
+            ...exact,
             batchSize: Math.min(limit + 1, 100),
           });
         return collect(cursor, input.format, limit);
@@ -118,7 +121,9 @@ export const mongodb: Provider = {
   hosts(uri) {
     openClient(uri);
     const { hosts } = new ConnectionString(uri);
-    if (hosts.includes("")) throw new RunnelError("ConnectionInvalid");
+    // The driver accepts an empty host and one followed by a space.
+    if (!hosts.every((host) => /^[^@/?\s]+$/.test(host)))
+      throw new RunnelError("ConnectionInvalid");
     return hosts.join(",");
   },
   open,

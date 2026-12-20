@@ -105,59 +105,61 @@ export function rename<T>(items: Record<string, T>, from: string, to: string, it
   delete items[from];
 }
 
-type Change<T> = { data: T; obsolete?: string[] };
-const writer = Semaphore.makeUnsafe(1);
+type Secret = Pick<Connection, "provider" | "secretRef">;
+type Change<T> = { data: T; obsolete?: Secret[] };
 
-// Only the owner of this permit can create a reference or make one obsolete.
-export function edit<T>(
-  change: (
-    catalog: Catalog,
-    store: (uri: string) => Promise<string>
-  ) => Change<T> | Promise<Change<T>>
-) {
-  return writer.withPermit(
-    Effect.uninterruptible(
-      Effect.tryPromise({
-        try: async () => {
-          const catalog = read();
-          let created: string | undefined;
-          let result: Change<T>;
-          try {
-            result = await change(catalog, async (uri) => (created = await storeCredential(uri)));
-            const text = `${JSON.stringify(catalog, null, 2)}\n`;
-            if (Buffer.byteLength(text) > LIMITS.messageBytes)
-              throw new RunnelError("InputTooLarge");
-            // A catalog kept elsewhere through a symlink stays there.
-            const target = await realpath(path).catch(() => path);
-            await replace(target, text).catch(() => {
-              throw new RunnelError("CatalogUnavailable");
-            });
-          } catch (error) {
-            if (created) await deleteCredential(created).catch(() => {});
-            throw error;
-          }
-          const { data, obsolete = [] } = result;
-          let warning: Failure | undefined;
-          if (obsolete.length) {
-            // Hand-edited catalogs can share one reference between connections.
-            const used = new Set(
-              Object.values(catalog.environments).flatMap((env) =>
-                Object.values(env.connections).map((c) => c.secretRef)
-              )
-            );
-            for (const ref of new Set(obsolete))
-              if (!used.has(ref)) {
-                try {
-                  await deleteCredential(ref);
-                } catch {
-                  warning = { code: "CredentialLeftBehind", message: ERRORS.CredentialLeftBehind };
-                }
-              }
-          }
-          return warning ? { data, warning } : { data };
-        },
+/** Only the owner of the one permit can create a reference or make one obsolete. */
+export function makeEditor(forget: (connection: Secret) => Effect.Effect<void>) {
+  const writer = Semaphore.makeUnsafe(1);
+  async function commit<T>(
+    change: (
+      catalog: Catalog,
+      store: (uri: string) => Promise<string>
+    ) => Change<T> | Promise<Change<T>>
+  ) {
+    const catalog = read();
+    let created: string | undefined;
+    try {
+      const result = await change(catalog, async (uri) => (created = await storeCredential(uri)));
+      // Never save what the next command could not read back.
+      decode(catalog);
+      const text = `${JSON.stringify(catalog, null, 2)}\n`;
+      if (Buffer.byteLength(text) > LIMITS.messageBytes) throw new RunnelError("InputTooLarge");
+      // A catalog kept elsewhere through a symlink stays there.
+      const target = await realpath(path).catch(() => path);
+      await replace(target, text).catch(() => {
+        throw new RunnelError("CatalogUnavailable");
+      });
+      // Hand-edited catalogs can share one reference between connections.
+      const used = new Set(
+        Object.values(catalog.environments).flatMap((env) =>
+          Object.values(env.connections).map((c) => c.secretRef)
+        )
+      );
+      const unused = (result.obsolete ?? []).filter((c) => !used.has(c.secretRef));
+      return { data: result.data, unused };
+    } catch (error) {
+      if (created) await deleteCredential(created).catch(() => {});
+      throw error;
+    }
+  }
+  return <T>(change: Parameters<typeof commit<T>>[0]) =>
+    Effect.gen(function* () {
+      const { data, unused } = yield* Effect.tryPromise({
+        try: () => commit(change),
         catch: asRunnelError,
-      })
-    )
-  );
+      });
+      let warning: Failure | undefined;
+      for (const connection of unused) {
+        yield* forget(connection);
+        yield* Effect.tryPromise(() => deleteCredential(connection.secretRef)).pipe(
+          Effect.catch(() =>
+            Effect.sync(() => {
+              warning = { code: "CredentialLeftBehind", message: ERRORS.CredentialLeftBehind };
+            })
+          )
+        );
+      }
+      return warning ? { data, warning } : { data };
+    }).pipe(Effect.uninterruptible, writer.withPermit);
 }

@@ -182,6 +182,8 @@ runnel run admins.mjs -d app --args '{"role":"admin"}' --timeout 30s
   `bson.Long.fromString(s)`, `bson.Decimal128.fromString(s)`. Arguments are
   plain JSON, so build typed values in the script. Pass large integers as
   strings.
+- The driver returns plain JavaScript numbers. Pass `{ promoteValues: false }` to
+  a read when the stored number type matters.
 - `signal` aborts when the run ends. Pass it to driver calls as `{ signal }`.
 
 Return plain data: documents, arrays, numbers, strings and BSON values. Runnel

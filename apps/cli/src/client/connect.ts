@@ -12,7 +12,7 @@ import {
 } from "../protocol.ts";
 import { readText } from "../shared/files.ts";
 import { readFrame } from "../shared/frame.ts";
-import { readRecord, runtime, serverFile } from "../shared/runtime.ts";
+import { build, readRecord, runtime, serverFile } from "../shared/runtime.ts";
 
 async function start(home: string) {
   const { spawn } = await import("node:child_process");
@@ -101,13 +101,14 @@ export async function call(operation: OperationName, input: unknown): Promise<Re
   const control = operation === "server status" || operation === "server stop";
   const deadline = Date.now() + 15000;
   let child: ChildProcess | undefined;
+  let busy: Reply<unknown> | undefined;
   do {
     const record = readRecord(paths);
     if (record) {
-      const upgrade = !control && record.build !== paths.build;
+      const upgrade = !control && record.build !== build;
       // Losing the upgrade stop reply is safe. The user's request has not been sent.
       const reply = upgrade
-        ? await exchange(record, "server stop", {}).catch(() => undefined)
+        ? await exchange(record, "server stop", { whenIdle: true }).catch(() => undefined)
         : await exchange(record, operation, input);
       if (
         reply &&
@@ -115,6 +116,7 @@ export async function call(operation: OperationName, input: unknown): Promise<Re
         (reply.ok || (reply.error.code !== "Unauthorized" && reply.error.code !== "ServerStopping"))
       )
         return reply;
+      busy = upgrade && !reply?.ok && reply?.error.code === "Busy" ? reply : undefined;
       if (reply) {
         await delay(25);
         continue;
@@ -125,6 +127,7 @@ export async function call(operation: OperationName, input: unknown): Promise<Re
     if (!child || child.exitCode === 0) child = await start(paths.home);
     await delay(20);
   } while (Date.now() < deadline);
+  if (busy) return busy;
   let message: string = ERRORS.ServerUnavailable;
   try {
     const detail = readText(paths.log, 65536)

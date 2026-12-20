@@ -1,20 +1,19 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import {
-  appendFileSync,
-  existsSync,
-  lstatSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { harness, until } from "./harness.mts";
 
+/** Makes the running server look like it came from another build. */
+function pretendUpgrade({ file, record }: ReturnType<typeof harness>) {
+  writeFileSync(file("server/server.json"), JSON.stringify({ ...record(), build: "other" }));
+}
+
 test("twenty cold clients share one owner, recover after SIGKILL and replace a different build", async (t) => {
-  const { file, pkg, ok, record } = harness(t);
+  const h = harness(t);
+  const { file, ok, record } = h;
   for (const command of ["status", "stop"])
     assert.deepEqual(await ok("server", command), { running: false });
   assert(!existsSync(file("server")));
@@ -34,12 +33,16 @@ test("twenty cold clients share one owner, recover after SIGKILL and replace a d
   await ok("ls");
   const second = record();
   assert.notEqual(second.instance, first.instance);
-  appendFileSync(join(pkg, "dist/server.js"), "\n");
+  pretendUpgrade(h);
   await ok("ls");
   assert.notEqual(record().instance, second.instance);
   assert.equal((await ok("server", "stop")).stopped, true);
   await until(() => !existsSync(file("server/server.json")));
-  writeFileSync(file("server/server.json"), "{broken", { mode: 0o600 });
+  for (const broken of ["{broken", Buffer.from([0xff])]) {
+    writeFileSync(file("server/server.json"), broken, { mode: 0o600 });
+    await ok("ls");
+    await ok("server", "stop");
+  }
   await ok("ls");
   assert.equal(record().pid, (await ok("server", "status")).pid);
   assert(!existsSync(file("server/server.log")));
@@ -120,22 +123,44 @@ test("socket authentication, framing and an interrupted CLI do not affect the ne
   rmSync(h.file("slow"));
 });
 
-test("a lost internal stop reply still lets the new build run the unsent command", async (t) => {
+test("an upgrade lets running work finish before it replaces the server", async (t) => {
   const h = harness(t);
   const { api } = await h.pair();
   const old = h.record();
   writeFileSync(h.file("slow"), "");
-  const pending = api("add", { env: "work", connection: "db", uri: "mongodb://localhost" }).catch(
-    () => {}
-  );
+  const work = api("add", { env: "work", connection: "db", uri: "mongodb://localhost" });
   await until(() => existsSync(h.file("waiting")));
-  appendFileSync(join(h.pkg, "dist/server.js"), "\n");
-  const result = h.ok("settings", "set", "--theme", "light");
-  await until(async () => (await api("overview")).error?.code === "ServerStopping");
-  process.kill(old.pid, "SIGKILL");
-  await pending;
-  assert.equal((await result).theme, "light");
+  pretendUpgrade(h);
+  const next = h.ok("ls");
+  await delay(200);
+  assert.equal(h.record().instance, old.instance);
+  rmSync(h.file("slow"));
+  assert((await work).ok);
+  assert.equal((await next).environments[0].name, "work");
   assert.notEqual(h.record().instance, old.instance);
+});
+
+test("an upgrade still runs its command when the old server dies first", async (t) => {
+  const h = harness(t);
+  const { api } = await h.pair();
+  const old = h.record();
+  writeFileSync(h.file("slow"), "");
+  const work = api("add", { env: "work", connection: "db", uri: "mongodb://localhost" });
+  work.catch(() => {});
+  await until(() => existsSync(h.file("waiting")));
+  pretendUpgrade(h);
+  const next = h.ok("settings", "set", "--theme", "light");
+  await delay(200);
+  process.kill(old.pid, "SIGKILL");
+  assert.equal((await next).theme, "light");
+  assert.notEqual(h.record().instance, old.instance);
+});
+
+test("the shortest idle timeout still lets a command reach its new server", async (t) => {
+  const h = harness(t);
+  await h.ok("settings", "set", "--idle-timeout-ms", "1");
+  await h.ok("server", "stop");
+  await h.ok("settings", "set", "--idle-timeout-ms", "1800000");
 });
 
 test("stop cancels a blocked database operation and delivers its outcome", async (t) => {

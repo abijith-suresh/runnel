@@ -205,7 +205,7 @@ function register(operation: "add" | "connection rotate"): Handler {
     if (operation === "add" && exists) throw new RunnelError("NameTaken");
     if (operation === "connection rotate" && !exists)
       throw new RunnelError(group ? "ConnectionNotFound" : "EnvironmentNotFound");
-    return call(operation, { env, connection, uri: await prompt() });
+    return call(operation, { env, connection, uri: (await prompt()).trim() });
   };
 }
 

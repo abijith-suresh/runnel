@@ -12,6 +12,10 @@ type Identity = { provider: string; host: string };
 export interface Databases {
   identify(uri: string): Effect.Effect<Identity, RunnelError>;
   check(uri: string): Effect.Effect<Identity & { databases: Names | null }, RunnelError>;
+  /** Borrows the shared client until the scope closes, without a deadline or a slot. */
+  borrow(connection: Connection): Effect.Effect<ProviderClient, RunnelError, Scope>;
+  /** Drops the shared client. Current borrowers keep it until they are done. */
+  forget(connection: Connection): Effect.Effect<void>;
   use<A>(
     connection: Connection,
     run: (client: ProviderClient, signal: AbortSignal) => Promise<A>
@@ -70,8 +74,20 @@ export function makeDatabases(poolIdleTimeoutMs: number): Effect.Effect<Database
       duration: 15000,
       orElse: () => Effect.fail(new RunnelError("DatabaseTimedOut")),
     });
+    // Closing can take a while, so no caller waits for it.
+    const forget = ({ provider, secretRef }: Connection) =>
+      RcMap.invalidate(clients, { provider, secretRef }).pipe(
+        Effect.forkIn(scope, { startImmediately: true }),
+        Effect.asVoid
+      );
+    const borrow = ({ provider, secretRef }: Connection) =>
+      RcMap.get(clients, { provider, secretRef }).pipe(
+        Effect.tapError(() => forget({ provider, secretRef }))
+      );
     return {
       identify,
+      forget,
+      borrow,
       check: (uri) =>
         Effect.gen(function* () {
           const identity = yield* identify(uri);
@@ -87,24 +103,17 @@ export function makeDatabases(poolIdleTimeoutMs: number): Effect.Effect<Database
           );
           return { ...identity, databases };
         }).pipe(Effect.scoped, slots.withPermit, deadline),
-      use({ provider, secretRef }, run) {
-        const key = { provider, secretRef };
-        // An interrupted operation may still own a socket. Retire its client without
-        // making this caller wait for close or disturbing other borrowers.
-        const retire = RcMap.invalidate(clients, key).pipe(
-          Effect.forkIn(scope, { startImmediately: true }),
-          Effect.asVoid
-        );
-        return Effect.gen(function* () {
-          const client = yield* RcMap.get(clients, key).pipe(Effect.tapError(() => retire));
+      use: (connection, run) =>
+        Effect.gen(function* () {
+          const client = yield* borrow(connection);
           return yield* Effect.tryPromise({ try: (signal) => run(client, signal), catch: failure });
         }).pipe(
           Effect.scoped,
-          Effect.onInterrupt(() => retire),
+          // An interrupted operation may still own one of the client's sockets.
+          Effect.onInterrupt(() => forget(connection)),
           slots.withPermit,
           deadline
-        );
-      },
+        ),
     } satisfies Databases;
   });
 }

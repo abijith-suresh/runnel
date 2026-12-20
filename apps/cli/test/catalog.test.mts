@@ -14,6 +14,7 @@ import {
 import { join } from "node:path";
 import test from "node:test";
 import { harness, until } from "./harness.mts";
+import { mongod } from "./mongod.mts";
 
 const secret = "planted-db-password";
 const uri = `mongodb://user:${secret}@localhost:27017/records`;
@@ -172,6 +173,7 @@ test("settings and append-only history survive restart, skip bad lines and compa
   );
   await h.error("InputInvalid", "settings", "set", "--history-limit", "9");
   await h.error("InputInvalid", "settings", "set", "--script-timeout-ms", "2147483647");
+  await h.ok("settings", "set", "--script-timeout-ms", "2147483547");
   const patch = await h.ok(
     "settings",
     "set",
@@ -243,4 +245,47 @@ test("a hand-edited catalog stays readable while the runtime and replacements st
   await h.ok("settings", "set", "--theme", "dark");
   assert.equal(lstatSync(path).mode & 0o777, 0o600);
   assert.equal(lstatSync(h.file("original")).mode & 0o777, 0o644);
+});
+
+test("an address that cannot be saved is refused before anything is stored", async (t) => {
+  const h = harness(t);
+  const { api } = await h.pair();
+  const reply = await api("add", { ...input, uri: "mongodb://localhost " });
+  assert.equal(reply.error.code, "ConnectionInvalid");
+  assert(!existsSync(h.file("keyring.json")));
+  assert.deepEqual(await h.ok("ls"), { environments: [] });
+  // A pasted connection string must not come back as a collection name.
+  const { stdout } = await h.run("find", `x ${uri}`);
+  assert.equal(JSON.parse(stdout).error.code, "InputInvalid");
+  assert(!stdout.includes(secret));
+});
+
+test("a catalog from before 1.0 loads, and a test fills in its host", async (t) => {
+  const h = harness(t);
+  const { uri } = await mongod(t);
+  writeFileSync(h.file("keyring.json"), JSON.stringify({ old: uri }));
+  writeFileSync(
+    h.file("catalog.json"),
+    JSON.stringify({
+      schemaVersion: 3,
+      settings: { idleTimeoutMs: 1800000, scriptTimeoutMs: 2147483547 },
+      environments: {
+        work: {
+          connections: {
+            primary: {
+              provider: "mongodb",
+              secretRef: "keyring:runnel/old",
+              knownDatabases: [],
+              refreshedAt: null,
+            },
+          },
+        },
+      },
+    })
+  );
+  const { api } = await h.pair();
+  const host = async () => (await api("overview")).data.environments[0].connections[0].host;
+  assert.equal(await host(), null);
+  await h.ok("connection", "test", "primary", "-e", "work");
+  assert.match(await host(), /^127\.0\.0\.1:\d+$/);
 });

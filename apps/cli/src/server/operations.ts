@@ -19,10 +19,10 @@ import {
   asRunnelError,
   type Catalog,
   database,
-  edit,
   entry,
   environment,
   get,
+  makeEditor,
   name,
   readCatalog,
   rename,
@@ -54,7 +54,7 @@ const target = {
   connection: S.optionalKey(name),
   db: S.optionalKey(database),
 };
-const collection = S.String.check(S.isPattern(/^(?![a-z][\w+.-]*:\/\/)[^\0]{1,1024}$/i));
+const collection = S.String.check(S.isPattern(/^(?!.*:\/\/)[^\0]{1,1024}$/s));
 const format = S.optionalKey(S.Literals(["ejson", "json"]));
 const limit = S.optionalKey(integer([1, LIMITS.documents]));
 const text = S.optionalKey(S.String);
@@ -72,6 +72,7 @@ type Operation<K extends OperationName> = {
 type Control = {
   status: () => Data<"server status">;
   stop: () => Promise<void>;
+  busy: () => boolean;
   cancel: Effect.Effect<never, RunnelError>;
   link: () => Promise<string>;
 };
@@ -117,6 +118,7 @@ export function makeOperations(
   log: ReturnType<typeof history>,
   control: Control
 ) {
+  const edit = makeEditor(db.forget);
   // Shutdown interrupts database work, never the reply from a completed catalog commit.
   const interruptOnStop = Effect.raceFirst(control.cancel);
   const lookup = (input: ConnectionName) =>
@@ -126,17 +128,16 @@ export function makeOperations(
   function test(input: ConnectionName) {
     return Effect.gen(function* () {
       const current = yield* lookup(input);
-      const names = yield* db
-        .use(current, (client, signal) => client.databases(signal))
-        .pipe(interruptOnStop);
-      let host = current.host;
-      if (!host) {
+      const { names, host } = yield* Effect.gen(function* () {
+        const names = yield* db.use(current, (client, signal) => client.databases(signal));
+        if (current.host) return { names, host: current.host };
+        // Catalogs from before 1.0 have no host yet.
         const uri = yield* Effect.tryPromise({
           try: () => readCredential(current.secretRef),
           catch: asRunnelError,
         });
-        host = (yield* db.identify(uri)).host;
-      }
+        return { names, host: (yield* db.identify(uri)).host };
+      }).pipe(interruptOnStop);
       return yield* edit((catalog) => {
         const connection = entry(catalog, input, current);
         Object.assign(connection, { host, ...cache(names) });
@@ -263,7 +264,7 @@ export function makeOperations(
             const current = entry(catalog, input, expected);
             const known = databases ? cache(databases) : { refreshedAt: null };
             Object.assign(current, { provider, host, ...known, secretRef: await store(uri) });
-            return { data: input, obsolete: [expected.secretRef] };
+            return { data: input, obsolete: [expected] };
           });
         }),
     },
@@ -285,7 +286,7 @@ export function makeOperations(
         edit((catalog) => {
           const current = entry(catalog, input);
           delete environment(catalog, input.env).connections[input.connection];
-          return { data: input, obsolete: [current.secretRef] };
+          return { data: input, obsolete: [current] };
         }),
     },
     "environment rename": {
@@ -302,9 +303,7 @@ export function makeOperations(
       browser: true,
       run: ({ env }) =>
         edit((catalog) => {
-          const obsolete = Object.values(environment(catalog, env).connections).map(
-            (c) => c.secretRef
-          );
+          const obsolete = Object.values(environment(catalog, env).connections);
           delete catalog.environments[env];
           return { data: { env }, obsolete };
         }),
@@ -427,13 +426,15 @@ export function makeOperations(
       run: () => Effect.sync(() => data(control.status())),
     },
     "server stop": {
-      input: empty,
+      input: S.Struct({ whenIdle: S.optionalKey(S.Boolean) }),
       browser: true,
-      run: () =>
-        Effect.promise(async () => {
-          await control.stop();
-          return data({ stopped: true as const });
-        }),
+      run: ({ whenIdle }) =>
+        whenIdle && control.busy()
+          ? Effect.fail(new RunnelError("Busy"))
+          : Effect.promise(async () => {
+              await control.stop();
+              return data({ stopped: true as const });
+            }),
     },
     ui: {
       input: empty,

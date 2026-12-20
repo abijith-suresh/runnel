@@ -13,6 +13,9 @@ const optional = Object.keys(
     .peerDependenciesMeta
 );
 
+// Unique per build and the same in every copy of it, so a client knows its own server.
+const buildId = `${version}-${crypto.randomUUID()}`;
+
 const packages = new Set();
 const collectPackages = {
   name: "collect-packages",
@@ -36,7 +39,9 @@ async function bundle(input) {
     input,
     platform: "node",
     external: [...Object.keys(dependencies), ...optional],
-    transform: { define: { RUNNEL_VERSION: JSON.stringify(version) } },
+    transform: {
+      define: { RUNNEL_VERSION: JSON.stringify(version), RUNNEL_BUILD: JSON.stringify(buildId) },
+    },
     plugins: [collectPackages],
     output: { dir: dist, format: "es", minify: true, chunkFileNames: "[name]-[hash].js" },
   });

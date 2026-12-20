@@ -142,8 +142,8 @@ export type Operations = {
     input: Empty;
     data: { running: true; pid: number; version: string; rssBytes: number; active: number };
   };
-  /** Replies once active work has ended. */
-  "server stop": { input: Empty; data: { stopped: true } };
+  /** Replies once active work has ended. `whenIdle` refuses with Busy instead of cancelling work. */
+  "server stop": { input: { whenIdle?: boolean }; data: { stopped: true } };
   /** Creates a single-use link that pairs one browser. */
   ui: { input: Empty; data: { url: string } };
 };
@@ -178,13 +178,13 @@ export const LIMITS = {
   resultBytes: 512 * 1024,
   names: 1000,
   skip: 2 ** 31 - 1,
-  /** Node's largest timer, with room for the server's own grace period. */
-  scriptTimeoutMs: 2 ** 31 - 10_000,
+  /** Just under Node's largest timer. */
+  scriptTimeoutMs: 2 ** 31 - 101,
   /** The inclusive range of each numeric setting. */
   settings: {
     idleTimeoutMs: [0, 2 ** 31 - 1],
     poolIdleTimeoutMs: [0, 2 ** 31 - 1],
-    scriptTimeoutMs: [0, 2 ** 31 - 10_000],
+    scriptTimeoutMs: [0, 2 ** 31 - 101],
     historyLimit: [10, 1000],
   },
 } as const;
@@ -243,6 +243,7 @@ export const ERRORS = {
   Cancelled: "The operation was cancelled. A write may already have happened.",
   OutcomeUnknown:
     "The server connection closed before the result arrived. It was not retried. Check before repeating a write.",
+  Busy: "Another version of Runnel is working. Wait for it, or cancel its work with runnel server stop.",
   ServerUnavailable: "The Runnel server did not start.",
   ServerStopping: "The Runnel server is stopping. Retry shortly.",
   Unauthorized: "This session has ended. Run runnel ui for a new link.",

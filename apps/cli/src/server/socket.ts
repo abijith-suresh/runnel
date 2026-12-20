@@ -92,7 +92,8 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
             if (left > 0) idle = setTimeout(check, left);
             else void stop();
           };
-          idle = setTimeout(check, settings.idleTimeoutMs);
+          // A client needs time to connect to the server it just started.
+          idle = setTimeout(check, Math.max(1000, settings.idleTimeoutMs));
         }
         function stop() {
           if (stopping.openUnsafe()) {
@@ -111,6 +112,7 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
             active,
           }),
           stop,
+          busy: () => active > 0,
           cancel: stopping.whenOpen(Effect.fail(new RunnelError("Cancelled"))),
           async link() {
             browser ??= import("./http.ts")

@@ -1,7 +1,7 @@
 import { fork } from "node:child_process";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import type { Scope } from "effect/Scope";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import {
   type ErrorCode,
@@ -11,6 +11,7 @@ import {
   RunnelError,
   type Target,
 } from "../protocol.ts";
+import type { ProviderClient } from "../providers/provider.ts";
 import { type Databases, provider } from "./databases.ts";
 
 export type ScriptTarget = Resolved & { provider: string; secretRef: string };
@@ -37,12 +38,13 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
     const entry = driver.script;
     if (!entry) return yield* Effect.fail(new RunnelError("OperationUnsupported"));
 
-    const sessions = new Map<string, string[]>();
+    const scope = yield* Effect.scope;
+    const sessions = new Map<string, { client: Promise<ProviderClient>; ids: string[] }>();
     const exited = Promise.withResolvers<number | null>();
     let result: Effect.Effect<Json, RunnelError> = Effect.fail(new RunnelError("ScriptFailed"));
     const child = yield* Effect.try({
       try: () =>
-        fork(entry, [], {
+        fork(entry, [String(process.pid)], {
           stdio: ["ignore", "ignore", "ignore", "ipc"],
           execArgv: [],
           windowsHide: true,
@@ -61,9 +63,20 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
     child.on("message", (message: FromScript) => {
       switch (message.type) {
         case "session": {
-          const ids = sessions.get(message.secretRef) ?? [];
-          ids.push(message.id);
-          sessions.set(message.secretRef, ids);
+          const { secretRef, id } = message;
+          let held = sessions.get(secretRef);
+          if (!held) {
+            // Borrow now. The connection may be removed before the script ends.
+            const client = Effect.runPromise(
+              databases
+                .borrow({ provider: driver.name, secretRef })
+                .pipe(Effect.provideService(Scope.Scope, scope))
+            );
+            client.catch(() => {});
+            held = { client, ids: [] };
+            sessions.set(secretRef, held);
+          }
+          held.ids.push(id);
           break;
         }
         case "connect": {
@@ -97,11 +110,9 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
       }
       // Even after a crash or a blocked event loop, the server has the session IDs.
       yield* Effect.forEach(
-        sessions,
-        ([secretRef, ids]) =>
-          databases
-            .use({ provider: driver.name, secretRef }, async (client) => client.endSessions?.(ids))
-            .pipe(Effect.ignore),
+        sessions.values(),
+        ({ client, ids }) =>
+          Effect.tryPromise(async () => (await client).endSessions?.(ids)).pipe(Effect.ignore),
         { concurrency: "unbounded", discard: true }
       ).pipe(Effect.timeout(2000), Effect.ignore);
     });
@@ -114,7 +125,7 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
   });
 }
 
-export function makeScripts(databases: Databases): Effect.Effect<Scripts, never, Scope> {
+export function makeScripts(databases: Databases): Effect.Effect<Scripts, never, Scope.Scope> {
   return Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const slots = yield* Semaphore.make(4);
@@ -122,7 +133,10 @@ export function makeScripts(databases: Databases): Effect.Effect<Scripts, never,
       run: (input, resolve) =>
         Effect.gen(function* () {
           const deadline = input.timeoutMs ? Date.now() + input.timeoutMs : null;
-          const task = execute(databases, input, resolve, deadline).pipe(slots.withPermit);
+          const task = execute(databases, input, resolve, deadline).pipe(
+            Effect.scoped,
+            slots.withPermit
+          );
           const timed =
             deadline === null
               ? task

@@ -146,7 +146,7 @@ runnel run report.mjs -d app -- 2026-01 eu
 | --- | --- |
 | `--args <json>`, `--args-file <file>` | plain JSON passed as `args`, default `{}`; `-` reads stdin |
 | `-- <words...>` | `args` becomes an array of strings instead |
-| `--timeout <duration>` | one integer and one unit: `ms`, `s`, `m` or `h`; `0` disables; at most 2,147,473,648 ms |
+| `--timeout <duration>` | one integer and one unit: `ms`, `s`, `m` or `h`; `0` disables; at most 2,147,483,547 ms |
 | `--format` | encoding of the returned value |
 
 Without `--timeout` the deadline is the `scriptTimeoutMs` setting. It covers
@@ -236,7 +236,7 @@ runnel settings set --script-timeout-ms 60000 --history-enabled false
 | --- | --- | --- | --- | --- |
 | `idleTimeoutMs` | `--idle-timeout-ms` | 1,800,000 (30 min) | 0 to 2,147,483,647; 0 never exits | next server start |
 | `poolIdleTimeoutMs` | `--pool-idle-timeout-ms` | 300,000 (5 min) | 0 to 2,147,483,647; 0 keeps clients | next server start |
-| `scriptTimeoutMs` | `--script-timeout-ms` | 300,000 (5 min) | 0 to 2,147,473,648; 0 no deadline | next `run` without `--timeout` |
+| `scriptTimeoutMs` | `--script-timeout-ms` | 300,000 (5 min) | 0 to 2,147,483,547; 0 no deadline | next `run` without `--timeout` |
 | `historyEnabled` | `--history-enabled` | `true` | `true` or `false` | next operation |
 | `historyLimit` | `--history-limit` | 1,000 | 10 to 1,000 | next operation |
 | `theme` | `--theme` | `system` | `system`, `light` or `dark` | UI |
@@ -260,7 +260,8 @@ it isn't running. The server reads and writes the catalog, history and
 credentials, and owns one client per credential, shared by that connection's
 databases. It closes clients that were idle for `poolIdleTimeoutMs` and exits after
 `idleTimeoutMs` with no commands and no UI session. After a crash, a reboot or
-an upgrade, the next command starts a new server. A request cut off mid-flight
+an upgrade, the next command starts a new server. If the old one is still working,
+that command waits up to 15 seconds and then fails with `Busy`. A request cut off mid-flight
 fails with `OutcomeUnknown` and is never replayed.
 
 ## History
