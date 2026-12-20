@@ -12,7 +12,14 @@ import {
 } from "@runnel/ui";
 import { createMemo, createSignal, Show, untrack } from "solid-js";
 import { call, environments } from "../api";
-import { enter, freeName, inspectConnectionString, nameProblem, runTest } from "../model";
+import {
+  createCredentialField,
+  enter,
+  freeName,
+  inspectConnectionString,
+  nameProblem,
+  runTest,
+} from "../model";
 import { go, href } from "../router";
 
 // "+" is not allowed in catalog names, so no environment can collide with this choice.
@@ -24,7 +31,7 @@ export function AddConnection(props: { env: string | null }) {
     () => props.env ?? untrack(() => environments()[0]?.name) ?? NEW
   );
   const [newEnv, setNewEnv] = createSignal("");
-  const [uri, setUri] = createSignal("");
+  const [uri, setUri, field] = createCredentialField();
   const [nameEdit, setNameEdit] = createSignal<string | null>(null);
   const [tried, setTried] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -79,13 +86,10 @@ export function AddConnection(props: { env: string | null }) {
     const env = envName();
     const connection = name();
     setBusy(true);
-    const request = call("add", { env, connection, uri: uri().trim() });
-    setUri("");
-    setNameEdit(connection);
-    setTried(false);
-    const reply = await request;
+    const reply = await call("add", { env, connection, uri: uri().trim() });
     setBusy(false);
     if (!reply.ok) return setFailed(reply.error.message);
+    setUri("");
     go(href.conn(env, connection));
     toast(`Saved ${connection}. Testing it now.`);
     void runTest({ env, connection });
@@ -144,6 +148,7 @@ export function AddConnection(props: { env: string | null }) {
               </Show>
             </div>
             <SecretField
+              ref={field}
               label="Connection string"
               placeholder="mongodb+srv://…"
               readOnly={busy()}

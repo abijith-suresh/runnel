@@ -1,5 +1,5 @@
 import type { StatusKind } from "@runnel/ui";
-import { createSignal, createStore } from "solid-js";
+import { createSignal, createStore, onCleanup } from "solid-js";
 import type { ConnectionName, Failure, Settings } from "../src/protocol.ts";
 import { type Connection, call, environments } from "./api";
 
@@ -70,6 +70,17 @@ export function nameProblem(value: string, taken: readonly string[], current?: s
     return "Use up to 64 letters, digits, dashes and underscores.";
   if (value !== current && taken.includes(value)) return `${value} is already taken.`;
   return null;
+}
+
+export function createCredentialField() {
+  const [value, setValue] = createSignal("");
+  const ref = (input: HTMLInputElement) => {
+    onCleanup(() => {
+      input.value = "";
+      setValue("");
+    });
+  };
+  return [value, setValue, ref] as const;
 }
 
 /**

@@ -1,7 +1,13 @@
 import { Button, Dialog, Icon, SecretField, TextField, toast } from "@runnel/ui";
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { call, environments } from "./api";
-import { enter, forgetTests, inspectConnectionString, nameProblem } from "./model";
+import {
+  createCredentialField,
+  enter,
+  forgetTests,
+  inspectConnectionString,
+  nameProblem,
+} from "./model";
 import { go, href, route } from "./router";
 import { clearBrowse } from "./screens/Browse";
 
@@ -14,7 +20,9 @@ const [dialog, setDialog] = createSignal<DialogState | null>(null);
 
 export { setDialog };
 
-const close = () => setDialog(null);
+const close = () => {
+  setDialog(null);
+};
 const connections = (env: string) =>
   environments()
     .find((e) => e.name === env)
@@ -27,6 +35,7 @@ function forget(env: string, conn?: string) {
 }
 
 export function Dialogs() {
+  createEffect(route, close);
   onCleanup(close);
   return (
     <Show when={dialog()} keyed>
@@ -156,7 +165,7 @@ function RemoveDialog({ env, conn }: Target) {
 }
 
 function ReplaceDialog({ env, conn }: { env: string; conn: string }) {
-  const [value, setValue] = createSignal("");
+  const [value, setValue, field] = createCredentialField();
   const [busy, setBusy] = createSignal(false);
   const [failed, setFailed] = createSignal<string | null>(null);
   const save = async () => {
@@ -165,9 +174,7 @@ function ReplaceDialog({ env, conn }: { env: string; conn: string }) {
     if (!info) return setFailed("Paste a connection string.");
     if (!info.ok) return setFailed(info.error);
     setBusy(true);
-    const request = call("connection rotate", { env, connection: conn, uri: value().trim() });
-    setValue("");
-    const reply = await request;
+    const reply = await call("connection rotate", { env, connection: conn, uri: value().trim() });
     setBusy(false);
     if (!reply.ok) return setFailed(reply.error.message);
     forget(env, conn);
@@ -197,6 +204,7 @@ function ReplaceDialog({ env, conn }: { env: string; conn: string }) {
       }
     >
       <SecretField
+        ref={field}
         label="Connection string"
         placeholder="mongodb+srv://…"
         readOnly={busy()}
