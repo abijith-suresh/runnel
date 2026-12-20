@@ -7,6 +7,7 @@ type Options = {
   databases?: string[];
   collections?: string[];
   documents?: Document[];
+  byCollection?: Record<string, Document[]>;
   onCommand?: (command: Document) => Document | undefined | Promise<Document | undefined>;
 };
 
@@ -36,7 +37,7 @@ export async function mongod(t: TestContext, options: Options = {}) {
   const commands: Document[] = [];
   const events = new EventEmitter();
   const sockets = new Set<Socket>();
-  const documents = options.documents ?? [];
+  const defaults = options.documents ?? [];
   const cursors = new Map<number, Document[]>();
   let nextId = 0;
   const hello = {
@@ -61,6 +62,13 @@ export async function mongod(t: TestContext, options: Options = {}) {
       cursors: killed,
       documents: inserted,
     } = command;
+    const documents = options.byCollection?.[command[name]] ?? defaults;
+    const matching = (query: Document = {}) =>
+      options.byCollection
+        ? documents.filter((doc) =>
+            Object.entries(query).every(([key, value]) => doc[key] === value)
+          )
+        : documents;
     const ns = (name: string) => `${$db}.${name}`;
     const batch = (collection: string, items: Document[], size = items.length) => {
       const id = items.length > size ? ++nextId : 0;
@@ -83,9 +91,10 @@ export async function mongod(t: TestContext, options: Options = {}) {
         return { databases: (options.databases ?? ["shop"]).map((name) => ({ name })) };
       case "listCollections": {
         const selected = filter?.name;
-        const names = (options.collections ?? ["items"]).filter(
-          (name) => !selected || name === selected
-        );
+        const names = (
+          options.collections ??
+          (options.byCollection ? Object.keys(options.byCollection) : ["items"])
+        ).filter((name) => !selected || name === selected);
         return batch(
           "$cmd.listCollections",
           names.map((name) => ({ name, type: "collection" }))
@@ -96,14 +105,14 @@ export async function mongod(t: TestContext, options: Options = {}) {
       case "find":
         return batch(
           command[name],
-          documents.slice(skip, limit ? skip + Math.abs(limit) : undefined),
+          matching(filter).slice(skip, limit ? skip + Math.abs(limit) : undefined),
           batchSize
         );
       case "aggregate": {
         const count = pipeline.at(-1)?.$count;
         return batch(
           command[name],
-          count ? [{ [count]: documents.length }] : documents,
+          count ? [{ [count]: matching(pipeline[0]?.$match).length }] : documents,
           cursor?.batchSize
         );
       }

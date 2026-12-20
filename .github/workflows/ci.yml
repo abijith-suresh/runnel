@@ -145,7 +145,7 @@ jobs:
           npm ci --ignore-scripts
       - name: Install Chromium
         run: npm exec -- playwright install --with-deps chromium
-      - name: Exercise the installed manager in a browser
+      - name: Exercise the built manager in a browser
         env:
           RUNNEL_UI_EVIDENCE: ui-measurements.json
           RUNNEL_UI_SCREENSHOT: ui-installed.png

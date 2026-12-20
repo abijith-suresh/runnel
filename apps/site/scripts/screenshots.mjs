@@ -1,40 +1,13 @@
-// Refreshes the UI screenshots on the site.
-//
-//   npm run screenshots -w @runnel/site
-//
-// Builds the CLI, installs its tarball in a temporary directory and starts the installed
-// manager with the synthetic fixture the browser check uses (no vault, no database). Adds
-// a few realistic connections through the UI, captures Connections, Add connection and
-// a filtered find in Browse in both themes, then crops them and writes WebP files to
-// src/assets/screens. Needs Chromium: `npm exec -- playwright install chromium`.
+// Capture the built UI against the same loopback database and private keyring as the browser check.
 import assert from "node:assert/strict";
-import { fork, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium } from "@playwright/test";
+import test from "node:test";
 import sharp from "sharp";
+import { runNpm } from "../../../scripts/npm-command.mjs";
+import { screenshots, uiFixture } from "../../../scripts/ui-fixture.mjs";
 
-const site = resolve(fileURLToPath(import.meta.url), "../..");
-const root = resolve(site, "../..");
+const site = resolve(import.meta.dirname, "..");
 const out = join(site, "src/assets/screens");
-const { installLocal } = await import(join(root, "scripts/local-install.mjs"));
-
-// Synthetic credentials: the fixture never connects, and every test reports OK.
-const connections = [
-  {
-    env: "work",
-    name: "app",
-    uri: "mongodb+srv://reader:example-password@cluster0.example.mongodb.net/app",
-  },
-  {
-    env: "work",
-    name: "analytics",
-    uri: "mongodb+srv://analyst:example-password@analytics.example.mongodb.net/events",
-  },
-  { env: "personal", name: "local", uri: "mongodb://localhost:27017/sandbox" },
-];
 // The region of each capture that the site shows.
 const regions = {
   connections: { width: 1280, height: 324 },
@@ -42,50 +15,19 @@ const regions = {
   browse: { width: 1280, height: 800 },
 };
 
-const build = spawnSync("npm", ["run", "build"], {
-  cwd: root,
-  stdio: "inherit",
-  shell: process.platform === "win32",
-});
-if (build.status !== 0) process.exit(build.status ?? 1);
-
-const temporary = mkdtempSync(join(tmpdir(), "runnel-site-shots-"));
-const consumer = join(temporary, "consumer");
-let fixture, browser;
-try {
-  installLocal(root, consumer);
-  const fixturePath = join(consumer, "installed-ui-fixture.mjs");
-  copyFileSync(join(root, "scripts/installed-ui-fixture.mjs"), fixturePath);
-  fixture = fork(fixturePath, ["--serve"], {
-    cwd: consumer,
-    env: { ...process.env, RUNNEL_HOME: join(consumer, "catalog") },
-    execArgv: [],
-    stdio: ["ignore", "inherit", "inherit", "ipc"],
-  });
-  const ready = await new Promise((done, fail) => {
-    fixture.once("message", done);
-    fixture.once("exit", (code) => fail(new Error(`Fixture exited ${code}`)));
-  });
-  assert.equal(ready.type, "ready");
-
-  browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  await page.goto(ready.url);
+test("capture site screenshots", async (t) => {
+  runNpm(["run", "build"], { cwd: resolve(site, "../.."), stdio: "inherit" });
+  const { mongo, page, url } = await uiFixture(t);
+  const connections = [
+    { env: "work", name: "app" },
+    { env: "work", name: "analytics" },
+    { env: "personal", name: "local" },
+  ];
+  await page.goto(url);
   await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
 
   const shots = {};
-  async function capture(name) {
-    for (const button of await page.getByRole("button", { name: "Dismiss" }).all())
-      await button.click().catch(() => undefined);
-    await page.getByRole("button", { name: "Dismiss" }).first().waitFor({ state: "detached" });
-    for (const colorScheme of ["dark", "light"]) {
-      await page.emulateMedia({ colorScheme });
-      await page.evaluate(() => window.scrollTo(0, 0));
-      shots[`${name}-${colorScheme}`] = await page.screenshot({ animations: "disabled" });
-    }
-  }
-
-  async function fillForm({ env, name, uri }) {
+  async function fillForm({ env, name }) {
     await page.getByRole("link", { name: "Connections", exact: true }).first().click();
     await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
     await page.getByRole("link", { name: "Add connection" }).first().click();
@@ -99,7 +41,7 @@ try {
         await chips.getByText("New", { exact: true }).click();
       await page.getByLabel("New environment name").fill(env);
     }
-    await page.getByLabel("Connection string", { exact: true }).fill(uri);
+    await page.getByLabel("Connection string", { exact: true }).fill(mongo.uri);
     await page.getByLabel("Name", { exact: true }).fill(name);
   }
   async function save(name) {
@@ -113,7 +55,7 @@ try {
     // The second connection shows the form with an existing environment chosen.
     if (index === 1) {
       await page.getByLabel("Name", { exact: true }).focus();
-      await capture("add-connection");
+      shots["add-connection"] = await screenshots(page);
     }
     await save(connection.name);
   }
@@ -124,7 +66,7 @@ try {
       .getByRole("row", { name: new RegExp(name) })
       .getByText("OK")
       .waitFor();
-  await capture("connections");
+  shots.connections = await screenshots(page);
 
   await page.getByRole("link", { name: "Browse", exact: true }).first().click();
   await page.getByRole("heading", { name: "Browse", exact: true }).waitFor();
@@ -146,25 +88,18 @@ try {
   const documents = await page
     .getByRole("list", { name: "Documents" })
     .getByRole("listitem")
-    .allInnerTexts();
+    .allTextContents();
   assert.equal(documents.length, 3);
   assert(documents.every((document) => document.includes('"plan": "pro"')));
-  await capture("browse");
+  shots.browse = await screenshots(page);
 
   for (const [name, { width, height }] of Object.entries(regions))
     for (const theme of ["dark", "light"]) {
       const target = join(out, `${name}-${theme}.webp`);
-      await sharp(shots[`${name}-${theme}`])
+      await sharp(shots[name][theme])
         .extract({ left: 0, top: 0, width, height })
         .webp({ quality: 88, effort: 6, smartSubsample: true })
         .toFile(target);
       process.stdout.write(`${target}\n`);
     }
-} finally {
-  await browser?.close();
-  if (fixture?.connected) {
-    fixture.send({ type: "stop" });
-    await new Promise((done) => fixture.once("disconnect", done));
-  }
-  rmSync(temporary, { recursive: true, force: true });
-}
+});

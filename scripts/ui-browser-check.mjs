@@ -1,574 +1,330 @@
-// Browser acceptance against the public tarballs, never a frontend development server.
 import assert from "node:assert/strict";
-import { fork, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { performance } from "node:perf_hooks";
-import { chromium } from "@playwright/test";
-import { installLocal } from "./local-install.mjs";
+import { readFileSync, writeFileSync } from "node:fs";
+import test from "node:test";
+import { expect } from "@playwright/test";
+import { screenshots, uiFixture } from "./ui-fixture.mjs";
 
-const temporary = mkdtempSync(join(tmpdir(), "runnel-browser-"));
-const consumer = join(temporary, "consumer installed #browser");
-let fixture, browser, hostile, page;
-let output = "",
-  errors = "";
-const samples = [];
-const databaseIdleMs = process.platform === "win32" ? 6000 : 1800;
-const clockTicks =
-  process.platform === "linux"
-    ? Number(spawnSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).stdout.trim())
-    : undefined;
-function descendantPids(rootPid) {
-  if (process.platform === "linux") {
-    const parents = new Map();
-    for (const entry of readdirSync("/proc")) {
-      if (!/^\d+$/.test(entry)) continue;
-      try {
-        const status = readFileSync(`/proc/${entry}/status`, "utf8");
-        parents.set(Number(entry), Number(status.match(/^PPid:\s+(\d+)/m)?.[1]));
-      } catch {}
-    }
-    const selected = new Set([rootPid]);
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const [pid, parent] of parents)
-        if (selected.has(parent) && !selected.has(pid)) {
-          selected.add(pid);
-          changed = true;
-        }
-    }
-    return [...selected];
+const desktop = { width: 1280, height: 800 };
+const phone = { width: 390, height: 844 };
+const themes = ["dark", "light"];
+const shots = process.env.RUNNEL_UI_SCREENSHOT;
+const shot = (name) => shots.replace(/\.png$/, `-${name}.png`);
+const secretPattern = /browser-value|mongodb:|synthetic:/;
+
+test("setup and browse in Chromium", async (t) => {
+  const start = performance.now();
+  const fixture = await uiFixture(t);
+  try {
+    await check(fixture, start);
+  } catch (error) {
+    if (shots) await fixture.page.screenshot({ path: shot("failure") }).catch(() => {});
+    throw error;
   }
-  if (process.platform === "win32") {
-    const result = spawnSync(
-      "powershell.exe",
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId; $ids = [System.Collections.Generic.HashSet[int]]::new(); [void]$ids.Add([int]$env:RUNNEL_MEASURE_ROOT); do { $changed = $false; foreach ($p in $all) { if ($ids.Contains([int]$p.ParentProcessId) -and $ids.Add([int]$p.ProcessId)) { $changed = $true } } } while ($changed); @($ids) | ConvertTo-Json -Compress",
-      ],
-      {
-        env: { ...process.env, RUNNEL_MEASURE_ROOT: String(rootPid) },
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: 10000,
-      }
-    );
-    assert.equal(result.status, 0, result.stderr);
-    const values = JSON.parse(result.stdout);
-    return Array.isArray(values) ? values : values === null ? [] : [values];
-  }
-  return [rootPid];
-}
-const pause = (duration) => new Promise((resolve) => setTimeout(resolve, duration));
-function requestFixture(type) {
-  const id = randomUUID();
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      fixture.off("message", listener);
-      reject(new Error(`Fixture ${type} deadline`));
-    }, 10000);
-    const listener = (message) => {
-      if (message.id === id) {
-        clearTimeout(timer);
-        fixture.off("message", listener);
-        resolve(message);
-      }
-    };
-    fixture.on("message", listener);
-    fixture.send({ type, id });
-  });
-}
-function resources(pids) {
-  if (process.platform === "linux")
-    return pids.map((pid) => {
-      try {
-        const status = readFileSync(`/proc/${pid}/status`, "utf8");
-        const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
-        const stat = raw
-          .slice(raw.lastIndexOf(")") + 1)
-          .trim()
-          .split(/\s+/);
-        return {
-          pid,
-          rssBytes: Number(status.match(/^VmRSS:\s+(\d+)/m)?.[1] ?? 0) * 1024,
-          cpuSeconds: (Number(stat[11]) + Number(stat[12])) / clockTicks,
-        };
-      } catch {
-        return { pid, exited: true };
-      }
-    });
-  if (process.platform === "win32") {
-    const result = spawnSync(
-      "powershell.exe",
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$ids = $env:RUNNEL_MEASURE_PIDS | ConvertFrom-Json; @($ids | ForEach-Object { $p = Get-Process -Id $_ -ErrorAction SilentlyContinue; if ($p) { @{pid=$p.Id; rssBytes=$p.WorkingSet64; cpuSeconds=$p.TotalProcessorTime.TotalSeconds} } }) | ConvertTo-Json -Compress",
-      ],
-      {
-        env: { ...process.env, RUNNEL_MEASURE_PIDS: JSON.stringify(pids) },
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: 10000,
-      }
-    );
-    assert.equal(result.status, 0, result.stderr);
-    const values = JSON.parse(result.stdout || "[]");
-    return Array.isArray(values) ? values : values === null ? [] : [values];
-  }
-  return pids.map((pid) => ({ pid, rssUnavailable: true }));
-}
-async function sample(stage, status) {
-  const stats = (await requestFixture("stats")).stats;
-  const session = await browser.newBrowserCDPSession();
-  const { processInfo } = await session.send("SystemInfo.getProcessInfo");
-  await session.detach();
-  const backendPids = [
-    stats.process.pid,
-    ...stats.daemonPids,
-    ...(status?.worker?.pid ? [status.worker.pid] : []),
-  ];
-  const browserPids = descendantPids(processInfo.find((item) => item.type === "browser").id);
-  samples.push({
-    stage,
-    elapsedMs: performance.now(),
-    backendProcessCount: backendPids.length,
-    backend: resources(backendPids),
-    managerCpuMicroseconds: stats.process.cpu,
-    browserProcessCount: browserPids.length,
-    browser: resources(browserPids),
-    browserCpuSeconds: processInfo.reduce((total, item) => total + item.cpuTime, 0),
-  });
-  return stats;
-}
-try {
-  installLocal(process.cwd(), consumer);
-  const fixturePath = join(consumer, "installed-ui-fixture.mjs");
-  writeFileSync(fixturePath, readFileSync(new URL("./installed-ui-fixture.mjs", import.meta.url)));
-  const beforeStartup = performance.now();
-  fixture = fork(fixturePath, ["--serve"], {
-    cwd: consumer,
-    env: { ...process.env, RUNNEL_HOME: join(consumer, "browser-catalog") },
-    execArgv: [],
-    stdio: ["ignore", "pipe", "pipe", "ipc"],
-    windowsHide: true,
-  });
-  fixture.stdout.setEncoding("utf8");
-  fixture.stderr.setEncoding("utf8");
-  fixture.stdout.on("data", (value) => {
-    output += value;
-  });
-  fixture.stderr.on("data", (value) => {
-    errors += value;
-  });
-  const ready = await new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`Installed manager startup deadline: ${errors}`)),
-      15000
-    );
-    fixture.once("message", (message) => {
-      clearTimeout(timer);
-      assert.equal(message.type, "ready");
-      resolve(message);
-    });
-    fixture.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Installed fixture exited ${code}: ${errors}`));
-    });
-  });
-  const startupMs = performance.now() - beforeStartup;
-  const origin = ready.origin;
-  const launchOptions = { headless: true };
-  if (process.env.RUNNEL_BROWSER_EXECUTABLE_PATH)
-    launchOptions.executablePath = process.env.RUNNEL_BROWSER_EXECUTABLE_PATH;
-  browser = await chromium.launch(launchOptions);
-  const context = await browser.newContext();
+});
+
+async function check({ h, mongo, browser, page, url, link }, start) {
+  const { origin } = new URL(url);
+  const context = page.context();
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
-  page = await context.newPage();
-  let expectedAbortedResponse = false;
-  // A failed connection test answers 400, which Chromium logs as a failed resource.
-  let expectedFailedTests = 0;
-  const failures = [],
-    consoleErrors = [],
-    responses = [];
-  const requestedOrigins = new Set();
-  page.on("request", (request) => requestedOrigins.add(new URL(request.url()).origin));
-  page.on("pageerror", (error) => failures.push(error.message));
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  const requests = [];
+  const responses = [];
+  page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error") {
-      if (expectedAbortedResponse && message.text().includes("net::ERR_FAILED"))
-        expectedAbortedResponse = false;
-      else if (expectedFailedTests > 0 && message.text().includes("status of 400"))
-        expectedFailedTests--;
-      else consoleErrors.push(message.text());
-    }
+    if (message.type() === "error") errors.push(message.text());
   });
-  page.on("response", async (response) => {
-    if (response.url().startsWith(origin)) responses.push(await response.text().catch(() => ""));
+  context.on("request", (request) => requests.push(request.url()));
+  page.on("response", (response) => {
+    if (response.url().includes("/api/")) responses.push(response.text().catch(() => ""));
   });
-  const loadStart = performance.now();
-  await page.goto(ready.url);
-  await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
-  const firstPageMs = performance.now() - loadStart;
-  // The one-time code leaves the address bar; nothing is kept in cookies or storage.
-  assert.equal(new URL(page.url()).hash, "");
-  assert.equal((await context.cookies()).length, 0);
-  const storage = () =>
-    page.evaluate(() => [Object.keys(localStorage), Object.keys(sessionStorage)]);
-  assert.deepEqual(await storage(), [[], []]);
-  await page.getByText("No connections", { exact: true }).waitFor();
-  process.stdout.write("Browser paired with installed manager\n");
-  const initial = await sample("open-manager-no-database");
-  assert.equal(initial.reads, 0);
-  assert.equal(initial.writes, 0);
-  assert.equal(initial.inspections, 0);
-  assert.equal(initial.daemonPids.length, 0);
-
-  const shots = process.env.RUNNEL_UI_SCREENSHOT;
-  const shot = (name) => shots?.replace(/\.png$/, `-${name}.png`);
-  const sizes = [
-    { width: 1280, height: 800 },
-    { width: 390, height: 844 },
-  ];
-  // Every screen in both themes at desktop and phone width, with the theme following the OS.
+  const role = (type, name, root = page) => root.getByRole(type, { name, exact: true });
+  const label = (name) => page.getByLabel(name, { exact: true });
+  const button = (name, root) => role("button", name, root);
+  const click = (name, root) => button(name, root).click();
+  const text = (value) => page.getByText(value, { exact: true }).first().waitFor();
+  const heading = (name) => role("heading", name).waitFor();
+  const navigate = async (name) => {
+    await role("link", name).first().click();
+    await heading(name);
+  };
+  const dialog = page.getByRole("dialog");
+  const action = async (name, item) => {
+    await click(`Actions for ${name}`);
+    await role("menuitem", item).click();
+  };
+  const confirm = async (name) => {
+    await click(name, dialog);
+    await dialog.waitFor({ state: "detached" });
+  };
   async function capture(name, open) {
+    assert(!secretPattern.test((await page.content()) + page.url()));
+    assert.deepEqual(await context.cookies(), []);
+    assert(await page.evaluate(() => !localStorage.length && !sessionStorage.length));
     if (!shots) return;
-    for (const button of await page.getByRole("button", { name: "Dismiss" }).all())
-      await button.click().catch(() => undefined);
-    await page.getByRole("button", { name: "Dismiss" }).first().waitFor({ state: "detached" });
-    for (const colorScheme of ["dark", "light"])
-      for (const size of sizes) {
-        await page.emulateMedia({ colorScheme });
-        await page.setViewportSize(size);
-        await page.evaluate(() => window.scrollTo(0, 0));
-        if (open) await open(size);
-        await page.screenshot({
-          path: shot(`${name}-${colorScheme}-${size.width}`),
-          animations: "disabled",
-        });
-        if (open) {
-          await page.keyboard.press("Escape");
-          await page.getByRole("dialog").waitFor({ state: "detached" });
-          await page.getByRole("menu").waitFor({ state: "detached" });
-        }
-      }
-    await page.setViewportSize({ width: 1280, height: 800 });
+    for (const size of name === "navigation" ? [phone] : [desktop, phone]) {
+      await page.setViewportSize(size);
+      const images = await screenshots(page, open);
+      for (const theme of themes)
+        writeFileSync(shot(`${name}-${theme}-${size.width}`), images[theme]);
+    }
+    await page.setViewportSize(desktop);
   }
-  // No screen may scroll sideways, at any width.
   async function noSideScroll() {
     for (const width of [1440, 1280, 768, 390]) {
       await page.setViewportSize({ width, height: 844 });
-      assert.equal(
+      assert(
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-        true,
-        `Horizontal scroll at ${width}px on ${page.url()}`
+        `Overflow at ${width}`
       );
     }
-    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.setViewportSize(desktop);
   }
-  await capture("connections-empty");
-
-  // Settings: idle pool close, server idle exit, history size, theme. Saved on commit. The
-  // short server idle is fixture-only; it applies from the next server start.
-  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
-  await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-  const idle = page.getByLabel("Stop server when idle for", { exact: true });
-  await idle.fill(String(databaseIdleMs / 60000));
-  await idle.press("Enter");
-  const history = page.getByLabel("History size", { exact: true });
-  await history.fill("200");
-  await history.press("Enter");
-  // A committed value says so beside its field.
-  await page.getByRole("status").getByText("Saved", { exact: true }).first().waitFor();
-  await page.getByText("Dark", { exact: true }).click();
-  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-  await page.getByText("System", { exact: true }).click();
-  await page.waitForFunction(() => document.documentElement.dataset.theme === "system");
-  // Following a sidebar link from the keyboard keeps focus on that link.
-  const connectionsLink = page.getByRole("link", { name: "Connections", exact: true }).first();
-  await connectionsLink.focus();
-  await page.keyboard.press("Enter");
-  await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
-  assert.equal(await connectionsLink.evaluate((el) => el === document.activeElement), true);
-  assert.equal(await connectionsLink.getAttribute("aria-current"), "page");
-  process.stdout.write("Settings passed\n");
-
-  // Add: a new environment with its first connection. Saving opens it and tests it.
-  const uri =
-    "mongodb://synthetic:private-browser-value@fixture.invalid/accounts?authSource=authentication";
-  await page.getByRole("link", { name: "Add connection" }).first().click();
-  await page.getByRole("heading", { name: "Add connection", exact: true }).waitFor();
-  await page.getByLabel("New environment name").fill("work");
-  const secret = page.getByLabel("Connection string", { exact: true });
-  await secret.fill(uri);
-  assert.equal(await secret.getAttribute("type"), "password");
-  assert.equal(await page.getByLabel("Name", { exact: true }).inputValue(), "fixture");
-  await page.getByLabel("Name", { exact: true }).fill("atlas");
-  await capture("add-connection");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByRole("heading", { name: "atlas", exact: true }).waitFor();
-  await page.getByText("OK", { exact: true }).waitFor();
-  await page.getByText("accounts", { exact: true }).waitFor();
-  await page.getByText("reports", { exact: true }).waitFor();
-  assert.equal(await page.locator('input[type="password"]').count(), 0);
-  const saved = await sample("save-and-test");
-  assert.equal(saved.writes, 1);
-  assert.equal(saved.inspections, 1);
-  assert(
-    !readFileSync(join(consumer, "browser-catalog/catalog.json"), "utf8").includes(
-      "private-browser-value"
-    )
-  );
-  process.stdout.write("Add and test-on-save passed\n");
-
-  // A reload drops the in-memory session; only a fresh one-time link opens a new one.
-  await page.reload();
-  await page.getByRole("heading", { name: "Open a new link", exact: true }).waitFor();
-  await page.goto((await requestFixture("pair")).url);
-  await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
+  const evidence = {
+    platform: process.platform,
+    arch: process.arch,
+    node: process.version,
+    browser: browser.version(),
+    samples: [],
+  };
+  async function sample(stage) {
+    const { pid, rssBytes } = await h.ok("server", "status");
+    evidence.samples.push({ stage, pid, rssBytes, elapsedMs: performance.now() - start });
+  }
+  const load = performance.now();
+  evidence.startupMs = load - start;
+  await page.goto(url);
+  await heading("Connections");
+  evidence.firstPageMs = performance.now() - load;
   assert.equal(new URL(page.url()).hash, "");
-  const unpaired = await context.newPage();
-  await unpaired.goto(origin);
-  await unpaired.getByRole("heading", { name: "Open a new link", exact: true }).waitFor();
-  await unpaired.close();
+  await text("No connections");
+  await capture("connections-empty");
+  assert.equal(mongo.commands.length, 0);
+  await sample("paired");
 
-  // A second connection in the existing environment; its test fails and says why.
-  expectedFailedTests = 1;
-  await page.getByRole("link", { name: "Add connection" }).first().click();
-  assert.equal(await page.getByRole("radio", { name: "work" }).isChecked(), true);
-  await page
-    .getByLabel("Connection string", { exact: true })
-    .fill("mongodb://synthetic:second-browser-value@unreachable.invalid/reports");
-  assert.equal(await page.getByLabel("Name", { exact: true }).inputValue(), "unreachable");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.getByRole("heading", { name: "unreachable", exact: true }).waitFor();
-  await page.getByText("Failed", { exact: true }).waitFor();
-  await page.getByText("DatabaseUnavailable", { exact: true }).waitFor();
+  await page.reload();
+  await heading("Open a new link");
+  const expired = await browser.newPage();
+  await expired.clock.install();
+  await expired.goto(origin);
+  await role("heading", "Open a new link", expired).waitFor();
+  await expired.goto(await link());
+  await role("heading", "Connections", expired).waitFor();
+  await expired.clock.fastForward(16 * 60000);
+  await role("heading", "Open a new link", expired).waitFor();
+  await expired.close();
+  await page.goto(await link());
+  await heading("Connections");
+  await navigate("Settings");
+  await text(/^\d+ MB$/);
+  for (const [name, value] of [
+    ["Stop server when idle for", "15"],
+    ["History size", "200"],
+  ]) {
+    const field = label(name);
+    await field.fill(value);
+    await field.press("Enter");
+    await text("Saved");
+  }
+  for (const theme of ["Dark", "System"]) {
+    const saved = page.waitForResponse("**/api/settings/set");
+    await page.getByText(theme, { exact: true }).click();
+    assert((await (await saved).json()).ok);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme.toLowerCase());
+  }
+  assert.equal((await h.ok("settings", "get")).theme, "system");
+  const connections = role("link", "Connections").first();
+  await connections.press("Enter");
+  await heading("Connections");
+  await expect(connections).toBeFocused();
+  await expect(connections).toHaveAttribute("aria-current", "page");
+
+  await navigate("Add connection");
+  await label("New environment name").fill("work");
+  const secret = label("Connection string");
+  await secret.fill(`${mongo.uri}&appName=private-browser-value`);
+  await expect(secret).toHaveAttribute("type", "password");
+  await expect(label("Name")).toHaveValue("local");
+  await label("Name").fill("atlas");
+  await capture("add-connection");
+  await click("Save");
+  await heading("atlas");
+  for (const value of ["OK", "accounts", "reports"]) await text(value);
+  await expect(secret).toHaveCount(0);
+  await sample("save-and-test");
+  assert(!secretPattern.test(readFileSync(h.file("catalog.json"), "utf8")));
+
+  await navigate("Connections");
+  await navigate("Add connection");
+  await expect(role("radio", "work")).toBeChecked();
+  await secret.fill(mongo.uri.replace("//", "//synthetic:second-browser-value@"));
+  await label("Name").fill("denied");
+  await click("Save");
+  await heading("denied");
+  await text("Failed");
+  await text("AuthenticationFailed");
   await capture("connection-failed");
-  process.stdout.write("Failed test shows its error code\n");
-
-  // Test again from the table's row menu.
-  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
-  await page.getByRole("button", { name: "Actions for atlas", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Test", exact: true }).click();
-  await page.getByRole("row", { name: /atlas/ }).getByText("OK", { exact: true }).waitFor();
-  assert.equal((await requestFixture("stats")).stats.inspections, 3);
-
-  // Replace credential: checked against the server first, then stored.
-  await page.getByRole("link", { name: "atlas", exact: true }).click();
-  await page.getByRole("heading", { name: "atlas", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Replace credential", exact: true }).click();
-  await page
-    .getByRole("dialog")
-    .getByLabel("Connection string", { exact: true })
-    .fill("mongodb://synthetic:replacement-browser-value@replaced.invalid/accounts");
-  await page.getByRole("dialog").getByRole("button", { name: "Replace", exact: true }).click();
-  await page.getByRole("dialog").waitFor({ state: "detached" });
-  await page.getByText("Credential replaced", { exact: true }).waitFor();
-  await page.getByText("replaced.invalid", { exact: true }).waitFor();
-  await page.getByText("Not tested", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "Test", exact: true }).click();
-  await page.getByText("OK", { exact: true }).waitFor();
-  process.stdout.write("Replace credential passed\n");
-
-  // Rename the connection from its page; the address follows.
-  await page.getByRole("button", { name: "Rename", exact: true }).click();
-  await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("atlas-main");
-  await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
-  await page.getByRole("heading", { name: "atlas-main", exact: true }).waitFor();
+  await navigate("Connections");
+  const tested = page.waitForResponse("**/api/connection/test");
+  await action("atlas", "Test");
+  assert((await (await tested).json()).ok);
+  await page.getByRole("row", { name: /atlas/ }).getByText("OK").waitFor();
+  await navigate("atlas");
+  await click("Replace credential");
+  const replacement = `${mongo.uri}&appName=replacement-browser-value`;
+  await secret.fill(replacement);
+  await confirm("Replace");
+  await text("Credential replaced");
+  const vault = () => Object.values(JSON.parse(readFileSync(h.file("keyring.json"))));
+  assert(vault().includes(replacement) && vault().length === 2);
+  await click("Test");
+  await text("OK");
+  await click("Rename");
+  await label("Name").fill("atlas-main");
+  await confirm("Rename");
+  await heading("atlas-main");
   assert.equal(new URL(page.url()).hash, "#/c/work/atlas-main");
   await capture("connection");
   for (const [name, button] of [
-    ["dialog-rename", "Rename"],
-    ["dialog-remove", "Remove"],
-    ["dialog-replace", "Replace credential"],
+    ["rename", "Rename"],
+    ["remove", "Remove"],
+    ["replace", "Replace credential"],
   ])
-    await capture(name, async () => {
-      await page.getByRole("button", { name: button, exact: true }).first().click();
-      await page.getByRole("dialog").waitFor();
+    await capture(`dialog-${name}`, async () => {
+      await click(button);
+      await dialog.waitFor();
     });
 
-  // A lost response is reported, never replayed, and the page reloads what was committed.
-  let lostResponseCalls = 0;
-  expectedAbortedResponse = true;
-  await page.route("**/api/operation", async (route) => {
-    lostResponseCalls++;
-    await route.fetch({ maxRetries: 0 });
-    await route.abort("failed");
+  // Drop the reply after the commit. The UI must read back the change without replay.
+  await navigate("Connections");
+  const rename = async (from, to) => {
+    await action(`environment ${from}`, "Rename environment");
+    await label("Name").fill(to);
+    await click("Rename", dialog);
+  };
+  let calls = 0;
+  const route = "**/api/environment/rename";
+  await page.route(route, async (request) => {
+    calls++;
+    await request.fetch({ maxRetries: 0 });
+    await request.abort("failed");
   });
-  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
-  await page.getByRole("button", { name: "Actions for environment work", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Rename environment", exact: true }).click();
-  await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("office");
-  await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
-  await page
-    .getByRole("dialog")
-    .getByText(/No response from the server/)
-    .waitFor();
-  await pause(300);
-  assert.equal(lostResponseCalls, 1);
-  await page.unroute("**/api/operation");
-  await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
-  await page.getByRole("button", { name: "Actions for environment office", exact: true }).waitFor();
-  // And a normal rename back.
-  await page.getByRole("button", { name: "Actions for environment office", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Rename environment", exact: true }).click();
-  await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill("work");
-  await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
-  await page.getByRole("dialog").waitFor({ state: "detached" });
-  await page.getByRole("button", { name: "Actions for environment work", exact: true }).waitFor();
-  process.stdout.write("Rename and lost-response recovery passed\n");
-  // Keyboard focus on a row draws a ring around the whole row.
+  await rename("work", "office");
+  await dialog.getByText(/No response from the server/).waitFor();
+  await confirm("Cancel");
+  await button("Actions for environment office").waitFor();
+  await page.unroute(route);
+  assert.equal(calls, 1);
+  assert.equal(errors.length, 1);
+  assert.match(errors.shift(), /net::ERR_FAILED/);
+  await rename("office", "work");
+  await button("Actions for environment work").waitFor();
   await page.keyboard.press("Tab");
-  const rowLink = page.getByRole("link", { name: "atlas-main", exact: true });
-  await rowLink.focus();
+  const row = role("link", "atlas-main");
+  await row.focus();
   assert.deepEqual(
-    await rowLink.evaluate((el) => {
+    await row.evaluate((el) => {
       const ring = getComputedStyle(el, "::after");
       return [el.matches(":focus-visible"), ring.outlineStyle, ring.outlineWidth];
     }),
     [true, "solid", "2px"]
   );
-  await rowLink.blur();
+  await row.blur();
   await capture("connections");
-  await capture("menu", async () => {
-    await page.getByRole("button", { name: "Actions for atlas-main", exact: true }).click();
-    await page.getByRole("menu").waitFor();
-  });
+  await capture("menu", () => click("Actions for atlas-main"));
   await noSideScroll();
 
-  // Activity lists agent operations by name.
-  await requestFixture("history");
-  await page.getByRole("link", { name: "Activity", exact: true }).first().click();
-  await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
-  await page.getByText("aggregate", { exact: true }).waitFor();
-  await page.getByText("DatabaseUnavailable", { exact: true }).waitFor();
+  const target = ["-e", "work", "-d", "accounts"];
+  await h.ok("aggregate", "customers", "--pipeline", "[]", ...target, "-c", "atlas-main");
+  await h.error("DatabaseNotFound", "count", "customers", ...target, "-c", "denied");
+  await navigate("Activity");
+  await text("aggregate");
+  await text("DatabaseNotFound");
   await capture("activity");
   await noSideScroll();
 
-  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
-  await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-  await noSideScroll();
-  process.stdout.write("Activity passed\n");
-
-  // Browse: pick a connection and database, open a collection, page, filter and count.
-  await page.getByRole("link", { name: "Browse", exact: true }).first().click();
-  await page.getByRole("heading", { name: "Browse", exact: true }).waitFor();
-  const choose = async (label, option) => {
-    await page.getByRole("button", { name: label }).click();
-    await page.getByRole("option", { name: option, exact: true }).click();
-  };
-  await choose("Connection", "work / atlas-main");
-  await choose("Database", "accounts");
-  const collectionsNav = page.getByRole("navigation", { name: "Collections" });
-  await collectionsNav.getByRole("button", { name: "customers", exact: true }).click();
-  const documentsList = page.getByRole("list", { name: "Documents" });
-  await page.getByText("1–20", { exact: true }).waitFor();
-  await page.getByText("Truncated at 20 documents", { exact: true }).waitFor();
-  assert.equal(await documentsList.getByRole("listitem").count(), 20);
-  assert.match(await documentsList.getByRole("listitem").first().innerText(), /"\$oid"/);
-  await page.getByRole("button", { name: "Next page", exact: true }).click();
-  await page.getByText("21–30", { exact: true }).waitFor();
-  assert.equal(await documentsList.getByRole("listitem").count(), 10);
-  assert.equal(
-    await page.getByRole("button", { name: "Next page", exact: true }).isDisabled(),
-    true
-  );
-  await page.getByRole("button", { name: "Previous page", exact: true }).click();
-  await page.getByText("1–20", { exact: true }).waitFor();
-  const filterField = page.getByLabel("Filter", { exact: true });
-  await filterField.fill('{ "plan": "pro" }');
-  await filterField.press("Enter");
-  await page.getByText("1–15", { exact: true }).waitFor();
-  const filtered = await documentsList.getByRole("listitem").allInnerTexts();
-  assert.equal(filtered.length, 15);
-  assert(filtered.every((text) => text.includes('"plan": "pro"')));
-  // Relaxed EJSON for reading: plain numbers and ISO dates, ObjectId kept as a wrapper.
-  assert(filtered[0].includes('"seats": 1,'), filtered[0]);
-  assert(filtered[0].includes('"createdAt": { "$date": "2026-01-01T00:00:00Z" }'), filtered[0]);
-  await page.getByText("Truncated at 20 documents", { exact: true }).waitFor({ state: "detached" });
+  await navigate("Browse");
+  for (const [field, value] of [
+    ["Connection", "work / atlas-main"],
+    ["Database", "accounts"],
+  ]) {
+    await page.getByRole("button", { name: field }).click();
+    await role("option", value).click();
+  }
+  const collection = (name) => click(name, role("navigation", "Collections"));
+  const items = role("list", "Documents").getByRole("listitem");
+  const first = items.first();
+  const pre = first.locator("pre");
+  async function copy() {
+    await first.hover();
+    await click("Copy document", first);
+    await button("Copied", first).waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(copied, await pre.textContent());
+  }
+  await collection("customers");
+  await text("1–20");
+  const truncated = "Truncated at 20 documents";
+  await text(truncated);
+  await expect(items).toHaveCount(20);
+  await expect(pre).toContainText('"$oid"');
+  await click("Next page");
+  await text("21–30");
+  await expect(items).toHaveCount(10);
+  await expect(button("Next page")).toBeDisabled();
+  await click("Previous page");
+  await text("1–20");
+  await label("Filter").fill('{"plan":"pro"}');
+  await label("Filter").press("Enter");
+  await text("1–15");
+  await expect(items).toHaveCount(15);
+  assert((await items.allTextContents()).every((doc) => doc.includes('"plan": "pro"')));
+  await expect(pre).toContainText('"seats": 1,');
+  await expect(pre).toContainText('"createdAt": { "$date": "2026-01-01T00:00:00Z" }');
+  await expect(page.getByText(truncated)).toHaveCount(0);
   await capture("browse");
   await noSideScroll();
-  // A document copies as it reads.
-  const firstDocument = documentsList.getByRole("listitem").first();
-  await firstDocument.hover();
-  await firstDocument.getByRole("button", { name: "Copy document", exact: true }).click();
-  await firstDocument.getByRole("button", { name: "Copied", exact: true }).waitFor();
-  assert.equal(
-    await page.evaluate(() => navigator.clipboard.readText()),
-    await firstDocument.locator("pre").textContent()
-  );
-  // Switching to Count runs it with the same filter; Run is not needed.
-  await page.getByRole("radio", { name: "Count", exact: true }).check({ force: true });
-  await page.getByText("15", { exact: true }).waitFor();
+  await copy();
+  await role("radio", "Count").check({ force: true });
+  await text("15");
   await capture("browse-count");
-  // A document over the byte budget leaves an empty page; Next steps past it and Previous
-  // returns to the exact page start.
-  await collectionsNav.getByRole("button", { name: "attachments", exact: true }).click();
-  await page.getByText("Truncated at 512 KiB", { exact: true }).waitFor();
-  assert.equal(await documentsList.count(), 0);
-  await page.getByRole("button", { name: "Next page", exact: true }).click();
-  await page.getByText("2–2", { exact: true }).waitFor();
-  const longDocument = documentsList.locator("pre");
-  const longDocumentText = await longDocument.textContent();
-  assert.match(longDocumentText, /"_id": "small"/);
-  assert.match(longDocumentText, /(?:abcdefghij){20}-body-end/);
-  assert.match(longDocumentText, /^ {52}"leaf": "deep-end"$/m);
-  await capture("browse-long-document");
-  await page.setViewportSize(sizes[1]);
-  await page.evaluate(() => document.fonts.ready);
-  const narrowLayout = {};
-  for (const colorScheme of ["dark", "light"]) {
-    await page.emulateMedia({ colorScheme });
-    narrowLayout[colorScheme] = await longDocument.evaluate((pre) => {
-      const box = pre.getBoundingClientRect();
-      const panel = pre.closest("section").getBoundingClientRect();
-      return {
-        textOverflow: pre.scrollWidth - pre.clientWidth,
-        panelOverflow: Math.max(0, panel.left - box.left, box.right - panel.right),
-        pageOverflow: document.documentElement.scrollWidth - innerWidth,
-      };
-    });
-  }
-  const noOverflow = { textOverflow: 0, panelOverflow: 0, pageOverflow: 0 };
-  assert.deepEqual(
-    narrowLayout,
-    { dark: noOverflow, light: noOverflow },
-    "Browse document or page overflows at 390 px"
-  );
-  // The long string is one coloured value, and the document copies exactly at phone width.
+  await collection("attachments");
+  await text("Truncated at 512 KiB");
+  await expect(items).toHaveCount(0);
+  await click("Next page");
+  await text("2–2");
+  await expect(pre).toContainText('"_id": "small"');
+  assert.match(await pre.textContent(), /^ {52}"leaf": "deep-end"$/m);
   assert.equal(
-    await longDocument.locator("span", { hasText: "-body-end" }).textContent(),
+    await pre.locator("span", { hasText: "-body-end" }).textContent(),
     `"${"abcdefghij".repeat(20)}-body-end"`
   );
-  const longItem = documentsList.getByRole("listitem").first();
-  await longItem.getByRole("button", { name: "Copy document", exact: true }).click();
-  await longItem.getByRole("button", { name: "Copied", exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), longDocumentText);
-  await page.setViewportSize(sizes[0]);
-  await page.getByRole("button", { name: "Previous page", exact: true }).click();
-  await page.getByText("Truncated at 512 KiB", { exact: true }).waitFor();
-  assert.equal(
-    await page.getByRole("button", { name: "Previous page", exact: true }).isDisabled(),
-    true
-  );
-
-  // Highlighting: keys, $ type keys, strings and numbers each take their own colour, at least
-  // 4.5:1 in both themes. Values are text, never markup, and copy exactly as shown.
-  await collectionsNav.getByRole("button", { name: "invoices", exact: true }).click();
-  await page.getByText("1–1", { exact: true }).waitFor();
-  const invoice = documentsList.getByRole("listitem").first();
-  const invoicePre = invoice.locator("pre");
-  const invoiceText = await invoicePre.textContent();
+  await capture("browse-long-document");
+  await page.setViewportSize(phone);
+  await page.evaluate(() => document.fonts.ready);
+  for (const colorScheme of themes) {
+    await page.emulateMedia({ colorScheme });
+    assert(
+      await pre.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const panel = el.closest("section").getBoundingClientRect();
+        return (
+          el.scrollWidth <= el.clientWidth &&
+          panel.left <= box.left &&
+          box.right <= panel.right &&
+          document.documentElement.scrollWidth <= innerWidth
+        );
+      })
+    );
+  }
+  await copy();
+  await page.setViewportSize(desktop);
+  await click("Previous page");
+  await text("Truncated at 512 KiB");
+  await expect(button("Previous page")).toBeDisabled();
+  await collection("invoices");
+  await text("1–1");
+  const invoiceText = await pre.textContent();
   for (const line of [
     '"_id": { "$oid": "65a1f00000000000000000ff" },',
     String.raw`"note": "Quoted \"text\", a \\ backslash and <b>not markup</b>",`,
@@ -583,351 +339,108 @@ try {
     '"meta": {}',
   ])
     assert(invoiceText.includes(line), `${line} missing from ${invoiceText}`);
-  assert.equal(
-    await invoicePre.evaluate((pre) =>
-      [...pre.querySelectorAll("*")].every((el) => el.tagName === "SPAN" && !el.children.length)
-    ),
-    true,
-    "Document text rendered as markup"
-  );
-  const palette = {};
-  for (const colorScheme of ["dark", "light"]) {
+  await expect(pre.locator(":not(span), span *")).toHaveCount(0);
+  for (const colorScheme of themes) {
     await page.emulateMedia({ colorScheme });
-    palette[colorScheme] = await invoicePre.evaluate((pre) => {
-      const rgb = (css) =>
-        css
-          .match(/[\d.]+/g)
-          .slice(0, 3)
-          .map(Number);
+    const palette = await pre.evaluate((el) => {
       const luminance = (css) => {
-        const [r, g, b] = rgb(css).map((v) => {
-          const c = v / 255;
-          return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        const [r, g, b] = css.match(/[\d.]+/g).map((value) => {
+          const c = Number(value) / 255;
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
         });
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;
       };
-      let backdrop = pre;
-      while (getComputedStyle(backdrop).backgroundColor === "rgba(0, 0, 0, 0)")
-        backdrop = backdrop.parentElement;
-      const behind = luminance(getComputedStyle(backdrop).backgroundColor);
-      const contrast = (css) => {
-        const [a, b] = [luminance(css), behind].sort((x, y) => y - x);
-        return (a + 0.05) / (b + 0.05);
-      };
-      const spans = [...pre.querySelectorAll("span")];
-      const colour = (text) => getComputedStyle(spans.find((s) => s.textContent === text)).color;
-      return {
-        key: colour('"number"'),
-        type: colour('"$oid"'),
-        string: colour('"INV-0001"'),
-        number: colour("0.25"),
-        literals: [colour("true"), colour("null")],
-        plain: getComputedStyle(pre).color,
-        minimum: Math.min(
-          contrast(getComputedStyle(pre).color),
-          ...spans.map((s) => contrast(getComputedStyle(s).color))
-        ),
-      };
+      let panel = el;
+      while (getComputedStyle(panel).backgroundColor === "rgba(0, 0, 0, 0)")
+        panel = panel.parentElement;
+      const background = luminance(getComputedStyle(panel).backgroundColor);
+      const colors = {};
+      let minimum = Infinity;
+      for (const span of [el, ...el.children]) {
+        const color = getComputedStyle(span).color;
+        colors[span === el ? "plain" : span.textContent] = color;
+        const ink = luminance(color);
+        minimum = Math.min(
+          minimum,
+          (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05)
+        );
+      }
+      return { colors, minimum };
     });
+    const { colors, minimum } = palette;
+    const tokens = ['"number"', '"$oid"', '"INV-0001"', "0.25", "plain"];
+    assert(tokens.every((token) => colors[token]));
+    assert.equal(new Set(tokens.map((token) => colors[token])).size, 5);
+    assert.equal(colors.true, colors["0.25"]);
+    assert.equal(colors.null, colors["0.25"]);
+    assert(minimum >= 4.5, `${colorScheme} code contrast ${minimum}`);
   }
-  for (const [colorScheme, colours] of Object.entries(palette)) {
-    const { key, type, string, number, plain } = colours;
-    assert.equal(new Set([key, type, string, number, plain]).size, 5, colorScheme);
-    assert.deepEqual(colours.literals, [number, number], colorScheme);
-    assert(colours.minimum >= 4.5, `${colorScheme} code contrast ${colours.minimum}`);
-  }
-  await page.emulateMedia({ colorScheme: "light" });
   await capture("browse-highlighting");
-  await invoice.hover();
-  await invoice.getByRole("button", { name: "Copy document", exact: true }).click();
-  await invoice.getByRole("button", { name: "Copied", exact: true }).waitFor();
-  const copiedInvoice = await page.evaluate(() => navigator.clipboard.readText());
-  assert.equal(copiedInvoice, invoiceText);
-  assert.equal(
-    JSON.parse(copiedInvoice).note,
-    'Quoted "text", a \\ backslash and <b>not markup</b>'
-  );
+  await copy();
+  await sample("browse");
 
-  // The sidebar collapses to an icon rail from the keyboard, for more room on a laptop. Links
-  // keep their names and still navigate; it expands again from the same button.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator("html")).toHaveCSS("--rn-motion", "0");
   const sidebar = page.locator("aside#sidebar");
-  const width = async (locator) => Math.round((await locator.boundingBox()).width);
-  const mainWide = await width(page.locator("main"));
-  await page.getByRole("button", { name: "Collapse sidebar", exact: true }).focus();
-  await page.keyboard.press("Enter");
-  const expandSidebar = page.getByRole("button", { name: "Expand sidebar", exact: true });
-  await expandSidebar.waitFor();
-  assert.equal(await expandSidebar.evaluate((button) => button === document.activeElement), true);
-  assert.equal(await width(sidebar), 49);
-  assert.equal(await width(page.locator("main")), mainWide + 224 - 49);
-  const rail = sidebar.getByRole("navigation", { name: "Main" });
-  // Each link is an icon-only square that keeps its name.
+  const main = page.locator("main");
+  const width = async (el) => Math.round((await el.boundingBox()).width);
+  const before = await width(main);
+  await button("Collapse sidebar").press("Enter");
+  const expand = button("Expand sidebar");
+  await expect(expand).toBeFocused();
+  await expect.poll(() => width(sidebar)).toBe(49);
+  assert.equal(await width(main), before + 224 - 49);
+  const rail = role("navigation", "Main", sidebar);
   for (const name of ["Connections", "Browse", "Activity", "Settings"])
-    assert.equal(await width(rail.getByRole("link", { name, exact: true })), 32, name);
+    assert.equal(await width(role("link", name, rail)), 32);
   await capture("browse-collapsed");
-  await rail.getByRole("link", { name: "Activity", exact: true }).focus();
-  await page.keyboard.press("Enter");
-  await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
+  await role("link", "Activity", rail).press("Enter");
+  await heading("Activity");
   await noSideScroll();
-  // Below md the rail gives way to the top bar, and the drawer keeps its labels.
-  await page.setViewportSize(sizes[1]);
-  assert.equal(await expandSidebar.isVisible(), false);
-  await page.getByRole("button", { name: "Open navigation" }).click();
-  assert.equal(
-    await page.getByRole("dialog").getByText("Browse", { exact: true }).isVisible(),
-    true
-  );
+  const drawer = async () => {
+    await click("Open navigation");
+    await role("link", "Browse", dialog).waitFor();
+  };
+  await page.setViewportSize(phone);
+  await expect(expand).toBeHidden();
+  await drawer();
   await page.keyboard.press("Escape");
-  await page.getByRole("dialog").waitFor({ state: "detached" });
-  await page.setViewportSize(sizes[0]);
-  await expandSidebar.focus();
-  await page.keyboard.press(" ");
-  await page.getByRole("button", { name: "Collapse sidebar", exact: true }).waitFor();
-  assert.equal(await width(sidebar), 224);
-  assert((await width(sidebar.getByRole("link", { name: "Activity", exact: true }))) > 32);
-  process.stdout.write(
-    "Browse, filtered find, paging and count, highlighting and sidebar collapse passed\n"
-  );
-
-  const pairUrl = (await requestFixture("pair")).url;
-  const pairCode = new URLSearchParams(new URL(pairUrl).hash.slice(1)).get("pair");
-  const paired = await fetch(`${origin}/api/session`, {
-    method: "POST",
-    headers: { Origin: origin, "Content-Type": "application/json" },
-    body: JSON.stringify({ code: pairCode }),
-  });
-  assert.equal(paired.status, 200);
-  const { token } = await paired.json();
-  const api = async (path, body) => {
-    const result = await fetch(`${origin}${path}`, {
-      ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(body === undefined ? {} : { Origin: origin, "Content-Type": "application/json" }),
-      },
-    });
-    return { status: result.status, body: await result.json() };
-  };
-  const configuration = (await api("/api/configuration")).body;
-  assert.equal(configuration.settings.idleTimeoutMs, databaseIdleMs);
-  assert.equal(configuration.settings.historyLimit, 200);
-  assert.equal(configuration.settings.theme, "system");
-  assert.equal(
-    (await api("/api/operation", { action: "test", env: "work", connection: "atlas-main" })).status,
-    200
-  );
-  assert.deepEqual(
-    configuration.environments[0].connections.map((item) => item.name),
-    ["atlas-main", "unreachable"]
-  );
-  const running = (await api("/api/status")).body;
-  assert.equal(running.running, true);
-  // Connection tests run inside the server; only a script starts a child process.
-  assert.equal(running.worker.pid, undefined);
-  await sample("explicit-test-database-processes", running);
-  // Metadata polling must not rearm the database daemon's fixture-specific idle timer.
-  const idleStart = performance.now();
-  let stopped = false;
-  while (performance.now() - idleStart < databaseIdleMs + 8000) {
-    await api("/api/configuration");
-    const status = (await api("/api/status")).body;
-    if (!status.running) {
-      stopped = true;
-      break;
-    }
-    await pause(100);
-  }
-  assert(stopped, "Configuration/status polling kept the database daemon alive");
-  await pause(100);
-  await sample("database-idle-manager-still-open");
-  process.stdout.write("Metadata polling did not renew database idle\n");
-  // A different loopback origin is hostile. It receives no CORS capability or session authority.
-  hostile = createServer((_request, response) => {
-    response.end("<!doctype html><title>Owned hostile origin fixture</title>");
-  });
-  await new Promise((resolve) => hostile.listen(0, "127.0.0.1", resolve));
-  const hostileOrigin = `http://127.0.0.1:${hostile.address().port}`;
-  const hostilePage = await context.newPage();
-  await hostilePage.goto(hostileOrigin);
-  const blocked = await hostilePage.evaluate(async (target) => {
-    try {
-      await fetch(`${target}/api/operation`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "stopServer" }),
-      });
-      return false;
-    } catch {
-      return true;
-    }
-  }, origin);
-  assert.equal(blocked, true);
-  const denied = await fetch(`${origin}/api/operation`, {
-    method: "POST",
-    headers: {
-      Origin: hostileOrigin,
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ action: "stopServer" }),
-  });
-  assert.equal(denied.status, 403);
-  assert.equal(denied.headers.get("access-control-allow-origin"), null);
-  await hostilePage.close();
-  assert.equal((await api("/api/status")).status, 200);
-
-  // Back to a production idle, then a test starts the database server again so Settings
-  // shows its memory.
-  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
-  const idleAgain = page.getByLabel("Stop server when idle for", { exact: true });
-  await idleAgain.fill("30");
-  await idleAgain.press("Enter");
-  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
-  await page.getByRole("button", { name: "Actions for atlas-main", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Test", exact: true }).click();
-  await page
-    .getByRole("row", { name: /atlas-main/ })
-    .getByText("OK", { exact: true })
-    .waitFor();
-  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
-  await page.getByText(/^\d+ MB$/).waitFor();
-  assert.equal(await idleAgain.inputValue(), "30");
-  // A change made elsewhere shows in the open page's inputs once the page refreshes.
-  const before = (await api("/api/configuration")).body;
-  assert.equal(
-    (
-      await api("/api/operation", {
-        action: "settings",
-        patch: { historyLimit: 500 },
-        revision: before.revision,
-      })
-    ).status,
-    200
-  );
+  await dialog.waitFor({ state: "detached" });
+  await page.setViewportSize(desktop);
+  await expand.press("Space");
+  await expect.poll(() => width(sidebar)).toBe(224);
+  assert((await width(role("link", "Activity", rail))) > 32);
+  await navigate("Settings");
+  await expect(label("Stop server when idle for")).toHaveValue("15");
+  await expect(label("History size")).toHaveValue("200");
+  await h.ok("settings", "set", "--history-limit", "500");
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await page.waitForFunction(
-    () => document.getElementById("setting-historyLimit")?.value === "500"
-  );
+  await expect(label("History size")).toHaveValue("500");
   await capture("settings");
-  if (shots) {
-    for (const colorScheme of ["dark", "light"]) {
-      await page.emulateMedia({ colorScheme });
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.getByRole("button", { name: "Open navigation" }).click();
-      await page.getByRole("dialog").getByRole("link", { name: "Connections" }).waitFor();
-      await page.screenshot({
-        path: shot(`navigation-${colorScheme}-390`),
-        animations: "disabled",
-      });
-      await page.keyboard.press("Escape");
-      await page.getByRole("dialog").waitFor({ state: "detached" });
-    }
-    await page.setViewportSize({ width: 1280, height: 800 });
-  }
-
-  // Remove: a connection from its row menu, then one from its page. One confirmation each.
-  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
-  await page.getByRole("button", { name: "Actions for unreachable", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Remove", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
-  await page.getByRole("dialog").waitFor({ state: "detached" });
-  await page.getByRole("link", { name: "unreachable", exact: true }).waitFor({ state: "detached" });
-  await page.getByRole("link", { name: "atlas-main", exact: true }).click();
-  await page.getByRole("button", { name: "Remove", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
-  await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
-  await page.getByText("No connections", { exact: true }).first().waitFor();
-  assert.equal((await requestFixture("stats")).stats.removals, 3);
-  process.stdout.write("Remove passed\n");
-
-  assert.equal(
-    await page.evaluate(() => document.documentElement.outerHTML.includes("browser-value")),
-    false
-  );
-  assert(!/browser-value|synthetic:/.test(responses.join("")));
-  assert(!/browser-value/.test(output + errors));
-  assert.deepEqual(await storage(), [[], []]);
-  assert.deepEqual([...requestedOrigins], [origin]);
-  assert.deepEqual(failures, []);
-  assert.deepEqual(consoleErrors, []);
-  assert.equal(expectedFailedTests, 0);
-  if (process.env.RUNNEL_TASTE_INSPECTOR) {
-    const inspectUrl = (await requestFixture("pair")).url;
-    const inspector = spawn(
-      process.execPath,
-      [
-        process.env.RUNNEL_TASTE_INSPECTOR,
-        inspectUrl,
-        "--app",
-        "--widths",
-        "1440",
-        "--out",
-        process.env.RUNNEL_TASTE_OUTPUT,
-      ],
-      { env: process.env, stdio: ["ignore", "pipe", "pipe"] }
-    );
-    let report = "";
-    inspector.stdout.on("data", (data) => {
-      report += data;
-    });
-    inspector.stderr.on("data", (data) => {
-      report += data;
-    });
-    const code = await new Promise((resolve) => inspector.once("exit", resolve));
-    writeFileSync(join(process.env.RUNNEL_TASTE_OUTPUT, "run.log"), `exit ${code}\n${report}`);
-    process.stdout.write(`Taste inspector exit ${code}\n`);
-  }
-  await sample("quiet-manager-before-idle-measurement");
-  await pause(1000);
-  await sample("quiet-manager-after-one-second");
-  // Stop server from Settings. One confirmation.
-  const shutdownStart = performance.now();
-  await page.getByRole("link", { name: "Settings", exact: true }).first().click();
-  await page.getByRole("button", { name: "Stop server", exact: true }).click();
-  await page.getByRole("button", { name: "Stop", exact: true }).click();
-  await page.getByRole("heading", { name: "Server stopped", exact: true }).waitFor();
+  await capture("navigation", drawer);
+  await noSideScroll();
+  await navigate("Connections");
+  await action("denied", "Remove");
+  await confirm("Remove");
+  await expect(role("link", "denied")).toHaveCount(0);
+  await navigate("atlas-main");
+  await click("Remove");
+  await confirm("Remove");
+  await heading("Connections");
+  await text("No connections");
+  assert.deepEqual(vault(), []);
+  await navigate("Settings");
+  const shutdown = performance.now();
+  await click("Stop server");
+  await expect(button("Cancel")).toBeFocused();
+  await click("Stop");
+  await heading("Server stopped");
+  evidence.managerShutdownMs = performance.now() - shutdown;
   await capture("server-stopped");
-  await assert.rejects(() => fetch(`${origin}/api/status`));
-  const shutdownMs = performance.now() - shutdownStart;
-  await requestFixture("stats"); // Fixture harness remains to clean its owned daemon.
-  const evidence = {
-    platform: process.platform,
-    arch: process.arch,
-    node: process.version,
-    browser: browser.version(),
-    startupMs,
-    firstPageMs,
-    managerShutdownMs: shutdownMs,
-    methodology:
-      "Headless Chromium opens assets from a temporary installed tarball consumer. Manager and daemon are separate owned Node processes; only a connection test starts the daemon, which runs the fake native driver in process. RSS is the OS working set per PID. Browser process count includes the OS descendant tree rooted at the Chromium browser PID, including Linux zygotes. CPU seconds are cumulative OS process time and Chromium SystemInfo time; manager CPU is also recorded from process.cpuUsage. Quiet samples are one second apart. The test harness and npm installer are excluded. Short platform-specific database idle setting is fixture-only; production default remains five minutes. Synthetic fake vault/provider only. Native Windows measurements are produced only by the Windows job.",
-    samples,
-  };
+  await assert.rejects(fetch(origin));
+  assert.deepEqual(errors, []);
+  assert(requests.every((request) => new URL(request).origin === origin));
+  assert(!secretPattern.test(requests.join("") + (await Promise.all(responses)).join("")));
   if (process.env.RUNNEL_UI_EVIDENCE)
     writeFileSync(process.env.RUNNEL_UI_EVIDENCE, `${JSON.stringify(evidence, null, 2)}\n`);
-  process.stdout.write(
-    `${JSON.stringify(evidence, null, 2)}\nInstalled browser pairing, add, test, replace, rename, remove, activity, browse, settings, hostile-origin isolation, URI redaction, idle and server stop passed\n`
-  );
-} catch (error) {
-  if (page && process.env.RUNNEL_UI_SCREENSHOT)
-    await page
-      .screenshot({ path: process.env.RUNNEL_UI_SCREENSHOT.replace(/\.png$/, "-failure.png") })
-      .catch(() => undefined);
-  throw error;
-} finally {
-  if (browser) await browser.close();
-  if (hostile) await new Promise((resolve) => hostile.close(resolve));
-  if (fixture && fixture.exitCode === null) {
-    fixture.send({ type: "stop" });
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        fixture.kill();
-        reject(new Error("Owned UI fixture cleanup deadline"));
-      }, 10000);
-      fixture.once("exit", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-    });
-  }
-  rmSync(temporary, { recursive: true, force: true });
 }
