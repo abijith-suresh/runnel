@@ -1,5 +1,4 @@
 import { fork } from "node:child_process";
-import { dirname } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
@@ -16,7 +15,14 @@ import type { ProviderClient } from "../providers/provider.ts";
 import { type Databases, provider } from "./databases.ts";
 
 export type ScriptTarget = Resolved & { provider: string; secretRef: string };
-type Input = { path: string; args: Json; format: Format; timeoutMs: number; target: ScriptTarget };
+type Input = {
+  path: string;
+  cwd: string;
+  args: Json;
+  format: Format;
+  timeoutMs: number;
+  target: ScriptTarget;
+};
 type Resolve = (target: Target) => Effect.Effect<ScriptTarget, RunnelError>;
 export interface Scripts {
   run(input: Input, resolve: Resolve): Effect.Effect<Json, RunnelError>;
@@ -46,7 +52,7 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
     const child = yield* Effect.try({
       try: () =>
         fork(entry, [String(process.pid)], {
-          cwd: dirname(input.path),
+          cwd: input.cwd,
           stdio: ["ignore", "ignore", "ignore", "ipc"],
           execArgv: [],
           windowsHide: true,

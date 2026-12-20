@@ -403,6 +403,7 @@ export function makeOperations(
         ...target,
         format,
         path: S.String.check(S.makeFilter(isAbsolute)),
+        cwd: S.String.check(S.makeFilter(isAbsolute)),
         timeoutMs: fields.scriptTimeoutMs,
         args: S.optionalKey(S.Json.check(S.makeFilter(exactNumbers))),
       }),
@@ -411,12 +412,13 @@ export function makeOperations(
         query("run", terminal, input, (target, catalog) => {
           const {
             path,
+            cwd,
             format = "ejson",
             args = {},
             timeoutMs = catalog.settings.scriptTimeoutMs,
           } = input;
           return scripts
-            .run({ target, path, format, args, timeoutMs }, (other) => resolve(catalog, other))
+            .run({ target, path, cwd, format, args, timeoutMs }, (other) => resolve(catalog, other))
             .pipe(Effect.map((value) => ({ format, value })));
         }),
     },

@@ -133,8 +133,11 @@ export type Operations = {
     data: Resolved & { collection: string; format: Format } & Documents;
   };
   run: {
-    /** `path` is absolute. `timeoutMs` defaults to the `scriptTimeoutMs` setting. */
-    input: Target & { path: string; args?: Json; format?: Format; timeoutMs?: number };
+    /**
+     * `path` and `cwd`, the caller's directory, are absolute. `timeoutMs` defaults to the
+     * `scriptTimeoutMs` setting.
+     */
+    input: Target & { path: string; cwd: string; args?: Json; format?: Format; timeoutMs?: number };
     data: Resolved & { format: Format; value: Json };
   };
 

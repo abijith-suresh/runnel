@@ -177,7 +177,7 @@ const commands: Command[] = [
           throw new RunnelError("InputInvalid");
         }
       }
-      return call("run", { ...input, path: resolve(String(path)), args });
+      return call("run", { ...input, path: resolve(String(path)), cwd: process.cwd(), args });
     },
   },
   { name: "server status", help: "Check whether the server is running." },

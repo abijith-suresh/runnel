@@ -200,9 +200,9 @@ it. The clock starts when the command does. At the deadline Runnel aborts
 `signal`, stops the script's process, ends its database sessions and returns
 `ScriptTimedOut`. Ctrl+C or a dropped CLI cancels the same way.
 
-Every run gets its own process. Runnel resolves the script's path from your
-current directory, then runs it in the script's own directory. Imports and
-relative file paths resolve from there. The script runs as the user's OS
+Every run gets its own process. As with `node script.mjs`, the script runs in
+your current directory, so relative file paths resolve from there, and its
+imports resolve from the script's own directory. It runs as the user's OS
 account with the database user's permissions.
 
 ## Errors
