@@ -1,7 +1,7 @@
 import { BSON, MongoClient } from "mongodb";
 import { type ErrorCode, RunnelError } from "../../protocol.ts";
 
-export function openClient(uri: string, monitorCommands = false) {
+export function openClient(uri: string) {
   try {
     return new MongoClient(uri, {
       appName: "runnel",
@@ -9,7 +9,6 @@ export function openClient(uri: string, monitorCommands = false) {
       minPoolSize: 0,
       serverSelectionTimeoutMS: 10000,
       connectTimeoutMS: 10000,
-      monitorCommands,
     });
   } catch {
     throw new RunnelError("ConnectionInvalid");
