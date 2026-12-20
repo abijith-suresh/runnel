@@ -114,27 +114,12 @@ function open(uri: string): ProviderClient {
 export const mongodb: Provider = {
   name: "mongodb",
   schemes: ["mongodb", "mongodb+srv"],
-  script: new URL(
-    import.meta.url.endsWith(".ts") ? "./script/main.ts" : "./mongodb-script.js",
-    import.meta.url
-  ),
+  script: new URL("./mongodb-script.js", import.meta.url),
   hosts(uri) {
-    try {
-      const parsed = new ConnectionString(uri);
-      decodeURIComponent(parsed.username);
-      decodeURIComponent(parsed.password);
-      decodeURIComponent(parsed.pathname);
-      for (const host of parsed.hosts) {
-        decodeURIComponent(host);
-        if (host.endsWith(".sock")) continue;
-        // ConnectionString leaves port validation to the driver.
-        const address = new URL(`mongodb://${host}`);
-        if (!address.hostname || address.port === "0") throw new RunnelError("ConnectionInvalid");
-      }
-      return parsed.hosts.join(",");
-    } catch {
-      throw new RunnelError("ConnectionInvalid");
-    }
+    openClient(uri);
+    const { hosts } = new ConnectionString(uri);
+    if (hosts.includes("")) throw new RunnelError("ConnectionInvalid");
+    return hosts.join(",");
   },
   open,
 };

@@ -36,8 +36,8 @@ export function scriptDriver(
     if (deadline !== null && Date.now() >= deadline) throw new RunnelError("ScriptTimedOut");
   }
 
-  // mongodb 7.10 ignores timeoutMS. Apply the remaining budget just before encoding,
-  // after server selection, and record the lsid before a command can reach MongoDB.
+  // mongodb 7.10 ignores timeoutMS. Drop the deadline override when the driver
+  // sends maxTimeMS bounded by the remaining script time, even after selection.
   const prepare = Connection.prototype.prepareCommand;
   Connection.prototype.prepareCommand = function (db, command, options) {
     const name = Object.keys(command)[0] ?? "";

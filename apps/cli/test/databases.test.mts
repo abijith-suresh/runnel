@@ -54,6 +54,10 @@ test("offline identification, isolated checks and authentication failures", asyn
     "mongodb://user:%zz@host",
     "mongodb://a,,b",
     "mongodb://a:65536",
+    "mongodb://localhost/?unknownOption=value",
+    "mongodb+srv://host,other",
+    "mongodb://host:bogus",
+    "mongodb://host/%zz",
     "other://private",
   ])
     await assert.rejects(Effect.runPromise(databases.identify(input)), {

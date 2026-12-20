@@ -1,59 +1,42 @@
-import { constants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { types } from "node:util";
 import { BSON } from "mongodb";
-import { ERRORS, LIMITS, RunnelError, type Target } from "../../../protocol.ts";
+import { ERRORS, RunnelError, type Target } from "../../../protocol.ts";
 import type { FromScript, ScriptTarget, ToScript } from "../../../server/scripts.ts";
 import { failure } from "../client.ts";
 import { scriptDriver } from "./driver.ts";
 import { result } from "./result.ts";
 
-const send = process.send?.bind(process);
-if (!send) throw new RunnelError("ScriptFailed");
+if (!process.send) throw new RunnelError("ScriptFailed");
+const send = process.send.bind(process);
 delete process.send;
 const controller = new AbortController();
 const pending = new Map<number, PromiseWithResolvers<ScriptTarget>>();
 let nextId = 0;
 
-async function source(path: string) {
-  try {
-    const canonical = await realpath(path);
-    const file = await open(canonical, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-    try {
-      const info = await file.stat();
-      if (!info.isFile() || info.size > LIMITS.messageBytes)
-        throw new RunnelError("ScriptUnavailable");
-      const bytes = Buffer.alloc(info.size + 1);
-      const { bytesRead } = await file.read(bytes);
-      if (bytesRead !== info.size) throw new RunnelError("ScriptUnavailable");
-      return { canonical, bytes };
-    } finally {
-      await file.close();
-    }
-  } catch {
-    throw new RunnelError("ScriptUnavailable");
-  }
-}
-
 async function run({ input, deadline }: Extract<ToScript, { type: "run" }>) {
   const { path, args, format, target } = input;
   const { signal } = controller;
   const { database, active } = scriptDriver(signal, deadline, (secretRef, id) =>
-    send?.({ type: "session", secretRef, id } satisfies FromScript)
+    send({ type: "session", secretRef, id } satisfies FromScript)
   );
   if (!isAbsolute(path) || !/\.(?:mjs|js)$/.test(path)) throw new RunnelError("ScriptUnavailable");
   active();
-  const entry = await source(path);
+  let entry: string;
+  try {
+    entry = await realpath(path);
+    // Importing a FIFO could block this process indefinitely.
+    if (!(await stat(entry)).isFile()) throw new RunnelError("ScriptUnavailable");
+  } catch {
+    throw new RunnelError("ScriptUnavailable");
+  }
   const db = await database(target);
-  const script = await import(pathToFileURL(entry.canonical).href).catch(() => {
+  const script = await import(pathToFileURL(entry).href).catch(() => {
     throw new RunnelError("ScriptInvalid");
   });
-  const current = await source(path);
-  if (current.canonical !== entry.canonical || !current.bytes.equals(entry.bytes))
-    throw new RunnelError("ScriptChanged");
   if (typeof script.default !== "function") throw new RunnelError("ScriptInvalid");
 
   async function connect(target: Target) {
@@ -73,7 +56,7 @@ async function run({ input, deadline }: Extract<ToScript, { type: "run" }>) {
     const id = ++nextId;
     const request = Promise.withResolvers<ScriptTarget>();
     pending.set(id, request);
-    send?.({ type: "connect", id, target } satisfies FromScript);
+    send({ type: "connect", id, target } satisfies FromScript);
     return database(await request.promise);
   }
 

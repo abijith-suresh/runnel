@@ -233,9 +233,8 @@ export const ERRORS = {
   ResultInvalid: "The result cannot be encoded as JSON or EJSON.",
   ResultInexact: "Use --format ejson to keep this 64-bit integer exact.",
 
-  ScriptUnavailable: "Cannot read the script. Use a .mjs or .js file of at most 1 MiB.",
+  ScriptUnavailable: "Cannot read the script. Use a regular .mjs or .js file.",
   ScriptInvalid: "Cannot load the script or its imports. Default-export a function.",
-  ScriptChanged: "The script changed while it loaded. Run it again.",
   ScriptFailed: "The script failed. It was not retried, and it may already have written data.",
   ScriptTimedOut:
     "The script passed its deadline. It was not retried, and it may already have written data.",
