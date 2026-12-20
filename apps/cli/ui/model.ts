@@ -1,23 +1,34 @@
-import { type StatusKind, toast } from "@runnel/ui";
+import type { StatusKind } from "@runnel/ui";
 import { createSignal, createStore } from "solid-js";
-import { type Connection, data, operate, type Theme } from "./api";
+import type { ConnectionName, Failure, Settings } from "../src/protocol.ts";
+import { type Connection, call, environments } from "./api";
 
 export const key = (env: string, conn: string) => `${env}\u0000${conn}`;
 
-/** Connections with a test in flight, by key. */
-export const [testing, setTesting] = createStore<Record<string, true>>({});
-
 export function findConnection(env: string, conn: string) {
-  const environment = data.config?.environments.find((e) => e.name === env);
-  const connection = environment?.connections.find((c) => c.name === conn);
-  return environment && connection ? { environment, connection } : null;
+  return environments()
+    .find((e) => e.name === env)
+    ?.connections.find((c) => c.name === conn);
 }
 
+const [tests, setTests] = createStore<Record<string, { pending?: symbol; error?: Failure }>>({});
+
+export function forgetTests(env?: string, connection?: string) {
+  setTests((t) => {
+    for (const id of Object.keys(t)) {
+      if (!env || (connection ? id === key(env, connection) : id.startsWith(key(env, ""))))
+        delete t[id];
+    }
+  });
+}
+
+export const testError = (env: string, conn: string) => tests[key(env, conn)]?.error;
+
 export function connectionStatus(env: string, connection: Connection): StatusKind {
-  if (testing[key(env, connection.name)]) return "pending";
-  if (connection.status.state === "ok") return "ok";
-  if (connection.status.state === "failed") return "error";
-  return "idle";
+  const test = tests[key(env, connection.name)];
+  if (test?.pending) return "pending";
+  if (test?.error) return "error";
+  return connection.refreshedAt ? "ok" : "idle";
 }
 
 export const statusLabel: Record<StatusKind, string> = {
@@ -27,26 +38,21 @@ export const statusLabel: Record<StatusKind, string> = {
   idle: "Not tested",
 };
 
-/**
- * Test a saved connection. A failed test shows on the connection itself; anything that kept
- * the test from running (a cancelled request, a changed catalog) is reported here.
- */
-export async function runTest(env: string, conn: string) {
-  const id = key(env, conn);
-  if (testing[id]) return;
-  setTesting((t) => {
-    t[id] = true;
+export async function runTest(target: ConnectionName, signal?: AbortSignal) {
+  const id = key(target.env, target.connection);
+  const pending = Symbol();
+  setTests((t) => {
+    t[id] = { pending, error: t[id]?.error };
   });
-  try {
-    await operate({ action: "test", env, connection: conn });
-  } catch (cause) {
-    if (findConnection(env, conn)?.connection.status.state !== "failed")
-      toast(cause instanceof Error ? cause.message : "The test did not run.", { tone: "danger" });
-  } finally {
-    setTesting((t) => {
-      delete t[id];
-    });
-  }
+  const reply = await call("connection test", target, signal);
+  setTests((t) => {
+    // A rename, rotation or newer test can invalidate this answer.
+    if (t[id]?.pending !== pending) return;
+    if (signal?.aborted) delete t[id].pending;
+    else if (reply.ok) delete t[id];
+    else t[id] = { error: reply.error };
+  });
+  return reply;
 }
 
 export const providerLabel = (provider: string) => (provider === "mongodb" ? "MongoDB" : provider);
@@ -110,7 +116,7 @@ export function when(iso: string) {
 export const megabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
 
 /** A theme picked in Settings, applied before the server confirms it. */
-export const [themeChoice, setThemeChoice] = createSignal<Theme | null>(null);
+export const [themeChoice, setThemeChoice] = createSignal<Settings["theme"] | null>(null);
 
 /**
  * A stagger step for `rn-enter`, as literal class names so Tailwind generates them. The delay

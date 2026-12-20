@@ -1,101 +1,76 @@
 import { Button, Dialog, Icon, SecretField, TextField, toast } from "@runnel/ui";
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
-import { ApiError, data, operate } from "./api";
-import { enter, inspectConnectionString, nameProblem } from "./model";
+import { createSignal, onCleanup, Show } from "solid-js";
+import { call, environments } from "./api";
+import { enter, forgetTests, inspectConnectionString, nameProblem } from "./model";
 import { go, href, route } from "./router";
+import { clearBrowse } from "./screens/Browse";
 
-export type DialogState =
-  | { kind: "rename-env"; env: string }
-  | { kind: "remove-env"; env: string }
-  | { kind: "rename-conn"; env: string; conn: string }
-  | { kind: "remove-conn"; env: string; conn: string }
+type Target = { env: string; conn?: string };
+type DialogState =
+  | (Target & { kind: "rename" | "remove" })
   | { kind: "replace"; env: string; conn: string };
 
-export const [dialog, setDialog] = createSignal<DialogState | null>(null);
-const close = () => setDialog(null);
+const [dialog, setDialog] = createSignal<DialogState | null>(null);
 
-/** The open dialog, or the one that just closed, so content stays put while it animates out. */
-const shown = createMemo<DialogState | null>(
-  (previous?: DialogState | null) => dialog() ?? previous ?? null
-);
-const isOpen = (...kinds: DialogState["kind"][]) => {
-  const d = dialog();
-  return d !== null && kinds.includes(d.kind);
-};
-const environment = (name: string) => data.config?.environments.find((e) => e.name === name);
-const message = (cause: unknown) =>
-  cause instanceof ApiError ? cause.message : "The server could not complete this request.";
+export { setDialog };
+
+const close = () => setDialog(null);
+const connections = (env: string) =>
+  environments()
+    .find((e) => e.name === env)
+    ?.connections.map((c) => c.name) ?? [];
+
+// Names can be reused after a rename or removal, and rotation can change the data they reach.
+function forget(env: string, conn?: string) {
+  forgetTests(env, conn);
+  clearBrowse(env, conn);
+}
 
 export function Dialogs() {
+  onCleanup(close);
   return (
-    <>
-      <RenameDialog />
-      <RemoveDialog />
-      <ReplaceDialog />
-    </>
+    <Show when={dialog()} keyed>
+      {(d) => {
+        if (d.kind === "replace") return <ReplaceDialog env={d.env} conn={d.conn} />;
+        if (d.kind === "rename") return <RenameDialog env={d.env} conn={d.conn} />;
+        return <RemoveDialog env={d.env} conn={d.conn} />;
+      }}
+    </Show>
   );
 }
 
-function RenameDialog() {
-  const target = () => {
-    const d = shown();
-    if (d?.kind === "rename-env")
-      return { d, name: d.env, taken: data.config?.environments.map((e) => e.name) ?? [] };
-    if (d?.kind === "rename-conn")
-      return {
-        d,
-        name: d.conn,
-        taken: environment(d.env)?.connections.map((c) => c.name) ?? [],
-      };
-    return null;
-  };
-  const [name, setName] = createSignal("");
+function RenameDialog({ env, conn }: Target) {
+  const current = conn ?? env;
+  const [name, setName] = createSignal(current);
   const [tried, setTried] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [failed, setFailed] = createSignal<string | null>(null);
-  createEffect(
-    () => dialog(),
-    (d) => {
-      if (d?.kind === "rename-env") setName(d.env);
-      if (d?.kind === "rename-conn") setName(d.conn);
-      setTried(false);
-      setFailed(null);
-    }
-  );
-  const problem = () => {
-    const t = target();
-    return t ? nameProblem(name(), t.taken, t.name) : null;
-  };
+  const problem = () =>
+    nameProblem(name(), conn ? connections(env) : environments().map((e) => e.name), current);
   const save = async () => {
     setTried(true);
-    const t = target();
-    if (!t || problem() || busy()) return;
+    if (problem() || busy()) return;
     const next = name();
-    if (next === t.name) return close();
+    if (next === current) return close();
     setBusy(true);
     setFailed(null);
-    try {
-      if (t.d.kind === "rename-env") {
-        await operate({ action: "renameEnvironment", env: t.d.env, name: next });
-      } else if (t.d.kind === "rename-conn") {
-        const { env, conn } = t.d;
-        await operate({ action: "renameConnection", env, connection: conn, name: next });
-        const r = route();
-        if (r.name === "connection" && r.env === env && r.conn === conn) go(href.conn(env, next));
-      }
-      close();
-      toast(`Renamed to ${next}`);
-    } catch (cause) {
-      setFailed(message(cause));
-    } finally {
-      setBusy(false);
-    }
+    const reply = conn
+      ? await call("connection rename", { env, connection: conn, name: next })
+      : await call("environment rename", { env, name: next });
+    setBusy(false);
+    if (!reply.ok) return setFailed(reply.error.message);
+    forget(env, conn);
+    const r = route();
+    if (conn && r.name === "connection" && r.env === env && r.conn === conn)
+      go(href.conn(env, next));
+    close();
+    toast(`Renamed to ${next}`);
   };
   return (
     <Dialog
-      open={isOpen("rename-env", "rename-conn")}
+      open
       onOpenChange={(open) => !open && close()}
-      title={shown()?.kind === "rename-env" ? "Rename environment" : "Rename connection"}
+      title={conn ? "Rename connection" : "Rename environment"}
       onSubmit={() => void save()}
       footer={
         <>
@@ -119,54 +94,35 @@ function RenameDialog() {
   );
 }
 
-function RemoveDialog() {
-  const info = () => {
-    const d = shown();
-    if (d?.kind === "remove-env")
-      return {
-        d,
-        title: `Remove ${d.env}?`,
-        names: environment(d.env)?.connections.map((c) => c.name) ?? [],
-      };
-    if (d?.kind === "remove-conn") return { d, title: `Remove ${d.env} / ${d.conn}?`, names: [] };
-    return null;
-  };
+function RemoveDialog({ env, conn }: Target) {
+  const names = () => connections(env);
+  const count = () => names().length;
   const [busy, setBusy] = createSignal(false);
-  // A refusal stays in the dialog, next to the button that caused it, rather than in a toast.
   const [failed, setFailed] = createSignal<string | null>(null);
-  createEffect(
-    () => dialog(),
-    () => {
-      setFailed(null);
-    }
-  );
   const remove = async () => {
-    const i = info();
-    if (!i || busy()) return;
+    if (busy()) return;
     setBusy(true);
     setFailed(null);
-    try {
-      if (i.d.kind === "remove-env") {
-        await operate({ action: "removeEnvironment", env: i.d.env });
-        toast(`Removed ${i.d.env}`);
-      } else if (i.d.kind === "remove-conn") {
-        await operate({ action: "removeConnection", env: i.d.env, connection: i.d.conn });
-        toast(`Removed ${i.d.conn}`);
-      }
-      close();
-      go(href.overview());
-    } catch (cause) {
-      setFailed(message(cause));
-    } finally {
-      setBusy(false);
-    }
+    const reply = conn
+      ? await call("connection remove", { env, connection: conn })
+      : await call("environment remove", { env });
+    setBusy(false);
+    if (!reply.ok) return setFailed(reply.error.message);
+    forget(env, conn);
+    toast(`Removed ${conn ?? env}`);
+    close();
+    go(href.overview());
   };
-  const count = () => info()?.names.length ?? 0;
   return (
     <Dialog
-      open={isOpen("remove-env", "remove-conn")}
+      open
       onOpenChange={(open) => !open && close()}
-      title={<span class="font-mono text-[0.85rem]">{info()?.title}</span>}
+      title={
+        <span class="font-mono text-[0.85rem]">
+          Remove {env}
+          {conn && ` / ${conn}`}?
+        </span>
+      }
       footer={
         <>
           <Button variant="ghost" onClick={close}>
@@ -178,14 +134,11 @@ function RemoveDialog() {
         </>
       }
     >
-      <Show
-        when={info()?.d.kind === "remove-env"}
-        fallback={<p>Its saved credential is deleted.</p>}
-      >
+      <Show when={!conn} fallback={<p>Its saved credential is deleted.</p>}>
         <Show when={count() > 0} fallback={<p>It has no connections.</p>}>
           <p>
             {count() === 1 ? "Its connection " : "Its connections "}
-            <span class="font-mono text-fg">{info()?.names.join(", ")}</span>
+            <span class="font-mono text-fg">{names().join(", ")}</span>
             {count() === 1 ? " and its credential are" : " and their credentials are"} deleted.
           </p>
         </Show>
@@ -202,54 +155,32 @@ function RemoveDialog() {
   );
 }
 
-function ReplaceDialog() {
-  const target = () => {
-    const d = shown();
-    return d?.kind === "replace" ? d : null;
-  };
+function ReplaceDialog({ env, conn }: { env: string; conn: string }) {
   const [value, setValue] = createSignal("");
   const [busy, setBusy] = createSignal(false);
-  const [tried, setTried] = createSignal(false);
   const [failed, setFailed] = createSignal<string | null>(null);
-  // The field is emptied whenever the dialog opens or closes; the string is never kept.
-  createEffect(
-    () => dialog(),
-    () => {
-      setValue("");
-      setTried(false);
-      setFailed(null);
-    }
-  );
-  const problem = () => {
-    const i = inspectConnectionString(value());
-    if (!i) return "Paste a connection string.";
-    return i.ok ? null : i.error;
-  };
-  // The new string is checked against the server first; a failure keeps the old credential.
   const save = async () => {
-    setTried(true);
-    const t = target();
-    if (problem() || !t || busy()) return;
-    const uri = value().trim();
-    setFailed(null);
+    if (busy()) return;
+    const info = inspectConnectionString(value());
+    if (!info) return setFailed("Paste a connection string.");
+    if (!info.ok) return setFailed(info.error);
     setBusy(true);
-    try {
-      await operate({ action: "replaceCredential", env: t.env, connection: t.conn, uri });
-      close();
-      toast("Credential replaced");
-    } catch (cause) {
-      setFailed(message(cause));
-    } finally {
-      setBusy(false);
-    }
+    const request = call("connection rotate", { env, connection: conn, uri: value().trim() });
+    setValue("");
+    const reply = await request;
+    setBusy(false);
+    if (!reply.ok) return setFailed(reply.error.message);
+    forget(env, conn);
+    close();
+    toast("Credential replaced");
   };
   return (
     <Dialog
-      open={isOpen("replace")}
+      open
       onOpenChange={(open) => !open && !busy() && close()}
       title={
         <>
-          Replace credential · <span class="font-mono text-[0.85rem]">{target()?.conn}</span>
+          Replace credential · <span class="font-mono text-[0.85rem]">{conn}</span>
         </>
       }
       onSubmit={() => void save()}
@@ -268,12 +199,13 @@ function ReplaceDialog() {
       <SecretField
         label="Connection string"
         placeholder="mongodb+srv://…"
+        readOnly={busy()}
         value={value()}
         onChange={(next) => {
           setValue(next);
           setFailed(null);
         }}
-        error={failed() ?? (tried() && problem())}
+        error={failed()}
       />
     </Dialog>
   );

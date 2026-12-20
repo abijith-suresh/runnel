@@ -1,13 +1,13 @@
 import { AppShell, Panel, StatusDot, Toaster, Wordmark } from "@runnel/ui";
 import { createEffect, Match, onCleanup, Switch } from "solid-js";
-import { data, lock, pair, phase, refresh } from "./api";
+import { lock, overview, pair, phase, refresh } from "./api";
 import { CopyButton } from "./copy";
 import { Dialogs } from "./dialogs";
-import { themeChoice } from "./model";
+import { forgetTests, themeChoice } from "./model";
 import { href, route, syncRoute } from "./router";
-import { Activity } from "./screens/Activity";
+import { Activity, clearActivity } from "./screens/Activity";
 import { AddConnection } from "./screens/AddConnection";
-import { Browse } from "./screens/Browse";
+import { Browse, clearBrowse } from "./screens/Browse";
 import { ConnectionView } from "./screens/ConnectionView";
 import { Overview } from "./screens/Overview";
 import { Settings } from "./screens/Settings";
@@ -20,39 +20,43 @@ function consumeLink() {
   const code = new URLSearchParams(location.hash.slice(1)).get("pair");
   history.replaceState(null, "", location.pathname);
   syncRoute();
-  if (code && /^[a-f0-9]{64}$/.test(code)) void pair(code);
+  if (code) void pair(code);
   else lock();
 }
 consumeLink();
 
 export function App() {
   createEffect(
-    () => themeChoice() ?? data.config?.settings.theme ?? "system",
+    () => themeChoice() ?? overview()?.settings.theme ?? "system",
     (theme) => document.documentElement.setAttribute("data-theme", theme)
   );
   // The first screen appears without motion; anything after it may enter (see app.css).
   createEffect(
     () => phase() === "ready",
     (ready) => {
-      if (ready)
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() => document.documentElement.removeAttribute("data-booting"))
-        );
+      if (!ready) {
+        clearBrowse();
+        clearActivity();
+        forgetTests();
+        return;
+      }
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => document.documentElement.removeAttribute("data-booting"))
+      );
     }
   );
   // Each screen starts from the current catalog; agents and the terminal change it too.
   createEffect(
     () => (phase() === "ready" ? route() : null),
-    (current) => {
-      if (current) void refresh().catch(() => undefined);
+    (current, previous) => {
+      if (current && previous) void refresh();
     }
   );
   const onHash = () => {
     if (location.hash.startsWith("#pair=")) consumeLink();
   };
   const onVisible = () => {
-    if (phase() === "ready" && document.visibilityState === "visible")
-      void refresh().catch(() => undefined);
+    if (phase() === "ready" && document.visibilityState === "visible") void refresh();
   };
   window.addEventListener("hashchange", onHash);
   document.addEventListener("visibilitychange", onVisible);

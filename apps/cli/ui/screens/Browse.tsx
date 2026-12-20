@@ -1,7 +1,6 @@
 import {
   Button,
   ButtonLink,
-  cn,
   EmptyState,
   Icon,
   ListIndicator,
@@ -12,27 +11,31 @@ import {
   Select,
   TextField,
 } from "@runnel/ui";
-import { createEffect, createMemo, createSignal, For, flush, Match, Show, Switch } from "solid-js";
-import { ApiError, type BrowseInput, browse, data, type FindResult, refresh } from "../api";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  flush,
+  Match,
+  onCleanup,
+  Show,
+  Switch,
+} from "solid-js";
+import { type Data, type Failure, type Input, LIMITS, type Reply } from "../../src/protocol.ts";
+import { call, environments } from "../api";
 import { CopyButton } from "../copy";
-import { enter, findConnection, key, settle, userDatabases } from "../model";
+import { enter, findConnection, key, runTest, settle, userDatabases } from "../model";
 import { href } from "../router";
 
-type Failure = { code: string; message: string };
-type FindQuery = Extract<BrowseInput, { action: "find" }>;
+type FindQuery = Input<"find"> & { limit: number; skip: number };
 type Result =
-  | { kind: "find"; query: FindQuery; starts: number[]; value: FindResult }
-  | { kind: "count"; count: string };
-
-const failure = (cause: unknown): Failure =>
-  cause instanceof ApiError
-    ? { code: cause.code, message: cause.message }
-    : { code: "OperationFailed", message: "The operation could not be completed." };
+  | { kind: "find"; query: FindQuery; starts: number[]; value: Data<"find"> }
+  | { kind: "count"; count: number };
 
 // Kept for the session, so leaving the screen and coming back keeps the place.
 const [target, setTarget] = createSignal<string | null>(null);
 const [db, setDb] = createSignal<string | null>(null);
-const [databases, setDatabases] = createSignal<string[] | null>(null);
 const [collections, setCollections] = createSignal<string[] | null>(null);
 const [collection, setCollection] = createSignal<string | null>(null);
 const [mode, setMode] = createSignal<"find" | "count">("find");
@@ -41,72 +44,73 @@ const [sort, setSort] = createSignal("");
 const [limit, setLimit] = createSignal("20");
 const [result, setResult] = createSignal<Result | null>(null);
 const [error, setError] = createSignal<Failure | null>(null);
-const [busy, setBusy] = createSignal(false);
-let sequence = 0;
+const [pending, setPending] = createSignal<AbortController>();
+const busy = () => !!pending();
 
 const split = (value: string | null) => {
   const [env, connection] = value?.split("\u0000") ?? [];
   return env && connection ? { env, connection } : null;
 };
 
-/**
- * Each request supersedes the one before it; a late answer is dropped. An answer that took
- * long enough to show a skeleton waits until the skeleton has been up for 300 ms.
- */
-async function load<T>(work: () => Promise<T>, apply: (value: T) => void) {
-  const id = ++sequence;
+function cancel() {
+  pending()?.abort();
+  setPending(undefined);
+}
+
+async function load<T>(
+  work: (signal: AbortSignal) => Promise<Reply<T>>,
+  apply: (value: T) => void
+) {
+  pending()?.abort();
+  const controller = new AbortController();
+  const { signal } = controller;
+  setPending(controller);
   const started = performance.now();
-  setBusy(true);
+  setResult(null);
   setError(null);
-  try {
-    const value = await work();
-    await settle(started);
-    if (id === sequence) apply(value);
-  } catch (cause) {
-    await settle(started);
-    if (id === sequence) setError(failure(cause));
-  } finally {
-    if (id === sequence) setBusy(false);
-  }
+  const reply = await work(signal);
+  await settle(started);
+  if (signal.aborted) return;
+  setPending(undefined);
+  if (reply.ok) apply(reply.data);
+  else setError(reply.error);
+}
+
+export function clearBrowse(env?: string, connection?: string) {
+  const selected = split(target());
+  if (env && (selected?.env !== env || (connection && selected.connection !== connection))) return;
+  chooseConnection(null);
+  setFilter("");
+  setSort("");
+  setLimit("20");
 }
 
 function chooseConnection(value: string | null) {
   setTarget(value);
-  setDb(null);
-  setDatabases(null);
-  setCollections(null);
-  setCollection(null);
-  setResult(null);
-  setError(null);
+  chooseDatabase(null);
   const t = split(value);
   if (!t) return;
-  const known = userDatabases(findConnection(t.env, t.connection)?.connection.knownDatabases ?? []);
-  setDatabases(known);
   void load(
-    () => browse({ action: "databases", ...t }),
-    (value) => {
-      const names = userDatabases(value.databases);
-      // A new list with the same names would re-render an open Database list and close it.
-      const current = databases();
-      if (current?.length !== names.length || current.some((name, i) => name !== names[i])) {
-        setDatabases(names);
-      }
-      // The catalog now knows these databases; other screens read the shared copy.
-      void refresh().catch(() => undefined);
+    (signal) => runTest(t, signal),
+    ({ databases }) => {
+      const names = userDatabases(databases);
       if (names.length === 1) chooseDatabase(names[0] ?? null);
     }
   );
 }
 
 function chooseDatabase(value: string | null) {
+  cancel();
   setDb(value);
   setCollections(null);
   setCollection(null);
   setResult(null);
+  setError(null);
+  if (!value) return;
   const t = split(target());
-  if (!t || !value) return;
+  if (!t) return;
   void load(
-    () => browse({ action: "collections", ...t, db: value }),
+    (signal) => call("list", { ...t, db: value }, signal),
     (value) => setCollections(value.collections.map((c) => c.name).sort())
   );
 }
@@ -116,8 +120,6 @@ function chooseCollection(name: string) {
   setFilter("");
   setSort("");
   setMode("find");
-  // Another collection's documents must not stand in for this one's; a skeleton holds the place.
-  setResult(null);
   // Writes are batched; commit them so the query reads the new collection.
   flush();
   run();
@@ -133,13 +135,13 @@ const objectProblem = (text: string) => {
 };
 const limitProblem = () => {
   const n = Number(limit());
-  return Number.isInteger(n) && n >= 1 && n <= 1000 ? null : "1 to 1000";
+  return Number.isInteger(n) && n >= 1 && n <= LIMITS.documents ? null : `1 to ${LIMITS.documents}`;
 };
 
 /** One page of a find; paging repeats the query that produced the page. */
 function find(query: FindQuery, starts: number[] = []) {
   void load(
-    () => browse(query),
+    (signal) => call("find", query, signal),
     (value) => setResult({ kind: "find", query, starts, value })
   );
 }
@@ -150,18 +152,18 @@ function run() {
   const name = collection();
   if (!t || !database || !name) return;
   if (objectProblem(filter()) || (mode() === "find" && (objectProblem(sort()) || limitProblem())))
-    return;
+    return cancel();
   const base = { ...t, db: database, collection: name, filter: filter().trim() || "{}" };
   if (mode() === "count") {
     void load(
-      () => browse({ action: "count", ...base }),
+      (signal) => call("count", base, signal),
       (value) => setResult({ kind: "count", count: value.count })
     );
     return;
   }
   const order = sort().trim();
   find({
-    action: "find",
+    format: "ejson",
     ...base,
     ...(order ? { sort: order } : {}),
     limit: Number(limit()),
@@ -237,7 +239,7 @@ function relaxed(value: unknown): unknown {
     }
   }
   if (only === "$date" && text !== null && typeof text === "object") {
-    const ms = safe(String((text as Record<string, unknown>)["$numberLong"]));
+    const ms = safe(String((text as { $numberLong?: unknown }).$numberLong));
     if (ms !== null && ms >= 0 && ms < 253402300800000)
       return { $date: new Date(ms).toISOString().replace(".000Z", "Z") };
   }
@@ -292,7 +294,6 @@ function Highlighted(props: { tokens: Token[] }) {
     </Show>
   );
 }
-const kib = (bytes: number) => `${Math.round(bytes / 1024)} KiB`;
 
 function Documents(props: { result: Extract<Result, { kind: "find" }> }) {
   const documents = () => props.result.value.documents;
@@ -303,10 +304,10 @@ function Documents(props: { result: Extract<Result, { kind: "find" }> }) {
   // A single document over the byte budget comes back as an empty page; step past it.
   const next = () => skip() + Math.max(1, documents().length);
   const truncation = () => {
-    const { truncated, truncationReason, limits } = props.result.value;
+    const { truncated } = props.result.value;
     if (!truncated) return null;
-    return truncationReason === "bytes"
-      ? `Truncated at ${kib(limits.bytes)}`
+    return truncated === "bytes"
+      ? `Truncated at ${LIMITS.resultBytes / 1024} KiB`
       : `Truncated at ${grouped.format(size())} documents`;
   };
   return (
@@ -445,7 +446,7 @@ function Results() {
               <div class={`flex flex-col gap-1 px-4 py-6 ${enter(0)}`} aria-live="polite">
                 <span class="text-sm text-fg-muted">Matching documents</span>
                 <span class="font-mono text-2xl tabular-nums text-fg">
-                  {/^\d{1,15}$/.test(r().count) ? grouped.format(Number(r().count)) : r().count}
+                  {grouped.format(r().count)}
                 </span>
               </div>
             )}
@@ -527,7 +528,7 @@ function Query() {
             aria-label="Limit"
             type="number"
             min={1}
-            max={1000}
+            max={LIMITS.documents}
             mono
             value={limit()}
             onChange={setLimit}
@@ -544,19 +545,30 @@ function Query() {
 
 export function Browse() {
   const options = createMemo(() =>
-    (data.config?.environments ?? []).flatMap((env) =>
+    environments().flatMap((env) =>
       env.connections.map((c) => ({
         value: key(env.name, c.name),
         label: `${env.name} / ${c.name}`,
       }))
     )
   );
-  // The only connection is the obvious choice.
-  createEffect(options, (current) => {
-    if (target() === null && current.length === 1) chooseConnection(current[0]?.value ?? null);
+  onCleanup(() => {
+    if (!pending()) return;
+    if (!collections()) chooseConnection(null);
+    else cancel();
   });
-  // A connection removed or renamed elsewhere drops out of the choice.
-  const selected = () => (options().some((o) => o.value === target()) ? target() : null);
+  createEffect(options, (current) => {
+    if (current.some((o) => o.value === target())) return;
+    chooseConnection(current.length === 1 ? (current[0]?.value ?? null) : null);
+  });
+  // Keep an open listbox stable when an overview refresh returns the same names.
+  const databases = createMemo((previous?: { value: string; label: string }[]) => {
+    const t = split(target());
+    const names = t ? userDatabases(findConnection(t.env, t.connection)?.knownDatabases ?? []) : [];
+    if (previous?.length === names.length && names.every((name, i) => name === previous[i]?.value))
+      return previous;
+    return names.map((name) => ({ value: name, label: name }));
+  });
   return (
     <Page>
       <PageHeader title="Browse" />
@@ -581,7 +593,7 @@ export function Browse() {
             placeholder="Connection"
             mono
             options={options()}
-            value={selected()}
+            value={target()}
             onChange={chooseConnection}
           />
           <Select
@@ -589,20 +601,20 @@ export function Browse() {
             aria-label="Database"
             placeholder="Database"
             mono
-            disabled={!selected()}
-            options={(databases() ?? []).map((name) => ({ value: name, label: name }))}
+            disabled={!target()}
+            options={databases()}
             value={db()}
             onChange={chooseDatabase}
           />
         </div>
         <Show
-          when={selected() && db()}
+          when={target() && db()}
           fallback={
             <Show
               when={error()}
               fallback={
                 <p class={`py-6 text-center text-fg-muted ${enter(1)}`}>
-                  {selected()
+                  {target()
                     ? "Choose a database to see its collections."
                     : "Choose a connection, then a database."}
                 </p>
@@ -672,13 +684,7 @@ export function Browse() {
                 </Show>
               </nav>
             </div>
-            {/* Dims stale results only once a load has taken 200 ms, like the skeleton. */}
-            <div
-              class={cn(
-                "flex min-w-0 flex-col transition-opacity duration-(--rn-duration-base)",
-                busy() && result() !== null && "opacity-60 delay-200"
-              )}
-            >
+            <div class="flex min-w-0 flex-col">
               <Show
                 when={collection()}
                 fallback={

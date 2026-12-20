@@ -11,7 +11,7 @@ import {
   toast,
 } from "@runnel/ui";
 import { createMemo, createSignal, Show, untrack } from "solid-js";
-import { ApiError, data, operate } from "../api";
+import { call, environments } from "../api";
 import { enter, freeName, inspectConnectionString, nameProblem, runTest } from "../model";
 import { go, href } from "../router";
 
@@ -19,7 +19,6 @@ import { go, href } from "../router";
 const NEW = "+new";
 
 export function AddConnection(props: { env: string | null }) {
-  const environments = () => data.config?.environments ?? [];
   // Follows the ?env= link only; a catalog refresh must not undo the user's choice.
   const [envChoice, setEnvChoice] = createSignal<string>(
     () => props.env ?? untrack(() => environments()[0]?.name) ?? NEW
@@ -69,6 +68,7 @@ export function AddConnection(props: { env: string | null }) {
   };
 
   const save = async () => {
+    if (busy()) return;
     setTried(true);
     setFailed(null);
     const p = problems();
@@ -76,21 +76,19 @@ export function AddConnection(props: { env: string | null }) {
       setTimeout(() => form?.querySelector<HTMLElement>("[aria-invalid=true]")?.focus());
       return;
     }
-    if (busy()) return;
     const env = envName();
     const connection = name();
     setBusy(true);
-    try {
-      await operate({ action: "registerConnection", env, connection, uri: uri().trim() });
-      setUri("");
-      go(href.conn(env, connection));
-      toast(`Saved ${connection}. Testing it now.`);
-      void runTest(env, connection);
-    } catch (cause) {
-      setFailed(cause instanceof ApiError ? cause.message : "The connection was not saved.");
-    } finally {
-      setBusy(false);
-    }
+    const request = call("add", { env, connection, uri: uri().trim() });
+    setUri("");
+    setNameEdit(connection);
+    setTried(false);
+    const reply = await request;
+    setBusy(false);
+    if (!reply.ok) return setFailed(reply.error.message);
+    go(href.conn(env, connection));
+    toast(`Saved ${connection}. Testing it now.`);
+    void runTest({ env, connection });
   };
 
   return (
@@ -148,6 +146,7 @@ export function AddConnection(props: { env: string | null }) {
             <SecretField
               label="Connection string"
               placeholder="mongodb+srv://…"
+              readOnly={busy()}
               value={uri()}
               onChange={(next) => {
                 setUri(next);

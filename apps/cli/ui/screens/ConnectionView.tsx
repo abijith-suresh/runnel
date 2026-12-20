@@ -20,6 +20,7 @@ import {
   providerLabel,
   runTest,
   statusLabel,
+  testError,
   userDatabases,
 } from "../model";
 import { href } from "../router";
@@ -63,7 +64,7 @@ export function ConnectionView(props: { env: string; conn: string }) {
   const found = createMemo(() => findConnection(props.env, props.conn));
   const status = () => {
     const f = found();
-    return f ? connectionStatus(props.env, f.connection) : "idle";
+    return f ? connectionStatus(props.env, f) : "idle";
   };
   return (
     <Show
@@ -87,8 +88,8 @@ export function ConnectionView(props: { env: string; conn: string }) {
             mono
             meta={
               <>
-                {providerLabel(f().connection.provider)}
-                <Show when={f().connection.host}>
+                {providerLabel(f().provider)}
+                <Show when={f().host}>
                   {(host) => (
                     <>
                       {" · "}
@@ -101,17 +102,13 @@ export function ConnectionView(props: { env: string; conn: string }) {
             actions={
               <>
                 <Button
-                  onClick={() =>
-                    setDialog({ kind: "rename-conn", env: props.env, conn: props.conn })
-                  }
+                  onClick={() => setDialog({ kind: "rename", env: props.env, conn: props.conn })}
                 >
                   Rename
                 </Button>
                 <Button
                   class="text-danger!"
-                  onClick={() =>
-                    setDialog({ kind: "remove-conn", env: props.env, conn: props.conn })
-                  }
+                  onClick={() => setDialog({ kind: "remove", env: props.env, conn: props.conn })}
                 >
                   Remove
                 </Button>
@@ -126,7 +123,7 @@ export function ConnectionView(props: { env: string; conn: string }) {
                 <Button
                   size="sm"
                   disabled={status() === "pending"}
-                  onClick={() => void runTest(props.env, props.conn)}
+                  onClick={() => void runTest({ env: props.env, connection: props.conn })}
                 >
                   {status() === "pending" ? "Testing…" : "Test"}
                 </Button>
@@ -141,12 +138,7 @@ export function ConnectionView(props: { env: string; conn: string }) {
                     </Status>
                   )}
                 </Show>
-                <Show
-                  when={(() => {
-                    const s = f().connection.status;
-                    return status() === "error" && s.state === "failed" ? s.error : false;
-                  })()}
-                >
+                <Show when={status() === "error" && testError(props.env, props.conn)}>
                   {(error) => (
                     <p class={cn("text-sm text-fg-muted", enter(1))}>
                       <span class="font-mono text-danger">{error().code}</span> {error().message}
@@ -157,11 +149,11 @@ export function ConnectionView(props: { env: string; conn: string }) {
             </Field>
             <Field label="Databases" step={1}>
               <Show
-                when={userDatabases(f().connection.knownDatabases).length > 0}
+                when={userDatabases(f().knownDatabases).length > 0}
                 fallback={<span class="text-fg-subtle">None yet. A passing test lists them.</span>}
               >
                 <ul class="flex flex-col gap-0.5 font-mono text-[0.8rem] text-fg">
-                  <For each={userDatabases(f().connection.knownDatabases)}>
+                  <For each={userDatabases(f().knownDatabases)}>
                     {(db, i) => <li class={cn("truncate", enter(i()))}>{db}</li>}
                   </For>
                 </ul>
