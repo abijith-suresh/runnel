@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { types } from "node:util";
+import { Worker } from "node:worker_threads";
 import { BSON } from "mongodb";
 import { ERRORS, RunnelError, type Target } from "../../../protocol.ts";
 import type { FromScript, ScriptTarget, ToScript } from "../../../server/scripts.ts";
@@ -69,6 +70,13 @@ async function run({ input, deadline }: Extract<ToScript, { type: "run" }>) {
 }
 
 process.once("disconnect", () => process.exit(1));
+// A script that blocks this thread cannot see the disconnect, so a killed server would leave it
+// running forever. A second thread can still notice that the server is gone.
+new Worker(
+  `const { kill, pid, ppid } = process;
+  setInterval(() => { try { kill(ppid, 0) } catch { kill(pid, "SIGKILL") } }, 1000);`,
+  { eval: true }
+).unref();
 process.on("message", async (message: ToScript) => {
   if (message.type === "stop") return controller.abort();
   if (message.type !== "run") {

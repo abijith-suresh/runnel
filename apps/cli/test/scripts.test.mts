@@ -150,6 +150,26 @@ for (const mode of ["cancel", "deadline", "crash"]) {
   });
 }
 
+test("a blocked script does not outlive a killed server", async (t) => {
+  const f = await fixture(t);
+  const marker = f.file("pid");
+  f.script(`
+    import {writeFileSync} from "node:fs";
+    export default ()=>{writeFileSync(${JSON.stringify(marker)},String(process.pid));while(true){}}`);
+  const { done } = f.start([...f.args, "--timeout", "0"]);
+  await until(() => existsSync(marker));
+  const pid = Number(readFileSync(marker, "utf8"));
+  process.kill(JSON.parse(readFileSync(f.file("server/server.json"), "utf8")).pid, "SIGKILL");
+  assert.equal(JSON.parse((await done).stdout).error.code, "OutcomeUnknown");
+  await until(() => {
+    try {
+      return !process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+  });
+});
+
 test("handles, driver errors, process arguments, environment and IPC contain no connection string", async (t) => {
   const f = await fixture(t);
   const vault = f.file("keyring.json");
