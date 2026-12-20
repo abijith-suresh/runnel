@@ -168,6 +168,7 @@ test("a blocked script does not outlive a killed server", async (t) => {
       return true;
     }
   });
+  await f.ok("ls");
 });
 
 test("handles, driver errors, process arguments, environment and IPC contain no connection string", async (t) => {

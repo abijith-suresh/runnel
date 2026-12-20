@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
@@ -52,7 +53,7 @@ const decode = S.decodeUnknownSync(schema, { onExcessProperty: "error" });
 function read(): Catalog {
   let text: string;
   try {
-    text = readText(path, LIMITS.messageBytes, "catalog");
+    text = readText(path, LIMITS.messageBytes, false);
   } catch (error) {
     if (missing(error)) return { schemaVersion: 3, settings: { ...defaults }, environments: {} };
     throw new RunnelError(
@@ -126,7 +127,9 @@ export function edit<T>(
             const text = `${JSON.stringify(catalog, null, 2)}\n`;
             if (Buffer.byteLength(text) > LIMITS.messageBytes)
               throw new RunnelError("InputTooLarge");
-            await replace(path, text).catch(() => {
+            // A catalog kept elsewhere through a symlink stays there.
+            const target = await realpath(path).catch(() => path);
+            await replace(target, text).catch(() => {
               throw new RunnelError("CatalogUnavailable");
             });
           } catch (error) {

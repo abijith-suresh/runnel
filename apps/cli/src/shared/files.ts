@@ -33,18 +33,11 @@ export function checkFile(info: Stats) {
 }
 
 // A FIFO must not block a caller, and a growing file must not evade the byte limit.
-export function readText(
-  path: string,
-  limit: number = LIMITS.messageBytes,
-  kind: "private" | "catalog" | "input" = "private"
-) {
-  const fd = openSync(
-    path,
-    constants.O_RDONLY | (kind === "input" ? constants.O_NONBLOCK : noFollow)
-  );
+export function readText(path: string, limit: number = LIMITS.messageBytes, owned = true) {
+  const fd = openSync(path, constants.O_RDONLY | (owned ? noFollow : (constants.O_NONBLOCK ?? 0)));
   try {
     const info = fstatSync(fd);
-    if (kind === "private") checkFile(info);
+    if (owned) checkFile(info);
     if (!info.isFile()) throw new RunnelError("InputUnavailable");
     if (info.size > limit) throw new RunnelError("InputTooLarge");
     const bytes = Buffer.allocUnsafe(info.size + 1);

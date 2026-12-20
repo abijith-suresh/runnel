@@ -157,8 +157,9 @@ test("catalog edits are observed, invalid catalogs stay intact, and selection er
   const other = join(h.dir, "other.json");
   writeFileSync(other, JSON.stringify(data), { mode: 0o600 });
   symlinkSync(other, catalog);
-  await h.error("CatalogUnavailable", "ls");
+  await h.ok("settings", "set", "--theme", "dark");
   assert(lstatSync(catalog).isSymbolicLink());
+  assert.equal(JSON.parse(readFileSync(other, "utf8")).settings.theme, "dark");
 });
 
 test("settings and append-only history survive restart, skip bad lines and compact past twice the limit", async (t) => {
