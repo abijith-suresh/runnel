@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,9 +11,8 @@ function pretendUpgrade({ file, record }: ReturnType<typeof harness>) {
   writeFileSync(file("server/server.json"), JSON.stringify({ ...record(), build: "other" }));
 }
 
-test("twenty cold clients share one owner, recover after SIGKILL and replace a different build", async (t) => {
-  const h = harness(t);
-  const { file, ok, record } = h;
+test("twenty cold clients share one private owner", async (t) => {
+  const { file, ok, record } = harness(t);
   for (const command of ["status", "stop"])
     assert.deepEqual(await ok("server", command), { running: false });
   assert(!existsSync(file("server")));
@@ -26,6 +25,13 @@ test("twenty cold clients share one owner, recover after SIGKILL and replace a d
       assert.equal(lstatSync(file(name)).mode & 0o077, 0);
     assert.equal(lstatSync(first.endpoint).mode & 0o777, 0o600);
   }
+});
+
+test("clients recover after SIGKILL, a different build and a broken record", async (t) => {
+  const h = harness(t);
+  const { file, ok, record } = h;
+  await ok("ls");
+  const first = record();
   process.kill(first.pid, "SIGKILL");
   await until(async () => !(await ok("server", "status")).running);
   assert(existsSync(file("server/server.json")));
@@ -46,6 +52,16 @@ test("twenty cold clients share one owner, recover after SIGKILL and replace a d
   await ok("ls");
   assert.equal(record().pid, (await ok("server", "status")).pid);
   assert(!existsSync(file("server/server.log")));
+});
+
+test("a server that cannot start says why at once", async (t) => {
+  const h = harness(t);
+  mkdirSync(h.file("server/lock"), { recursive: true, mode: 0o700 });
+  const result = await h.run("ls");
+  assert.equal(result.code, 1);
+  const { code, message } = JSON.parse(result.stdout).error;
+  assert.equal(code, "ServerUnavailable");
+  assert.match(message, /\(startup CatalogUnavailable\)$/);
 });
 
 test("server status cannot prolong idle lifetime", async (t) => {

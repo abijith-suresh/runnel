@@ -104,21 +104,24 @@ test("pairing codes are single-use under contention and at most eight sessions a
   assert.equal((await post(origin, "session", { code: next.code })).status, 401);
 });
 
-test("server stop promptly closes idle browser keep-alive sockets", {
+test("server stop promptly closes idle and stalled browser sockets", {
   timeout: 4000,
 }, async (t) => {
   const h = harness(t);
   const { origin } = await h.pair();
   const { host, port } = new URL(origin);
   const socket = createConnection(Number(port), "127.0.0.1");
+  const stalled = createConnection(Number(port), "127.0.0.1");
   t.after(() => {
     socket.destroy();
+    stalled.destroy();
   });
+  stalled.write("GET / HTTP/1.1\r\n");
   socket.write(`GET / HTTP/1.1\r\nHost: ${host}\r\nConnection: keep-alive\r\n\r\n`);
   const [chunk] = await once(socket, "data");
   assert.match(chunk.toString(), /connection: keep-alive/i);
   assert(!socket.destroyed);
-  const closed = once(socket, "close");
+  const closed = Promise.all([once(socket, "close"), once(stalled.resume(), "close")]);
   assert.deepEqual(await h.ok("server", "stop"), { stopped: true });
   await closed;
   assert.deepEqual(await h.ok("server", "status"), { running: false });

@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { RunnelError } from "../protocol.ts";
 import { checkFile, privateDirectory } from "../shared/files.ts";
 import { build, readRecord, runtime, socketPath } from "../shared/runtime.ts";
 
@@ -17,7 +18,12 @@ function report(error: unknown, startup = false) {
       if (info.size > 60000) rmSync(paths.log);
     }
     // Even exception messages and function names can contain input. Keep only frame locations.
-    const name = error instanceof Error ? error.constructor.name : "Error";
+    const name =
+      error instanceof RunnelError
+        ? error.code
+        : error instanceof Error
+          ? error.constructor.name
+          : "Error";
     const code = (error as NodeJS.ErrnoException)?.code;
     const frames =
       error instanceof Error

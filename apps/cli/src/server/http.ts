@@ -154,6 +154,11 @@ export async function startHttp(dispatch: Dispatch) {
       return `${origin}/#pair=${code}`;
     },
     activeUntil: () => Math.max(0, ...sessions.values(), ...pairing.values()),
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        // Give the last replies time to leave. A stalled browser must not hold up the next server.
+        setTimeout(() => server.closeAllConnections(), 250);
+      }),
   };
 }
