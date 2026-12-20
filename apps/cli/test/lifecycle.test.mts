@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createConnection } from "node:net";
+import { join } from "node:path";
+import test from "node:test";
+import { harness, until } from "./harness.mts";
+
+test("twenty cold clients share one owner, recover after SIGKILL and replace a different build", async (t) => {
+  const { file, pkg, ok, record } = harness(t);
+  for (const command of ["status", "stop"])
+    assert.deepEqual(await ok("server", command), { running: false });
+  assert(!existsSync(file("server")));
+  const results = await Promise.all(Array.from({ length: 20 }, () => ok("ls")));
+  for (const result of results) assert.deepEqual(result, { environments: [] });
+  const first = record();
+  assert.equal((await ok("server", "status")).pid, first.pid);
+  if (process.getuid) {
+    for (const name of ["server", "server/lock", "server/server.json"])
+      assert.equal(lstatSync(file(name)).mode & 0o077, 0);
+    assert.equal(lstatSync(first.endpoint).mode & 0o777, 0o600);
+  }
+  process.kill(first.pid, "SIGKILL");
+  await until(async () => !(await ok("server", "status")).running);
+  assert(existsSync(file("server/server.json")));
+  if (process.platform !== "win32") assert(existsSync(first.endpoint));
+  await ok("ls");
+  const second = record();
+  assert.notEqual(second.instance, first.instance);
+  appendFileSync(join(pkg, "dist/server.js"), "\n");
+  await ok("ls");
+  assert.notEqual(record().instance, second.instance);
+  assert.equal((await ok("server", "stop")).stopped, true);
+  await until(() => !existsSync(file("server/server.json")));
+  writeFileSync(file("server/server.json"), "{broken", { mode: 0o600 });
+  await ok("ls");
+  assert.equal(record().pid, (await ok("server", "status")).pid);
+  assert(!existsSync(file("server/server.log")));
+});
+
+test("server status cannot prolong idle lifetime", async (t) => {
+  const h = harness(t);
+  await h.ok("settings", "set", "--idle-timeout-ms", "450");
+  await h.ok("server", "stop");
+  await h.ok("ls");
+  assert((await h.ok("server", "status")).running);
+  await until(async () => !(await h.ok("server", "status")).running);
+});
+
+test("a sent request whose owner dies returns OutcomeUnknown and is never replayed", async (t) => {
+  const h = harness(t);
+  const { api } = await h.pair();
+  assert((await api("add", { env: "work", connection: "db", uri: "mongodb://localhost" })).ok);
+  writeFileSync(h.file("slow"), "");
+  const { done } = h.start(["connection", "test", "db", "-e", "work"]);
+  await until(() => existsSync(h.file("waiting")));
+  process.kill(h.record().pid, "SIGKILL");
+  const result = await done;
+  assert.equal(JSON.parse(result.stdout).error.code, "OutcomeUnknown");
+  rmSync(h.file("slow"));
+  assert.deepEqual(await h.ok("server", "status"), { running: false });
+  await h.ok("ls");
+});
+
+test("stop waits for an in-flight credential commit and refuses new work", async (t) => {
+  const h = harness(t);
+  const { api } = await h.pair();
+  writeFileSync(h.file("slow"), "");
+  const pending = api("add", { env: "work", connection: "one", uri: "mongodb://localhost" });
+  await until(() => existsSync(h.file("waiting")));
+  const stop = h.ok("server", "stop");
+  await until(async () => (await api("overview")).error?.code === "ServerStopping");
+  rmSync(h.file("slow"));
+  await pending;
+  assert.deepEqual(await stop, { stopped: true });
+  assert.equal((await h.ok("ls")).environments[0].connections[0].name, "one");
+  assert.equal(Object.keys(JSON.parse(readFileSync(h.file("keyring.json"), "utf8"))).length, 1);
+});
+
+test("socket authentication, framing and an interrupted CLI do not affect the next caller", async (t) => {
+  const h = harness(t);
+  await h.ok("ls");
+  const { endpoint, token } = h.record();
+  async function send(text: string) {
+    const socket = createConnection(endpoint);
+    socket.write(`${text}\n`);
+    let result = "";
+    for await (const chunk of socket) result += chunk;
+    return JSON.parse(result);
+  }
+  assert.equal(
+    (await send(JSON.stringify({ token: "0".repeat(64), operation: "server stop", input: {} })))
+      .error.code,
+    "Unauthorized"
+  );
+  assert.equal((await send("{")).error.code, "InputInvalid");
+  assert.equal(
+    (await send(JSON.stringify({ token, operation: "ls", input: { bad: true } }))).error.code,
+    "InputInvalid"
+  );
+  const idle = createConnection(endpoint);
+  await once(idle, "close");
+  assert.equal(h.record().token, token);
+  if (process.platform === "win32") return;
+  const { api } = await h.pair();
+  assert((await api("add", { env: "a", connection: "b", uri: "mongodb://localhost" })).ok);
+  writeFileSync(h.file("slow"), "");
+  const { child, done } = h.start(["connection", "test", "b", "-e", "a"]);
+  await until(() => existsSync(h.file("waiting")));
+  child.kill("SIGTERM");
+  assert.equal((await done).code, 143);
+  await until(async () => (await h.ok("server", "status")).active === 0);
+  rmSync(h.file("slow"));
+});
