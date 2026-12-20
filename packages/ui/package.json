@@ -18,7 +18,7 @@
   "scripts": {
     "gallery": "vite --config gallery/vite.config.ts",
     "build": "vite build --config gallery/vite.config.ts",
-    "typecheck": "node ../../scripts/tsc.mjs --project tsconfig.json",
+    "typecheck": "tsc --checkers 4 --project tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {

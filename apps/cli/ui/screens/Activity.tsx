@@ -12,15 +12,14 @@ import {
   THead,
   TR,
 } from "@runnel/ui";
-import { createSignal, For, Show } from "solid-js";
-import { type ActivityEntry, data, refreshActivity } from "../api";
+import { createSignal, For, onCleanup, Show } from "solid-js";
+import type { HistoryEntry } from "../../src/protocol.ts";
+import { call } from "../api";
 import { enter, settle, when } from "../model";
 
-const target = (entry: ActivityEntry) =>
-  [entry.targets.env, entry.targets.connection].filter(Boolean).join(" / ");
-// Entries come back as new objects on every load; keyed, rows already shown stay put.
-const identity = (entry: ActivityEntry) =>
-  `${entry.timestamp}\u0000${entry.operation}\u0000${target(entry)}`;
+const target = (entry: HistoryEntry) => [entry.env, entry.connection].filter(Boolean).join(" / ");
+const [entries, setEntries] = createSignal<readonly HistoryEntry[]>();
+export const clearActivity = () => setEntries(undefined);
 
 function Loading() {
   return (
@@ -44,45 +43,39 @@ function Loading() {
 }
 
 export function Activity() {
-  // A return visit shows what it has at once and refreshes underneath.
-  const [ready, setReady] = createSignal(data.activity !== null);
-  const [failed, setFailed] = createSignal(false);
-  const load = () => {
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  const [failed, setFailed] = createSignal<string>();
+  const load = async () => {
     const started = performance.now();
-    setFailed(false);
-    void refreshActivity()
-      .catch(() => setFailed(data.activity === null))
-      .then(() => settle(started))
-      .then(() => setReady(true));
+    setFailed(undefined);
+    const reply = await call("history", {}, controller.signal);
+    if (!entries()) await settle(started);
+    if (controller.signal.aborted) return;
+    if (reply.ok) setEntries(reply.data.entries);
+    else {
+      clearActivity();
+      setFailed(reply.error.message);
+    }
   };
-  load();
-  const entries = () => data.activity ?? [];
+  void load();
   return (
     <Page>
       <PageHeader title="Activity" />
-      <Show when={ready()} fallback={<Loading />}>
+      <Show when={entries() || failed()} fallback={<Loading />}>
         <Show
           when={!failed()}
           fallback={
             <EmptyState
               icon="alert"
               title="Activity did not load"
-              description="The server did not answer. Your history is still on disk."
-              action={
-                <Button
-                  onClick={() => {
-                    setReady(false);
-                    load();
-                  }}
-                >
-                  Try again
-                </Button>
-              }
+              description={failed()}
+              action={<Button onClick={() => void load()}>Try again</Button>}
             />
           }
         >
           <Show
-            when={entries().length > 0}
+            when={entries()?.length}
             fallback={
               <EmptyState
                 icon="activity"
@@ -102,47 +95,40 @@ export function Activity() {
                   </TR>
                 </THead>
                 <TBody>
-                  <For each={entries()} keyed={identity}>
-                    {(item, i) => {
-                      const entry = item();
-                      const failed = entry.outcome.status === "error";
-                      return (
-                        <TR class={enter(i())}>
-                          <TD class="hidden whitespace-nowrap text-fg-muted sm:table-cell">
-                            {when(entry.timestamp)}
-                          </TD>
-                          <TD class="max-md:w-full max-md:max-w-0">
-                            <span
-                              class={`block truncate font-mono text-[0.8rem] ${failed ? "text-danger" : "text-fg"}`}
-                            >
-                              {entry.operation}
-                            </span>
-                            <div class="truncate text-xs text-fg-subtle md:hidden">
-                              <span class="sm:hidden">{when(entry.timestamp)}</span>
-                              <Show when={target(entry)}>
-                                <span class="sm:hidden"> · </span>
-                                <span class="font-mono">{target(entry)}</span>
-                              </Show>
-                            </div>
-                          </TD>
-                          <TD class="hidden font-mono text-[0.8rem] text-fg-muted md:table-cell">
-                            {target(entry)}
-                          </TD>
-                          <TD class="whitespace-nowrap">
-                            <Show
-                              when={entry.outcome.status === "error" && entry.outcome}
-                              fallback="OK"
-                            >
-                              {(outcome) => (
-                                <Badge tone="danger" mono>
-                                  {outcome().code}
-                                </Badge>
-                              )}
+                  <For each={entries()}>
+                    {(entry, i) => (
+                      <TR class={enter(i())}>
+                        <TD class="hidden whitespace-nowrap text-fg-muted sm:table-cell">
+                          {when(entry.timestamp)}
+                        </TD>
+                        <TD class="max-md:w-full max-md:max-w-0">
+                          <span
+                            class={`block truncate font-mono text-[0.8rem] ${entry.error ? "text-danger" : "text-fg"}`}
+                          >
+                            {entry.operation}
+                          </span>
+                          <div class="truncate text-xs text-fg-subtle md:hidden">
+                            <span class="sm:hidden">{when(entry.timestamp)}</span>
+                            <Show when={target(entry)}>
+                              <span class="sm:hidden"> · </span>
+                              <span class="font-mono">{target(entry)}</span>
                             </Show>
-                          </TD>
-                        </TR>
-                      );
-                    }}
+                          </div>
+                        </TD>
+                        <TD class="hidden font-mono text-[0.8rem] text-fg-muted md:table-cell">
+                          {target(entry)}
+                        </TD>
+                        <TD class="whitespace-nowrap">
+                          <Show when={entry.error} fallback="OK">
+                            {(code) => (
+                              <Badge tone="danger" mono>
+                                {code()}
+                              </Badge>
+                            )}
+                          </Show>
+                        </TD>
+                      </TR>
+                    )}
                   </For>
                 </TBody>
               </Table>

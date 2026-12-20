@@ -10,27 +10,17 @@ import {
   SegmentedControl,
   toast,
 } from "@runnel/ui";
-import { createEffect, createSignal, flush, onCleanup, Show } from "solid-js";
-import {
-  ApiError,
-  data,
-  lock,
-  operate,
-  refresh,
-  refreshStatus,
-  type Settings as SettingsData,
-  type Theme,
-} from "../api";
+import { createSignal, flush, onCleanup, Show } from "solid-js";
+import { LIMITS, type Settings as SettingsData } from "../../src/protocol.ts";
+import { call, lock, overview } from "../api";
 import { enter, megabytes, setThemeChoice, themeChoice } from "../model";
 
+type Theme = SettingsData["theme"];
 type Field = {
   key: "poolIdleTimeoutMs" | "idleTimeoutMs" | "historyLimit";
   label: string;
   unit: string;
-  /** Shown value per stored value. */
   scale: number;
-  min: number;
-  max: number;
 };
 const fields: Field[] = [
   {
@@ -38,56 +28,37 @@ const fields: Field[] = [
     label: "Close idle pools after",
     unit: "min",
     scale: 60000,
-    min: 0,
-    max: 35791,
   },
   {
     key: "idleTimeoutMs",
     label: "Stop server when idle for",
     unit: "min",
     scale: 60000,
-    min: 0,
-    max: 35791,
   },
-  { key: "historyLimit", label: "History size", unit: "ops", scale: 1, min: 10, max: 1000 },
+  { key: "historyLimit", label: "History size", unit: "ops", scale: 1 },
 ];
 
-const failure = (cause: unknown) =>
-  cause instanceof ApiError ? cause.message : "The setting was not saved.";
-
 async function save(patch: Partial<SettingsData>) {
-  try {
-    await operate({ action: "settings", patch });
-    return true;
-  } catch (cause) {
-    toast(failure(cause), { tone: "danger" });
-    return false;
-  }
+  const reply = await call("settings set", patch);
+  if (!reply.ok) toast(reply.error.message, { tone: "danger" });
+  return reply.ok;
 }
 
 function NumberSetting(props: { field: Field; settings: SettingsData; step: number }) {
-  const id = `setting-${props.field.key}`;
-  const shown = () => {
-    const value = props.settings[props.field.key] / props.field.scale;
-    return String(Math.round(value * 100) / 100);
-  };
+  const { key, scale } = props.field;
+  const id = `setting-${key}`;
+  const [low, high] = LIMITS.settings[key];
+  const min = low / scale;
+  const max = Math.floor(high / scale);
+  const shown = () => String(Math.round((props.settings[key] / scale) * 100) / 100);
+  const [draft, setDraft] = createSignal<string>();
   const [error, setError] = createSignal<string | null>(null);
   // A brief "Saved" beside the field confirms the commit; it goes without animating.
   const [saved, setSaved] = createSignal(false);
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(savedTimer));
-  let input: HTMLInputElement | undefined;
-  let editing = false;
-  // Follow the saved value (a change from the terminal, say) unless the field is being edited.
-  createEffect(shown, (value) => {
-    if (input && !editing) input.value = value;
-  });
-  // Saved on commit (Enter or leaving the field), not on every keystroke.
-  const commit = async () => {
-    if (!input) return;
-    const raw = input.value.trim();
+  const commit = async (raw: string) => {
     const value = Number(raw);
-    const { min, max, scale, key } = props.field;
     if (raw === "" || !Number.isFinite(value) || value < min || value > max) {
       setError(`Enter ${min} to ${max}.`);
       return;
@@ -99,7 +70,7 @@ function NumberSetting(props: { field: Field; settings: SettingsData; step: numb
       clearTimeout(savedTimer);
       savedTimer = setTimeout(() => setSaved(false), 2000);
     }
-    if (!editing) input.value = shown();
+    setDraft((current) => (current === raw ? undefined : current));
   };
   return (
     <PanelRow class={enter(props.step)}>
@@ -116,36 +87,29 @@ function NumberSetting(props: { field: Field; settings: SettingsData; step: numb
           </span>
           <div class="relative flex w-32 items-center">
             <input
-              ref={(el) => {
-                input = el;
-                el.value = shown();
-              }}
+              value={draft() ?? shown()}
               id={id}
               type="number"
               inputmode="decimal"
-              min={props.field.min}
-              max={props.field.max}
+              min={min}
+              max={max}
               step="any"
               autocomplete="off"
               aria-invalid={error() ? "true" : undefined}
               aria-describedby={error() ? `${id}-error` : undefined}
               data-invalid={error() ? "" : undefined}
               class={cn(inputClass, "pr-10 font-mono text-[0.8rem]")}
-              onFocus={() => {
-                editing = true;
-              }}
-              onBlur={() => {
-                editing = false;
-                if (!error() && input) input.value = shown();
-              }}
               onKeyDown={(event) => {
-                if (event.key === "Escape" && input) {
-                  input.value = shown();
+                if (event.key === "Escape") {
+                  setDraft(undefined);
                   setError(null);
                 }
               }}
-              onInput={() => setSaved(false)}
-              onChange={() => void commit()}
+              onInput={(event) => {
+                setDraft(event.currentTarget.value);
+                setSaved(false);
+              }}
+              onChange={(event) => void commit(event.currentTarget.value)}
             />
             <span class="pointer-events-none absolute right-2.5 text-sm text-fg-subtle">
               {props.field.unit}
@@ -180,27 +144,30 @@ export function Settings() {
     await save({ theme });
     setThemeChoice(null);
   };
-  void refreshStatus().catch(() => undefined);
-  const timer = setInterval(() => {
+  const [memory, setMemory] = createSignal<number>();
+  const controller = new AbortController();
+  const status = async () => {
     if (document.visibilityState !== "visible") return;
-    void refreshStatus().catch(() => undefined);
-    void refresh().catch(() => undefined);
-  }, 10000);
-  onCleanup(() => clearInterval(timer));
+    const reply = await call("server status", {}, controller.signal);
+    if (reply.ok) setMemory(reply.data.rssBytes);
+  };
+  void status();
+  const timer = setInterval(status, 10000);
+  onCleanup(() => {
+    controller.abort();
+    clearInterval(timer);
+  });
   const stop = async () => {
     setStopping(true);
-    try {
-      await operate({ action: "stopServer" });
-      lock("stopped");
-    } catch (cause) {
-      setStopping(false);
-      toast(failure(cause), { tone: "danger" });
-    }
+    const reply = await call("server stop", {});
+    if (reply.ok) return lock("stopped");
+    setStopping(false);
+    toast(reply.error.message, { tone: "danger" });
   };
   return (
     <Page>
       <PageHeader title="Settings" />
-      <Show when={data.config?.settings}>
+      <Show when={overview()?.settings}>
         {(settings) => (
           <Panel class="max-w-2xl" aria-label="Settings">
             {fields.map((field, index) => (
@@ -221,7 +188,7 @@ export function Settings() {
             <PanelRow class={enter(fields.length + 1)}>
               <span class="flex items-baseline gap-2">
                 Server
-                <Show when={data.status?.rssBytes}>
+                <Show when={memory()}>
                   {(rss) => (
                     <span class="font-mono text-[0.8rem] text-fg-subtle">{megabytes(rss())}</span>
                   )}

@@ -23,10 +23,13 @@ only published package, `@abijith-suresh/runnel`. Its internal modules live unde
 
 | Path | What it is |
 | --- | --- |
-| `src/core/` | Provider-independent target selection. Biome rejects provider imports here. |
-| `src/providers/mongodb/` | MongoDB connection parsing and server-owned client pools. |
-| `src/` | Catalog, background server, script worker, manager and the `runnel` executable. |
-| `ui/` | The browser UI, built on `@runnel/ui` and bundled by Vite into `dist/ui`. The kit is compiled in; the package never imports it. |
+| `src/protocol.ts` | The contract between the server and its clients: operations, results, limits and error codes. |
+| `src/client/` | The `runnel` executable. It parses arguments, starts the server when needed and prints replies. Biome keeps Effect, providers and server code out, because every import here costs startup time. |
+| `src/server/` | The background server: operations, catalog, credentials, history, database clients, scripts, and the socket and browser endpoints. |
+| `src/providers/` | The provider interface and the MongoDB provider, including the process that runs scripts. |
+| `src/shared/` | Files, framing and paths used on both sides. |
+| `ui/` | The browser UI, built on `@runnel/ui`. |
+| `scripts/build.mjs` | Bundles the client, the server, the script process and the UI into `dist`, and collects third-party licences. |
 
 `apps/site` is `@runnel/site`, the private marketing site: one static Astro page with
 no client framework, styled with the kit's tokens, Tailwind v4 and Geist. The root
@@ -45,51 +48,59 @@ build from. It is never published on its own:
 | `src/components/` | Solid 2 components on Kobalte 2. |
 | `gallery/` | Every component in both themes: `npm run gallery -w packages/ui`. |
 
-One background server process owns every database client and serves both the
-CLI (over local IPC) and the UI (over loopback HTTP). Scripts run in a separate
-supervised process. MongoDB gets one client per registered connection, shared
-by its databases, and native driver objects never leave the server side; only
-JSON crosses IPC. The catalog (schema version 3) holds environments,
-connections, credential references and cached database lists, never
-credentials.
+One background server process owns the catalog, credentials, history and every
+database client. The terminal reaches it over a private Unix socket or Windows
+named pipe, one JSON line each way; the browser reaches the same operations over
+loopback HTTP. To add an operation, declare it in `protocol.ts` and implement it
+in `server/operations.ts`, which also says whether the browser may call it.
 
-Use `.js` import specifiers for relative ESM imports. Effect v4 is the effect
-system: model fallible work with typed Effects and resource scopes. The official
-MongoDB driver stays inside the provider and the worker.
+- **One server per catalog.** The server holds an exclusive SQLite lock in
+  `<home>/server/lock` for its lifetime. The operating system frees it on a crash,
+  so there are no stale locks. `server.json` holds the endpoint and a token.
+- **Upgrades.** A client that finds a server from another build stops it and starts
+  its own. Nothing that was already sent is ever sent again.
+- **Clients.** One MongoDB client per credential, shared by concurrent operations
+  and closed when idle. Rotation stores a new credential, so it gets a new client.
+- **Scripts.** Each run forks one process. It receives a credential reference,
+  never a connection string, and reports its database sessions so the server can
+  end them when the process is gone.
+
+Effect is the server's effect system: model fallible work with typed Effects and
+resource scopes. Use `.ts` import specifiers. The MongoDB driver stays inside its
+provider, and only JSON leaves it. `@napi-rs/keyring` is the only runtime
+dependency because it is native; everything else is bundled.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `npm run verify` | Format check, lint, one build, typecheck, tests, then one installed-tarball check |
-| `npm run build` | Builds the CLI (TypeScript and the bundled UI) |
-| `npm run typecheck` | Typechecks source, tests and UI without emitting; build first |
-| `npm test` | Runs CLI behavior tests against `dist`; build first |
-| `npm run test:scripts` | Tests the repository scripts |
-| `npm run pack:check` | Packs the CLI, installs the tarball in a temporary consumer and runs installed checks; build first |
+| `npm run build` | Builds the CLI and the UI kit gallery |
+| `npm run typecheck` | Typechecks source, tests and UI without emitting |
+| `npm test` | Runs the test suite against `dist`; build first |
+| `npm run pack:check` | Packs the CLI, installs the tarball globally in a temporary prefix and runs the suite against it; build first |
 | `npm run lint`, `format`, `format:check` | Biome |
-| `npm run clean` | Removes build output and TypeScript caches |
-| `npm run test:ui` | Installed manager in Chromium; run `npm exec -- playwright install chromium` once |
-| `npm run install:local -- /absolute/new-directory` | Builds and installs the CLI tarball into a new directory |
+| `npm run clean` | Removes build output |
+| `npm run test:ui` | The browser UI in Chromium; run `npm exec -- playwright install chromium` once |
+| `npm run measure` | Startup, server memory and package size; build first |
+| `npm run install:local` | Builds and links this checkout as the global `runnel` |
 | `npm run dev -w @runnel/site` | Serves the site locally with reload |
 | `npm run build -w @runnel/site`, `check -w @runnel/site` | Builds the site into `apps/site/dist`; `astro check` for types |
 | `npm run page-check -w @runnel/site` | After a site build: loads it in Chromium, fails on off-site requests, overflow or clipped commands, writes screenshots |
-| `npm run screenshots -w @runnel/site` | Builds and installs the CLI, drives its manager with synthetic data and refreshes the site's UI screenshots (WebP) |
+| `npm run screenshots -w @runnel/site` | Drives the built UI with synthetic data and refreshes the site's UI screenshots (WebP) |
 | `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry |
-| `npm run check:mongodb` | Optional installed check against a loopback test MongoDB (`RUNNEL_TEST_MONGODB_PORT`) |
-| `npm run check:mongodb-auth` | Optional authenticated MongoDB check using rootless Podman |
+| `npm run check:mongodb` | Optional check against an authenticated MongoDB in rootless Podman |
 
 `verify` needs no database or credentials and never publishes or installs
-anything globally. Run repository scripts through npm so they get npm's entry
-point. Locally, `verify`, `test`, `pack:check` and `test:ui` share a per-user
-lock and local test/typecheck parallelism is capped at 4; set
-`RUNNEL_NO_TEST_LOCK=1` to bypass the lock (`CI` always skips both). Keep
+anything globally. Locally, `verify`, `test`, `pack:check` and `test:ui` take
+turns across worktrees; set `RUNNEL_NO_TEST_LOCK=1` to skip that. Keep
 credentials, real URIs, returned documents, catalogs and histories out of the
 repository.
 
-Keep detailed cases with the module they test. CLI and packaging checks should
-prove commands are wired and shipped, not repeat the unit matrix. Add a
-regression test when the suite does not already cover a failure.
+Tests run the built package the way people do. `test/harness.mts` gives each test
+a private copy of the package, its own `RUNNEL_HOME` and a stand-in credential
+store; `test/mongod.mts` is a stand-in database that speaks MongoDB's wire
+protocol. Add a regression test when the suite does not already cover a failure.
 
 ## Branches and pull requests
 
@@ -113,7 +124,7 @@ layout, pinned to a release commit:
   `ci.yml` itself).
 - When it did, `cli-quality` (the shared npm quality workflow running `verify`),
   `cli-windows` (native Windows build, tests, installed-tarball check and native
-  credentials), `cli-browser` (installed manager in Chromium on Linux), and
+  credentials), `cli-browser` (the UI in Chromium on Linux), and
   `cli-minimum-runtime` (dev-built tarball installed and checked with Node
   24.19.0 and npm 11) run.
 - `cli` passes when those jobs succeeded, or were skipped because the CLI did not
@@ -240,52 +251,19 @@ Trusted publishing needs GitHub-hosted runners, npm 11.5.1 or newer, and a
 
 ## Local testing
 
-Install a local build into a new directory whose parent exists. The installer
-packs the CLI, installs the tarball there, keeps the tarball and lockfile so the
-install can be rebuilt offline, and checks `runnel --version`.
-
-```sh
-runnel_install="$HOME/.local/share/runnel-local"
-npm run install:local -- "$runnel_install"
-export PATH="$runnel_install/node_modules/.bin:$PATH"
-runnel --version
-```
-
-The installer refuses existing paths and removes only the directory it created
-if it fails. Windows install paths cannot contain `&`, `%`, `^`, `!` or control
-characters, because npm's `.cmd` launcher cannot handle them.
-
-To use the compiled CLI directly, run `npm run build` and then
-`node apps/cli/dist/cli.js`. After rebuilding, run `runnel server stop` so the
-server reloads.
+`npm run install:local` links this checkout as the global `runnel`. After a
+rebuild, the next command replaces the running server. To go back to the
+published version, install it again.
 
 Registering a connection needs native credential storage (see the
-[CLI reference](apps/cli/skills/runnel/references/cli.md#setting-up-connections)). Set an absolute
-private `RUNNEL_HOME` for an isolated catalog, and run `runnel server stop`
-before changing it.
+[CLI reference](apps/cli/skills/runnel/references/cli.md#setting-up-connections)).
+Set an absolute `RUNNEL_HOME` for an isolated catalog; each one gets its own
+server.
 
-`RUNNEL_TEST_MONGODB_PORT=<port> npm run check:mongodb` installs the tarball in a
-temporary consumer and runs it against a local test MongoDB that allows synthetic
-databases. It creates random `runnel_check_` databases, synthetic credentials and
-a private catalog, then removes them. On WSL, run MongoDB Community in rootless
-Podman bound to IPv4 loopback.
-
-`npm run check:mongodb-auth` starts its own authenticated MongoDB in rootless
-Podman (`docker.io/mongodb/mongodb-community-server:8.0-ubuntu2204`) and checks
-permitted reads, denied writes, BSON precision, truncation, credential rotation,
-pool refresh, recovery and history redaction. It needs Podman and unlocked
-native credential storage, and cleans up after itself. Abrupt termination of
-either check can leave synthetic fixtures behind.
-
-## What the installed checks cover
-
-`pack:check` installs the packed tarball outside the repository and runs the
-installed setup, manager HTTP and server lifecycle fixtures. They use
-synthetic credential storage and replace MongoDB client I/O, so they never touch
-your vault or a database. On Windows they go through the npm `.cmd` launcher.
-`test:ui` drives the installed manager in Chromium and prints process, memory
-and latency measurements for that runner. None of this proves live MongoDB,
-real vault availability or interactive Ctrl+C behavior on a managed laptop.
+`npm run check:mongodb` starts its own MongoDB in rootless Podman
+(`docker.io/mongodb/mongodb-community-server:8.0-ubuntu2204`) and checks permitted
+and denied access, exact integers, credential rotation, a transaction and a
+cancelled query. It uses the stand-in credential store and removes its container.
 
 ## Documentation
 

@@ -5,14 +5,6 @@
   "type": "module",
   "license": "MIT",
   "author": "abijith-suresh",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
-  },
   "files": [
     "dist",
     "skills",
@@ -35,17 +27,13 @@
     "url": "https://github.com/abijith-suresh/runnel/issues"
   },
   "scripts": {
-    "build": "node ../../scripts/tsc.mjs --build && vite build --config ui/vite.config.ts",
-    "typecheck": "node ../../scripts/tsc.mjs --project tsconfig.typecheck.json && node ../../scripts/tsc.mjs --project tsconfig.test.json && node ../../scripts/tsc.mjs --project ui/tsconfig.json",
-    "test": "node --test --test-concurrency=1 test/*.test.mts",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --checkers 4 --project tsconfig.json && tsc --checkers 4 --project ui/tsconfig.json",
+    "test": "node --test --test-concurrency=4 test/*.test.mts",
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@napi-rs/keyring": "2.1.2",
-    "effect": "4.2.1",
-    "mongodb": "7.10.0",
-    "mongodb-connection-string-url": "7.0.3",
-    "proper-lockfile": "4.1.2"
+    "@napi-rs/keyring": "2.1.2"
   },
   "bin": {
     "runnel": "dist/cli.js"
@@ -55,7 +43,10 @@
     "@solidjs/vite-plugin": "3.0.1",
     "@solidjs/web": "2.0.5",
     "@tailwindcss/vite": "4.3.5",
-    "@types/proper-lockfile": "4.1.4",
+    "effect": "4.2.1",
+    "mongodb": "7.10.0",
+    "mongodb-connection-string-url": "7.0.3",
+    "rolldown": "1.4.0",
     "solid-js": "2.0.5",
     "tailwindcss": "4.3.5",
     "vite": "8.4.2"

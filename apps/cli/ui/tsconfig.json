@@ -6,6 +6,7 @@
     "jsx": "preserve",
     "jsxImportSource": "@solidjs/web",
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     // The kit passes optional props straight through to Kobalte.
     "exactOptionalPropertyTypes": false,
     "types": ["vite/client"],

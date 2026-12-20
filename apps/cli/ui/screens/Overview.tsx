@@ -15,7 +15,7 @@ import {
   TR,
 } from "@runnel/ui";
 import { createMemo, For, Show } from "solid-js";
-import { type Connection, data, type Environment } from "../api";
+import { type Connection, type Environment, environments } from "../api";
 import { setDialog } from "../dialogs";
 import { connectionStatus, enter, key, providerLabel, runTest, statusLabel, step } from "../model";
 import { href } from "../router";
@@ -30,7 +30,6 @@ function AddButton() {
 }
 
 export function Overview() {
-  const environments = () => data.config?.environments ?? [];
   // Rows stagger in top to bottom across environments: each header, then its connections.
   const order = createMemo(() => {
     const steps = new Map<string, number>();
@@ -104,13 +103,13 @@ function EnvGroup(props: { env: Environment; order: Map<string, number> }) {
             items={[
               {
                 label: "Rename environment",
-                onSelect: () => setDialog({ kind: "rename-env", env: props.env.name }),
+                onSelect: () => setDialog({ kind: "rename", env: props.env.name }),
               },
               {
                 label: "Remove environment",
                 danger: true,
                 separated: true,
-                onSelect: () => setDialog({ kind: "remove-env", env: props.env.name }),
+                onSelect: () => setDialog({ kind: "remove", env: props.env.name }),
               },
             ]}
           />
@@ -199,19 +198,17 @@ function ConnectionRow(props: { env: string; conn: Connection; step: number | un
             {
               label: "Test",
               disabled: status() === "pending",
-              onSelect: () => void runTest(props.env, props.conn.name),
+              onSelect: () => void runTest({ env: props.env, connection: props.conn.name }),
             },
             {
               label: "Rename",
-              onSelect: () =>
-                setDialog({ kind: "rename-conn", env: props.env, conn: props.conn.name }),
+              onSelect: () => setDialog({ kind: "rename", env: props.env, conn: props.conn.name }),
             },
             {
               label: "Remove",
               danger: true,
               separated: true,
-              onSelect: () =>
-                setDialog({ kind: "remove-conn", env: props.env, conn: props.conn.name }),
+              onSelect: () => setDialog({ kind: "remove", env: props.env, conn: props.conn.name }),
             },
           ]}
         />
