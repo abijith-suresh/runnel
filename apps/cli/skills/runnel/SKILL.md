@@ -201,9 +201,9 @@ it. The clock starts when the command does. At the deadline Runnel aborts
 `ScriptTimedOut`. Ctrl+C or a dropped CLI cancels the same way.
 
 Every run gets its own process. Runnel resolves the script's path from your
-current directory and resolves its imports from the script's own directory.
-The script runs as the user's OS account with the database user's
-permissions.
+current directory, then runs it in the script's own directory. Imports and
+relative file paths resolve from there. The script runs as the user's OS
+account with the database user's permissions.
 
 ## Errors
 

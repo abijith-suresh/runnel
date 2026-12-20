@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ERRORS, type OperationName, type Reply, RunnelError } from "../protocol.ts";
 import { version } from "../shared/runtime.ts";
-import { call } from "./connect.ts";
+import { call, system32 } from "./connect.ts";
 import { exportDocuments } from "./export.ts";
 import { prompt, readInput } from "./input.ts";
 
@@ -292,7 +292,11 @@ function value(key: string, text: string) {
 async function openBrowser(url: string) {
   const { spawn } = await import("node:child_process");
   const windows = process.platform === "win32";
-  const command = windows ? "rundll32.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+  const command = windows
+    ? system32("rundll32.exe")
+    : process.platform === "darwin"
+      ? "open"
+      : "xdg-open";
   const child = spawn(command, windows ? ["url.dll,FileProtocolHandler", url] : [url], {
     stdio: "ignore",
     windowsHide: true,

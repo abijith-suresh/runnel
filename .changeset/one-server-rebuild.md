@@ -12,4 +12,7 @@ Existing catalogs and credentials keep working. If you used an earlier dev build
 - `runnel ls --refresh` succeeds when some connections can't be reached and reports each one under `refreshError`.
 - `runnel ui` prints only the link.
 - Several error codes have new names, such as `CredentialNotFound`, `ResultInexact` and `OutcomeUnknown`. `runnel guide errors` lists them all.
+- Scripts run in their own directory, so relative file paths resolve next to the script. Before, they ran wherever the server had first started.
+- Commands run from PowerShell no longer hang when they start the server and their output is piped.
+- `runnel server stop` no longer waits up to ten seconds for a stalled browser connection.
 - History moved to `history.jsonl` and starts empty.

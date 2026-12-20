@@ -1,4 +1,5 @@
 import { fork } from "node:child_process";
+import { dirname } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
@@ -45,6 +46,7 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
     const child = yield* Effect.try({
       try: () =>
         fork(entry, [String(process.pid)], {
+          cwd: dirname(input.path),
           stdio: ["ignore", "ignore", "ignore", "ipc"],
           execArgv: [],
           windowsHide: true,

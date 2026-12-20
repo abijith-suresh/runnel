@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
+import { join, parse } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   type Data,
@@ -13,6 +14,24 @@ import {
 import { readText } from "../shared/files.ts";
 import { readFrame } from "../shared/frame.ts";
 import { build, readRecord, runtime, serverFile } from "../shared/runtime.ts";
+
+const windows = process.platform === "win32";
+
+/** Windows looks for a bare program name in the current directory first, so name system tools fully. */
+export function system32(...path: string[]) {
+  const { SystemRoot = "C:\\Windows" } = process.env;
+  return join(SystemRoot, "System32", ...path);
+}
+
+// A command run from PowerShell gets a spare copy of the caller's output pipe, and Node passes such
+// handles on to its children. A server holding one keeps the caller waiting after the command ends.
+// Start-Process without redirection passes no handles. The launcher reports an early server exit;
+// call() ends the launcher as soon as it has its answer.
+const WINDOWS_START = [
+  "$server = Start-Process -PassThru -WindowStyle Hidden -FilePath $env:RUNNEL_NODE -ArgumentList $env:RUNNEL_SERVER",
+  "$null = $server.Handle", // Without this, ExitCode stays empty.
+  "if ($server.WaitForExit(15000)) { exit $server.ExitCode }",
+].join("; ");
 
 async function start(home: string) {
   const { spawn } = await import("node:child_process");
@@ -53,16 +72,24 @@ async function start(home: string) {
   ]);
   for (const [key, value] of Object.entries(process.env))
     if (allowed.has(key.toUpperCase())) env[key] = value;
-  const child = spawn(
-    process.execPath,
-    ["--optimize-for-size", "--max-semi-space-size=1", "--jitless", serverFile],
-    {
-      env,
-      stdio: "ignore",
-      detached: true,
-      windowsHide: true,
-    }
-  );
+  const args = ["--optimize-for-size", "--max-semi-space-size=1", "--jitless", serverFile];
+  // The server outlives this command. It must not keep the caller's directory in use.
+  const cwd = parse(process.execPath).root;
+  const options = { cwd, stdio: "ignore", windowsHide: true } as const;
+  const child = windows
+    ? spawn(
+        system32("WindowsPowerShell", "v1.0", "powershell.exe"),
+        ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_START],
+        {
+          ...options,
+          env: {
+            ...env,
+            RUNNEL_NODE: process.execPath,
+            RUNNEL_SERVER: args.map((arg) => `"${arg}"`).join(" "),
+          },
+        }
+      )
+    : spawn(process.execPath, args, { ...options, env, detached: true });
   child.once("error", () => {});
   child.unref();
   return child;
@@ -102,31 +129,36 @@ export async function call(operation: OperationName, input: unknown): Promise<Re
   const deadline = Date.now() + 15000;
   let child: ChildProcess | undefined;
   let busy: Reply<unknown> | undefined;
-  do {
-    const record = readRecord(paths);
-    if (record) {
-      const upgrade = !control && record.build !== build;
-      // Losing the upgrade stop reply is safe. The user's request has not been sent.
-      const reply = upgrade
-        ? await exchange(record, "server stop", { whenIdle: true }).catch(() => undefined)
-        : await exchange(record, operation, input);
-      if (
-        reply &&
-        !upgrade &&
-        (reply.ok || (reply.error.code !== "Unauthorized" && reply.error.code !== "ServerStopping"))
-      )
-        return reply;
-      busy = upgrade && !reply?.ok && reply?.error.code === "Busy" ? reply : undefined;
-      if (reply) {
-        await delay(25);
-        continue;
+  try {
+    do {
+      const record = readRecord(paths);
+      if (record) {
+        const upgrade = !control && record.build !== build;
+        // Losing the upgrade stop reply is safe. The user's request has not been sent.
+        const reply = upgrade
+          ? await exchange(record, "server stop", { whenIdle: true }).catch(() => undefined)
+          : await exchange(record, operation, input);
+        if (
+          reply &&
+          !upgrade &&
+          (reply.ok ||
+            (reply.error.code !== "Unauthorized" && reply.error.code !== "ServerStopping"))
+        )
+          return reply;
+        busy = upgrade && !reply?.ok && reply?.error.code === "Busy" ? reply : undefined;
+        if (reply) {
+          await delay(25);
+          continue;
+        }
       }
-    }
-    if (control) return { ok: true, data: { running: false } };
-    if (child?.exitCode || child?.signalCode) break;
-    if (!child || child.exitCode === 0) child = await start(paths.home);
-    await delay(20);
-  } while (Date.now() < deadline);
+      if (control) return { ok: true, data: { running: false } };
+      if (child?.exitCode || child?.signalCode) break;
+      if (!child || child.exitCode === 0) child = await start(paths.home);
+      await delay(20);
+    } while (Date.now() < deadline);
+  } finally {
+    if (windows) child?.kill();
+  }
   if (busy) return busy;
   let message: string = ERRORS.ServerUnavailable;
   try {

@@ -24,7 +24,9 @@ test("one script can connect, commit a transaction and return native BSON", asyn
   const f = await fixture(t);
   f.script(`
     import assert from 'node:assert/strict';
+    import { existsSync } from 'node:fs';
     export default async ({db,bson,connect,args,signal})=>{
+      assert(existsSync('entry #%.mjs'));
       const [a,b]=await Promise.all([connect({db:"reports"}),connect({db:"shop"})]);
       assert(a.client===b.client && b.client===db.client);
       const items=db.collection("items");
