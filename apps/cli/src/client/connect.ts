@@ -26,11 +26,14 @@ export function system32(...path: string[]) {
 // A command run from PowerShell gets a spare copy of the caller's output pipe, and Node passes such
 // handles on to its children. A server holding one keeps the caller waiting after the command ends.
 // Start-Process without redirection passes no handles. The launcher reports an early server exit;
-// call() ends the launcher as soon as it has its answer.
+// call() ends the launcher as soon as it has its answer. Commands carry their module name because
+// PowerShell otherwise searches every installed module, which can take over ten seconds. Only
+// cmdlets are used, since locked-down machines refuse .NET method calls.
 const WINDOWS_START = [
-  "$server = Start-Process -PassThru -WindowStyle Hidden -FilePath $env:RUNNEL_NODE -ArgumentList $env:RUNNEL_SERVER",
+  "$server = Microsoft.PowerShell.Management\\Start-Process -PassThru -WindowStyle Hidden -FilePath $env:RUNNEL_NODE -ArgumentList $env:RUNNEL_SERVER",
   "$null = $server.Handle", // Without this, ExitCode stays empty.
-  "if ($server.WaitForExit(15000)) { exit $server.ExitCode }",
+  "Microsoft.PowerShell.Management\\Wait-Process -InputObject $server -Timeout 15",
+  "exit $server.ExitCode",
 ].join("; ");
 
 async function start(home: string) {
