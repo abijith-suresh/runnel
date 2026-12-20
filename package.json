@@ -18,7 +18,7 @@
     "format": "biome format --write .",
     "format:check": "biome format .",
     "test": "node scripts/check-lock.mjs npm run test --workspaces --if-present",
-    "test:scripts": "node scripts/node-test.mjs scripts/*.test.mjs",
+    "test:scripts": "node --test --test-concurrency=4 scripts/*.test.mjs",
     "pack:check": "node scripts/check-lock.mjs node scripts/pack-check.mjs",
     "verify": "node scripts/check-lock.mjs npm run verify:steps",
     "verify:steps": "npm run format:check && npm run lint && npm run build && npm run typecheck && npm run test:scripts && npm run test && npm run pack:check",

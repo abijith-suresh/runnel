@@ -44,21 +44,24 @@
   },
   "overrides": [
     {
-      "includes": ["apps/cli/src/core/**"],
+      "includes": ["apps/cli/src/client/**", "apps/cli/src/shared/**", "apps/cli/src/protocol.ts"],
       "linter": {
         "rules": {
           "style": {
             "noRestrictedImports": {
               "level": "error",
               "options": {
-                "paths": {
-                  "mongodb": "Core must not import a concrete provider.",
-                  "mongodb-connection-string-url": "Core must not import a concrete provider."
-                },
                 "patterns": [
                   {
-                    "group": ["**/providers/**"],
-                    "message": "Core must not import a concrete provider."
+                    "group": [
+                      "effect",
+                      "effect/**",
+                      "mongodb",
+                      "mongodb/**",
+                      "**/providers/**",
+                      "**/server/**"
+                    ],
+                    "message": "Keep the CLI client independent of the server and database providers."
                   }
                 ]
               }

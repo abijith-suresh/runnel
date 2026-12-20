@@ -28,8 +28,8 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "typecheck": "node ../../scripts/tsc.mjs --project tsconfig.json && node ../../scripts/tsc.mjs --project ui/tsconfig.json",
-    "test": "node --test --test-concurrency=1 test/*.test.mts",
+    "typecheck": "tsc --checkers 4 --project tsconfig.json && tsc --checkers 4 --project ui/tsconfig.json",
+    "test": "node --test --test-concurrency=4 test/*.test.mts",
     "prepack": "npm run build"
   },
   "dependencies": {
