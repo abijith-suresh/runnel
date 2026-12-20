@@ -1,6 +1,7 @@
 import {
   Button,
   ButtonLink,
+  cn,
   EmptyState,
   Icon,
   ListIndicator,
@@ -55,6 +56,7 @@ const split = (value: string | null) => {
 function cancel() {
   pending()?.abort();
   setPending(undefined);
+  setResult(null);
 }
 
 async function load<T>(
@@ -66,14 +68,16 @@ async function load<T>(
   const { signal } = controller;
   setPending(controller);
   const started = performance.now();
-  setResult(null);
   setError(null);
   const reply = await work(signal);
-  await settle(started);
+  if (!result()) await settle(started);
   if (signal.aborted) return;
   setPending(undefined);
   if (reply.ok) apply(reply.data);
-  else setError(reply.error);
+  else {
+    setResult(null);
+    setError(reply.error);
+  }
 }
 
 export function clearBrowse(env?: string, connection?: string) {
@@ -104,7 +108,6 @@ function chooseDatabase(value: string | null) {
   setDb(value);
   setCollections(null);
   setCollection(null);
-  setResult(null);
   setError(null);
   if (!value) return;
   const t = split(target());
@@ -116,6 +119,7 @@ function chooseDatabase(value: string | null) {
 }
 
 function chooseCollection(name: string) {
+  if (collection() !== name || mode() !== "find") setResult(null);
   setCollection(name);
   setFilter("");
   setSort("");
@@ -684,7 +688,12 @@ export function Browse() {
                 </Show>
               </nav>
             </div>
-            <div class="flex min-w-0 flex-col">
+            <div
+              class={cn(
+                "flex min-w-0 flex-col transition-opacity duration-(--rn-duration-base)",
+                busy() && result() && "opacity-60 delay-200"
+              )}
+            >
               <Show
                 when={collection()}
                 fallback={
