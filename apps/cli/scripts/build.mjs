@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "rolldown";
 import { build as buildUi } from "vite";
@@ -17,11 +17,17 @@ const packages = new Set();
 const collectPackages = {
   name: "collect-packages",
   generateBundle(_options, bundle) {
-    for (const chunk of Object.values(bundle))
-      for (const id of chunk.moduleIds ?? []) {
+    for (const chunk of Object.values(bundle)) {
+      // Vite lists fonts as assets relative to the UI root, outside the JS module graph.
+      const ids =
+        chunk.type === "asset"
+          ? chunk.originalFileNames.map((file) => resolve(root, "ui", file))
+          : chunk.moduleIds;
+      for (const id of ids) {
         const directory = /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/.exec(id)?.[0];
         if (directory) packages.add(directory);
       }
+    }
   },
 };
 
@@ -53,7 +59,14 @@ await buildUi({
 const licenses = [...packages]
   .map((directory) => {
     const { name, version } = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
-    const file = ["LICENSE", "LICENSE.md", "LICENSE.txt", "license", "LICENSE-MIT"]
+    const file = [
+      "LICENSE",
+      "LICENSE.md",
+      "LICENSE.txt",
+      "license",
+      "LICENSE-MIT",
+      "LICENSE-MIT.txt",
+    ]
       .map((candidate) => join(directory, candidate))
       .find(existsSync);
     if (!file) throw new Error(`${name} ships no license file.`);
