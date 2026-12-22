@@ -68,6 +68,14 @@ test("concurrent writes, renames and removals preserve references and keep crede
   assert.equal(cleanup.stderr, warning.message);
   assert.deepEqual(await h.ok("connection", "list"), { environments: [] });
   await h.ok("server", "stop");
+  // Its lock files go with the process, a moment after the answer.
+  await until(() => {
+    try {
+      return !process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+  });
   const output = JSON.stringify([
     results,
     collision,
