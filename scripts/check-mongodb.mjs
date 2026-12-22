@@ -91,8 +91,8 @@ test("authenticated MongoDB replica set", async (t) => {
     assert.equal(reply.warning, undefined);
     return reply;
   }
-  await register("add", "read");
-  assert((await cli("connection", "test", "app", "-e", "work")).ok);
+  await register("connection add", "read");
+  assert.deepEqual((await cli("databases")).data.databases, ["shop"]);
   const orders = ["orders", "-d", "shop"];
   assert.equal((await cli("count", ...orders)).data.count, 2);
   const found = (await cli("find", ...orders, "--limit", "1")).data;
@@ -104,7 +104,7 @@ test("authenticated MongoDB replica set", async (t) => {
   assert.equal(denied.error.code, "PermissionDenied");
   assert.equal(await db.collection("copies").countDocuments(), 0);
 
-  await register("connection rotate", "readWrite");
+  await register("connection replace", "readWrite");
   check(readFileSync(h.file("catalog.json"), "utf8"));
   const path = h.file("transaction.mjs");
   writeFileSync(

@@ -24,7 +24,7 @@ const sizes: Record<ButtonSize, string> = {
   "icon-sm": "size-control-sm [--rn-press-scale:0.92]",
 };
 
-/** Class names for a button look, for elements that are not <button> (links, triggers). */
+/** Class names for a button look, for elements that are not a Button, such as a menu trigger. */
 export function buttonClass(variant: ButtonVariant = "secondary", size: ButtonSize = "md") {
   return cn(base, variants[variant], sizes[size]);
 }
@@ -43,15 +43,4 @@ export function Button(props: ButtonProps) {
       {...rest}
     />
   );
-}
-
-export interface ButtonLinkProps extends JSX.AnchorHTMLAttributes<HTMLAnchorElement> {
-  variant?: ButtonVariant;
-  size?: ButtonSize;
-}
-
-/** A link that looks like a button, for navigation. */
-export function ButtonLink(props: ButtonLinkProps) {
-  const rest = omit(props, "variant", "size", "class");
-  return <a class={cn(buttonClass(props.variant, props.size), props.class)} {...rest} />;
 }

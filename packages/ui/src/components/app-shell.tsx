@@ -44,14 +44,14 @@ export interface AppShellProps {
   /** Usually <Wordmark />. */
   brand: JSX.Element;
   nav: NavItem[];
-  /** Controls pinned to the bottom of the sidebar, such as a theme switch. */
-  actions?: JSX.Element;
+  /** Pinned to the bottom of the sidebar, such as the version. Hidden in the rail. */
+  footer?: JSX.Element;
   children: JSX.Element;
 }
 
 /**
- * Links are keyed by address, so a new nav array (the current page changed) updates them in
- * place: keyboard focus stays on the link that was followed, and the indicator slides. In the
+ * Links are keyed by label, so a new nav array (the current page or an address changed) updates
+ * them in place: keyboard focus stays on the link that was followed, and the indicator slides. In the
  * collapsed rail a link shows only its icon; the label stays as its accessible name and its
  * tooltip.
  */
@@ -59,7 +59,7 @@ function NavList(props: { items: NavItem[]; collapsed?: boolean; onNavigate?: ()
   return (
     <nav aria-label="Main" class="relative flex flex-col gap-px px-2">
       <ListIndicator index={props.items.findIndex((item) => item.current)} class="inset-x-2" />
-      <For each={props.items} keyed={(item) => item.href}>
+      <For each={props.items} keyed={(item) => item.label}>
         {(item) => (
           <a
             href={item().href}
@@ -97,9 +97,9 @@ function SidebarBody(
       <div class="flex-1 overflow-y-auto py-2">
         <NavList items={props.nav} collapsed={props.collapsed} onNavigate={props.onNavigate} />
       </div>
-      <Show when={props.actions && !props.collapsed}>
-        <div class="flex shrink-0 items-center gap-2 border-t border-line px-4 py-3">
-          {props.actions}
+      <Show when={props.footer && !props.collapsed}>
+        <div class="shrink-0 px-4 py-3 text-xs whitespace-nowrap text-fg-subtle">
+          {props.footer}
         </div>
       </Show>
     </>
@@ -108,7 +108,7 @@ function SidebarBody(
 
 /**
  * Full-width page frame. From the md breakpoint up: a sidebar with the brand, the main
- * navigation and an actions slot, next to the page. Its button collapses it to an icon rail
+ * navigation and a footer slot, next to the page. Its button collapses it to an icon rail
  * for more room and expands it again; the choice lasts while the shell is mounted. Below md:
  * a top bar whose menu button opens the same sidebar as a drawer.
  */
@@ -124,12 +124,14 @@ export function AppShell(props: AppShellProps) {
           : "md:grid-cols-[var(--rn-sidebar)_minmax(0,1fr)]"
       )}
     >
-      <a
-        href="#main"
-        class="sr-only z-50 rounded-md bg-primary px-3 py-1.5 text-primary-fg focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+      {/* A button, because the app keeps its place in the hash that a link to #main would replace. */}
+      <button
+        type="button"
+        onClick={() => document.getElementById("main")?.focus()}
+        class="sr-only z-50 cursor-pointer rounded-md bg-primary px-3 py-1.5 text-primary-fg focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
       >
         Skip to content
-      </a>
+      </button>
 
       <aside
         id="sidebar"
@@ -180,48 +182,15 @@ export function AppShell(props: AppShellProps) {
   );
 }
 
-export interface PageProps {
-  children: JSX.Element;
-  class?: string;
-}
-
 /** Page content with the shell's gutters. Full width. */
-export function Page(props: PageProps) {
-  return (
-    <div class={cn("flex flex-col gap-6 px-4 py-6 sm:px-6", props.class)}>{props.children}</div>
-  );
+export function Page(props: { children: JSX.Element }) {
+  return <div class="flex flex-col gap-6 px-4 py-6 sm:px-6">{props.children}</div>;
 }
 
-export interface PageHeaderProps {
-  title: JSX.Element;
-  /** A line above the title, such as a breadcrumb. */
-  eyebrow?: JSX.Element;
-  /** A line under the title, such as provider and host. */
-  meta?: JSX.Element;
-  actions?: JSX.Element;
-  /** Render the title in monospace (names). */
-  mono?: boolean;
-}
-
-export function PageHeader(props: PageHeaderProps) {
+export function PageHeader(props: { title: string; actions?: JSX.Element }) {
   return (
-    <header class="flex min-h-control flex-wrap items-end justify-between gap-x-6 gap-y-3">
-      <div class="flex min-w-0 flex-col gap-1">
-        <Show when={props.eyebrow}>
-          <div class="text-sm text-fg-subtle">{props.eyebrow}</div>
-        </Show>
-        <h1
-          class={cn(
-            "truncate text-xl font-semibold tracking-tight text-fg",
-            props.mono && "font-mono tracking-normal"
-          )}
-        >
-          {props.title}
-        </h1>
-        <Show when={props.meta}>
-          <div class="text-sm text-fg-muted">{props.meta}</div>
-        </Show>
-      </div>
+    <header class="flex min-h-control flex-wrap items-center justify-between gap-x-6 gap-y-3">
+      <h1 class="truncate text-xl font-semibold tracking-tight text-fg">{props.title}</h1>
       <Show when={props.actions}>
         <div class="flex items-center gap-2">{props.actions}</div>
       </Show>

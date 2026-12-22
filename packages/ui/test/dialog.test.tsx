@@ -37,6 +37,20 @@ describe("Dialog", () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
+  it("leaves the focus alone when someone was quicker than the opening", async () => {
+    render(() => <Harness />);
+    const trigger = screen.getByRole("button", { name: "Rename…" });
+    trigger.focus();
+    trigger.click();
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    cancel.focus();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(document.activeElement).toBe(cancel);
+
+    cancel.click();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
   it("keeps Tab inside the dialog", async () => {
     const user = userEvent.setup();
     render(() => <Harness />);

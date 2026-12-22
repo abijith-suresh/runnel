@@ -1,7 +1,7 @@
 import { DropdownMenu as K } from "@kobalte/core/dropdown-menu";
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
-import { type ButtonSize, type ButtonVariant, buttonClass } from "./button";
+import { buttonClass } from "./button";
 import { cn } from "./cn";
 import { popoverClass, popoverItemClass } from "./popover";
 
@@ -10,7 +10,6 @@ export interface MenuItem {
   onSelect: () => void;
   /** Shown in red: removals and other destructive actions. */
   danger?: boolean;
-  disabled?: boolean;
   /** Start a new group above this item. */
   separated?: boolean;
 }
@@ -21,28 +20,29 @@ export interface DropdownMenuProps {
   trigger: JSX.Element;
   /** Accessible name for icon-only triggers. */
   "aria-label"?: string;
-  variant?: ButtonVariant;
-  size?: ButtonSize;
-  placement?: "bottom-start" | "bottom-end";
-  class?: string;
 }
 
 /** A button that opens a list of actions. Arrow keys move, Enter selects, Escape closes. */
 export function DropdownMenu(props: DropdownMenuProps) {
+  // Runs once the menu is gone and the trigger has focus again. A dialog opened any earlier
+  // loses its focus to the closing menu, and could not give it back to the trigger.
+  let selected: (() => void) | undefined;
   return (
-    <K placement={props.placement ?? "bottom-end"} gutter={4}>
+    <K placement="bottom-end" gutter={4}>
       <K.Trigger
         aria-label={props["aria-label"]}
-        class={cn(
-          buttonClass(props.variant ?? "ghost", props.size ?? "icon-sm"),
-          "data-expanded:bg-hover data-expanded:text-fg",
-          props.class
-        )}
+        class={cn(buttonClass("ghost", "icon-sm"), "data-expanded:bg-hover data-expanded:text-fg")}
       >
         {props.trigger}
       </K.Trigger>
       <K.Portal>
-        <K.Content class={popoverClass}>
+        <K.Content
+          class={popoverClass}
+          onCloseAutoFocus={() => {
+            if (selected) setTimeout(selected);
+            selected = undefined;
+          }}
+        >
           <For each={props.items}>
             {(item) => (
               <>
@@ -54,8 +54,9 @@ export function DropdownMenu(props: DropdownMenuProps) {
                     popoverItemClass,
                     item.danger ? "text-danger data-highlighted:bg-danger-soft" : "text-fg"
                   )}
-                  disabled={item.disabled}
-                  onSelect={() => item.onSelect()}
+                  onSelect={() => {
+                    selected = item.onSelect;
+                  }}
                 >
                   {item.label}
                 </K.Item>

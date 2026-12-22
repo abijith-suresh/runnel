@@ -71,7 +71,7 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const settings = yield* readCatalog.pipe(
+        let settings = yield* readCatalog.pipe(
           Effect.map((c) => c.settings),
           Effect.orElseSucceed(() => defaults)
         );
@@ -83,12 +83,12 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
         const stopping = Latch.makeUnsafe();
         let idle: NodeJS.Timeout | undefined;
         let browser: ReturnType<typeof startHttp> | undefined;
-        let sessionUntil: (() => number) | undefined;
+        let browserUntil: (() => number) | undefined;
 
         function armIdle() {
           if (!settings.idleTimeoutMs || active || stopping.isOpen()) return;
           const check = () => {
-            const left = (sessionUntil?.() ?? 0) - Date.now();
+            const left = (browserUntil?.() ?? 0) - Date.now();
             if (left > 0) idle = setTimeout(check, left);
             else void stop();
           };
@@ -103,6 +103,13 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
           }
           return drained.promise;
         }
+        const theme = () =>
+          Effect.runPromise(
+            readCatalog.pipe(
+              Effect.map((c) => c.settings.theme),
+              Effect.orElseSucceed(() => defaults.theme)
+            )
+          );
         const invoke = makeOperations(db, scripts, log, {
           status: () => ({
             running: true,
@@ -113,16 +120,20 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
           }),
           stop,
           busy: () => active > 0,
+          // The idle timer restarts with these once this operation ends.
+          configure: (next) => {
+            settings = next;
+          },
           cancel: stopping.whenOpen(Effect.fail(new RunnelError("Cancelled"))),
           async link() {
             browser ??= import("./http.ts")
-              .then((m) => m.startHttp(dispatch))
+              .then((m) => m.startHttp(dispatch, theme))
               .catch((error) => {
                 browser = undefined;
                 throw error;
               });
             const ui = await browser;
-            sessionUntil = ui.activeUntil;
+            browserUntil = ui.activeUntil;
             return ui.link();
           },
         });

@@ -1,111 +1,101 @@
-import type { StatusKind } from "@runnel/ui";
-import { createSignal, createStore, onCleanup } from "solid-js";
-import type { ConnectionName, Failure, Settings } from "../src/protocol.ts";
+import { createSignal, onCleanup } from "solid-js";
+import { ERRORS, type Failure, type Reply, type Settings } from "../src/protocol.ts";
 import { type Connection, call, environments } from "./api";
 
-export const key = (env: string, conn: string) => `${env}\u0000${conn}`;
-
-export function findConnection(env: string, conn: string) {
+export function findConnection(env?: string, conn?: string) {
   return environments()
     .find((e) => e.name === env)
     ?.connections.find((c) => c.name === conn);
 }
 
-const [tests, setTests] = createStore<Record<string, { pending?: symbol; error?: Failure }>>({});
+/**
+ * Connections are checked in the background. A check lists the databases, which the server
+ * stores, so all that is kept here is when it ran and what went wrong.
+ */
+const RECENT_MS = 5 * 60_000;
+const checked = new Map<string, { at: number; failed: boolean }>();
+const [failures, setFailures] = createSignal<Record<string, Failure>>({});
+// The host is part of the key: a new one means the connection string was replaced.
+const key = (env: string, { name, host }: Connection) => [env, name, host].join("\0");
 
-export function forgetTests(env?: string, connection?: string) {
-  setTests((t) => {
-    for (const id of Object.keys(t)) {
-      if (!env || (connection ? id === key(env, connection) : id.startsWith(key(env, ""))))
-        delete t[id];
-    }
-  });
+export const checkFailure = (env: string, connection: Connection): Failure | undefined =>
+  failures()[key(env, connection)];
+
+export function forgetChecks(env?: string, conn?: string) {
+  const prefix = [env, conn, ""].filter((name) => name !== undefined).join("\0");
+  const gone = (id: string) => id.startsWith(prefix);
+  for (const id of checked.keys()) if (gone(id)) checked.delete(id);
+  setFailures((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !gone(id))));
 }
 
-export const testError = (env: string, conn: string) => tests[key(env, conn)]?.error;
-
-export function connectionStatus(env: string, connection: Connection): StatusKind {
-  const test = tests[key(env, connection.name)];
-  if (test?.pending) return "pending";
-  if (test?.error) return "error";
-  return connection.refreshedAt ? "ok" : "idle";
+let free = 4;
+const waiting: (() => void)[] = [];
+async function takeTurn<T>(run: () => Promise<T>) {
+  if (free) free--;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
+  try {
+    return await run();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else free++;
+  }
 }
 
-export const statusLabel: Record<StatusKind, string> = {
-  ok: "OK",
-  error: "Failed",
-  pending: "Testing…",
-  idle: "Not tested",
-};
-
-export async function runTest(target: ConnectionName, signal?: AbortSignal) {
-  const id = key(target.env, target.connection);
-  const pending = Symbol();
-  setTests((t) => {
-    t[id] = { pending, error: t[id]?.error };
-  });
-  const reply = await call("connection test", target, signal);
-  setTests((t) => {
-    // A rename, rotation or newer test can invalidate this answer.
-    if (t[id]?.pending !== pending) return;
-    if (signal?.aborted) delete t[id].pending;
-    else if (reply.ok) delete t[id];
-    else t[id] = { error: reply.error };
-  });
-  return reply;
+/**
+ * Checks a connection that never was ("new"), one last checked a while ago too ("stale"), or one
+ * whose last check failed as well ("retry").
+ */
+export async function check(env: string, connection: Connection, which: "new" | "stale" | "retry") {
+  const id = key(env, connection);
+  const last = checked.get(id);
+  const recent = last && Date.now() - last.at < RECENT_MS;
+  if (last && (which === "new" || (recent && !(which === "retry" && last.failed)))) return;
+  const current = { at: Date.now(), failed: false };
+  checked.set(id, current);
+  const reply = await takeTurn(() => call("databases", { env, connection: connection.name }));
+  // A rename, removal or replacement can make this answer about something else.
+  if (checked.get(id) !== current) return;
+  current.failed = !reply.ok;
+  setFailures(({ [id]: _, ...others }) => (reply.ok ? others : { ...others, [id]: reply.error }));
 }
-
-export const providerLabel = (provider: string) => (provider === "mongodb" ? "MongoDB" : provider);
 
 const systemDatabases = new Set(["admin", "config", "local"]);
-export const userDatabases = (names: readonly string[]) =>
-  names.filter((name) => !systemDatabases.has(name));
+export const userDatabases = (connection?: Connection) =>
+  (connection?.databases ?? []).filter((name) => !systemDatabases.has(name));
 
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const reserved = new Set(["__proto__", "constructor", "prototype"]);
 
-export function nameProblem(value: string, taken: readonly string[], current?: string) {
+export function nameProblem(value: string, taken: readonly string[]) {
   if (!value) return "Enter a name.";
   if (!NAME.test(value) || reserved.has(value))
     return "Use up to 64 letters, digits, dashes and underscores.";
-  if (value !== current && taken.includes(value)) return `${value} is already taken.`;
-  return null;
+  return taken.includes(value) && ERRORS.NameTaken;
 }
 
-export function createCredentialField() {
-  const [value, setValue] = createSignal("");
-  const ref = (input: HTMLInputElement) => {
-    onCleanup(() => {
-      input.value = "";
-      setValue("");
-    });
-  };
-  return [value, setValue, ref] as const;
-}
+const HOST = /^(?:\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::\d{1,5})?$/i;
 
 /**
- * Reads a pasted string in the browser only, to check its shape and suggest a name from the
- * first host. Nothing here is sent anywhere or kept.
+ * Reads a pasted connection string in the browser only, to check its shape and suggest a name
+ * from the first host. Nothing here is sent anywhere or kept. A half-typed or malformed string
+ * can have the password where the host belongs, so only a plain host is suggested.
  */
-export function inspectConnectionString(raw: string) {
+export function inspectConnectionString(raw: string): { suggested?: string; error?: string } {
   const value = raw.trim();
-  if (!value) return null;
-  const match = /^mongodb(?:\+srv)?:\/\/(?:[^@/?#]*@)?([^/?#]+)/i.exec(value);
-  if (!match?.[1])
-    return { ok: false as const, error: "Use a mongodb:// or mongodb+srv:// string." };
-  const first =
-    match[1]
-      .split(",")[0]
-      ?.replace(/:\d+$/, "")
-      .replace(/^\[|\]$/g, "") ?? "";
-  if (!first) return { ok: false as const, error: "No host in this string." };
+  if (!value) return { error: "Paste a connection string." };
+  const [, hosts, rest] = /^mongodb(?:\+srv)?:\/\/(?:[^@/?#]*@)?([^/?#]+)(.*)/i.exec(value) ?? [];
+  const host = hosts?.split(",")[0];
+  if (!host) return { error: ERRORS.ConnectionInvalid };
+  if (!HOST.test(host) || rest?.includes("@")) return {};
+  const first = host.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
   const label = first.split(".")[0]?.toLowerCase() ?? "";
   const local = label === "localhost" || /^127\b|^::1$|^0\b/.test(first);
   const suggested = (local ? "local" : label)
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
-  return { ok: true as const, suggested: suggested || "connection" };
+  return { suggested: suggested || "connection" };
 }
 
 /** The suggestion, or the first free name-2, name-3, … in that environment. */
@@ -124,7 +114,12 @@ export function when(iso: string) {
     : `${date.format(at)}, ${time.format(at)}`;
 }
 
-export const megabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
+export function duration(ms: number) {
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`;
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
 
 /** A theme picked in Settings, applied before the server confirms it. */
 export const [themeChoice, setThemeChoice] = createSignal<Settings["theme"] | null>(null);
@@ -152,11 +147,67 @@ export const enter = (index = 0) => `rn-enter ${step(index)}`;
  * faster load replaces it at once; once it has shown, it stays up for at least 300 ms so it
  * never flickers (MOTION.md, Loading and pending).
  */
-export function settle(started: number) {
+function settle(started: number) {
   const elapsed = performance.now() - started;
   const wait = elapsed < 200 ? 0 : 500 - elapsed;
   return new Promise<void>((resolve) => {
     if (wait > 0) setTimeout(resolve, wait);
     else resolve();
   });
+}
+
+/** Something read from Runnel. A newer read, or leaving the screen, drops an older one. */
+export function createRead<T>() {
+  const [answer, setAnswer] = createSignal<{ data?: T; error?: Failure }>({});
+  const [busy, setBusy] = createSignal(false);
+  let current: AbortController | undefined;
+  onCleanup(() => current?.abort());
+  return {
+    data: () => answer().data,
+    error: () => answer().error,
+    busy,
+    set(data?: T) {
+      current?.abort();
+      setBusy(false);
+      setAnswer({ data });
+    },
+    /** The last answer stays until the next one is here. */
+    async read(work: (signal: AbortSignal) => Promise<Reply<T>>) {
+      current?.abort();
+      current = new AbortController();
+      const { signal } = current;
+      const started = performance.now();
+      const first = answer().data === undefined;
+      setBusy(true);
+      const reply = await work(signal);
+      if (first) await settle(started);
+      if (signal.aborted) return;
+      setBusy(false);
+      setAnswer(reply.ok ? { data: reply.data } : { error: reply.error });
+    },
+  };
+}
+
+/** One change from a dialog. Closing the dialog cancels it. */
+export function createChange() {
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal<Failure | null>(null);
+  const controller = new AbortController();
+  const { signal } = controller;
+  onCleanup(() => controller.abort());
+  return {
+    busy,
+    failed,
+    clear: () => setFailed(null),
+    async run(change: (signal: AbortSignal) => Promise<Reply<unknown>>) {
+      if (busy()) return false;
+      setBusy(true);
+      setFailed(null);
+      const reply = await change(signal);
+      if (signal.aborted) return false;
+      setBusy(false);
+      if (!reply.ok) setFailed(reply.error);
+      return reply.ok;
+    },
+  };
 }

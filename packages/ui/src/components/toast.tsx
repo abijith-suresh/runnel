@@ -1,47 +1,25 @@
 import { Toast as K, toaster } from "@kobalte/core/toast";
 import { Portal } from "@solidjs/web";
-import { Show } from "solid-js";
 import { cn } from "./cn";
 import { Icon } from "./icon";
 
 export interface ToastOptions {
-  tone?: "neutral" | "success" | "danger";
-  /** One follow-up action, such as Undo. */
-  action?: { label: string; onClick: () => void };
-  /** Milliseconds before it closes itself. Defaults to 4000. */
-  duration?: number;
+  tone?: "success" | "danger";
 }
 
-/** Shows a short message in the corner. Returns its id. */
+/** Shows a short message in the corner, for an outcome the page does not show by itself. */
 export function toast(message: string, options: ToastOptions = {}) {
   const tone = options.tone ?? "success";
   return toaster.show(
     (props) => (
       <K
         toastId={props.toastId}
-        duration={options.duration}
-        class="flex w-full items-center gap-2.5 rounded-lg bg-raised py-2.5 pr-2 pl-3 text-base text-fg shadow-popover rn-toast"
+        class="flex w-full items-start gap-2.5 rounded-lg bg-raised py-2.5 pr-2 pl-3 text-base text-fg shadow-popover rn-toast"
       >
-        <Show when={tone !== "neutral"}>
-          <span class={cn("inline-flex", tone === "success" ? "text-success" : "text-danger")}>
-            <Icon name={tone === "success" ? "check" : "alert"} size={14} />
-          </span>
-        </Show>
-        <K.Title class="min-w-0 flex-1 truncate">{message}</K.Title>
-        <Show when={options.action}>
-          {(action) => (
-            <button
-              type="button"
-              class="inline-flex h-6 cursor-pointer items-center rounded-sm px-2 text-sm font-medium text-fg rn-press hover:bg-hover"
-              onClick={() => {
-                action().onClick();
-                toaster.dismiss(props.toastId);
-              }}
-            >
-              {action().label}
-            </button>
-          )}
-        </Show>
+        <span class={cn("mt-1 inline-flex", tone === "success" ? "text-success" : "text-danger")}>
+          <Icon name={tone === "success" ? "check" : "alert"} size={14} />
+        </span>
+        <K.Title class="my-0.5 min-w-0 flex-1 wrap-anywhere">{message}</K.Title>
         <K.CloseButton
           aria-label="Dismiss"
           class="inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-fg-subtle rn-press [--rn-press-scale:0.92] hover:bg-hover hover:text-fg"

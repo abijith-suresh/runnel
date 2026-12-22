@@ -5,13 +5,13 @@ import { AppShell, Wordmark } from "../src/index";
 
 const nav = [
   { href: "#/", label: "Connections", icon: "database" as const, current: true },
-  { href: "#/activity", label: "Activity", icon: "activity" as const },
+  { href: "#/history", label: "History", icon: "history" as const },
   { href: "#/settings", label: "Settings", icon: "settings" as const },
 ];
 
 function Shell() {
   return (
-    <AppShell brand={<Wordmark href="#/" />} nav={nav}>
+    <AppShell brand={<Wordmark href="#/" />} nav={nav} footer="Runnel 1.0.0">
       <p>Page</p>
     </AppShell>
   );
@@ -22,8 +22,17 @@ describe("AppShell", () => {
     render(() => <Shell />);
     const sidebar = screen.getByRole("navigation", { name: "Main" });
     const links = within(sidebar).getAllByRole("link");
-    expect(links.map((l) => l.textContent)).toEqual(["Connections", "Activity", "Settings"]);
+    expect(links.map((l) => l.textContent)).toEqual(["Connections", "History", "Settings"]);
     expect(links.map((l) => l.getAttribute("aria-current"))).toEqual(["page", null, null]);
+  });
+
+  it("skips to the content without changing the address", async () => {
+    const user = userEvent.setup();
+    location.hash = "#/history";
+    render(() => <Shell />);
+    await user.click(screen.getByRole("button", { name: "Skip to content" }));
+    expect(document.activeElement).toBe(screen.getByRole("main"));
+    expect(location.hash).toBe("#/history");
   });
 
   it("opens the navigation drawer from the menu button and closes it on navigation", async () => {
@@ -31,7 +40,7 @@ describe("AppShell", () => {
     render(() => <Shell />);
     await user.click(screen.getByRole("button", { name: "Open navigation" }));
     const drawer = await screen.findByRole("dialog", { name: "Navigation" });
-    await user.click(within(drawer).getByRole("link", { name: "Activity" }));
+    await user.click(within(drawer).getByRole("link", { name: "History" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
@@ -62,11 +71,12 @@ describe("AppShell", () => {
     const links = within(rail).getAllByRole("link");
     expect(links.map((l) => l.getAttribute("title"))).toEqual([
       "Connections",
-      "Activity",
+      "History",
       "Settings",
     ]);
-    expect(within(rail).getByRole("link", { name: "Activity" })).toBeTruthy();
+    expect(within(rail).getByRole("link", { name: "History" })).toBeTruthy();
     expect(within(sidebar as HTMLElement).queryByRole("link", { name: "runnel" })).toBeNull();
+    expect(within(sidebar as HTMLElement).queryByText("Runnel 1.0.0")).toBeNull();
     await user.keyboard(" ");
     expect(collapse.getAttribute("aria-label")).toBe("Collapse sidebar");
     expect(sidebar?.hasAttribute("data-collapsed")).toBe(false);
@@ -80,7 +90,8 @@ describe("AppShell", () => {
     await user.click(screen.getByRole("button", { name: "Open navigation" }));
     const drawer = await screen.findByRole("dialog", { name: "Navigation" });
     expect(within(drawer).queryByRole("button", { name: /sidebar/ })).toBeNull();
-    expect(within(drawer).getByRole("link", { name: "Activity" }).textContent).toBe("Activity");
+    expect(within(drawer).getByText("Runnel 1.0.0")).toBeTruthy();
+    expect(within(drawer).getByRole("link", { name: "History" }).textContent).toBe("History");
     for (const link of within(drawer).getAllByRole("link"))
       expect(link.getAttribute("title")).toBeNull();
   });

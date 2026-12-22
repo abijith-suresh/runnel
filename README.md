@@ -1,35 +1,38 @@
 # Runnel
 
-Let your coding agent query MongoDB by name. You set up the connection on
-your computer and keep the connection string out of chat.
+Let your coding agent query MongoDB by name. You add the connection on your
+computer, and the connection string stays out of the chat.
 
-> In the reporting database, count yesterday’s orders by status using UTC.
+> In the reporting database, count yesterday's orders by status using UTC.
 > Return only the counts.
 
-Runnel keeps credentials in your operating system’s credential store. A local
-server manages database connections and the setup page. **Your database user’s
-permissions determine what the agent can read or change.** For reporting, use
-a read-only account. Your coding agent can see the query results.
+Runnel runs on your computer and keeps credentials in your operating system's
+credential storage. **Your database user's permissions decide what the agent can
+read or change.** For reporting, use a read-only user. Your agent sees the query
+results.
 
 ## Connect your first database
 
-Install Node.js 24.19.0 or later, then run the dev build.
+Install Node.js 24.19.0 or later, then install the dev build and open Runnel:
 
 ```sh
 npm install -g @abijith-suresh/runnel@dev
 runnel ui
 ```
 
-Open the one-time link yourself. Choose an environment, name the connection
-and enter the connection string on the local page. Check that the database you
-want appears. Keep the setup link private.
+Runnel opens in your browser. Choose **Add connection**, name an environment such
+as `work`, paste the connection string and name the connection. Runnel connects
+to check it, then shows the databases it found.
+
+If no browser opens, run `runnel ui --print` and open the private link yourself. It
+works once.
 
 ## Give your agent a task
 
-> Run `runnel guide` and `runnel ls`. Find the reporting database. If several
-> connections match, ask me which one to use.
+> Run `runnel guide` and `runnel connection list`. Find the reporting database.
+> If several connections match, ask me which one to use.
 
-Then ask your question. To teach your agents Runnel up front, add its skill once:
+Then ask your question. To teach your agents Runnel for good, add its skill once:
 
 ```sh
 npx skills add abijith-suresh/runnel

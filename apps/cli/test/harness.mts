@@ -11,8 +11,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -74,7 +75,25 @@ export function harness(t: TestContext) {
   for (const path of ["dist", "skills", "package.json"])
     cpSync(join(root, path), join(pkg, path), { recursive: true });
   const cli = join(pkg, "dist", "cli.js");
-  const env = { ...process.env, RUNNEL_HOME: home };
+  const { WSL_DISTRO_NAME: _, PATH, ...inherited } = process.env;
+  // No test may reach a real browser, so stand-ins hide every opener Runnel looks for.
+  const openers = join(dir, "openers");
+  mkdirSync(openers);
+  for (const name of ["xdg-open", "open", "rundll32.exe"])
+    writeFileSync(
+      join(openers, name),
+      `#!/bin/sh
+printf '%s\\n' "${name} $*" >> "${dir}/opened"
+if [ -e "${openers}/fail-${name}" ]; then exit 3; fi
+if [ -e "${openers}/stay" ]; then sleep 5; fi
+`,
+      { mode: 0o755 }
+    );
+  const env = { ...inherited, PATH: `${openers}${delimiter}${PATH}`, RUNNEL_HOME: home };
+  const opened = () =>
+    existsSync(join(dir, "opened"))
+      ? readFileSync(join(dir, "opened"), "utf8").trim().split("\n")
+      : [];
   const file = (name: string) => join(home, name);
   const record = () => JSON.parse(readFileSync(file("server/server.json"), "utf8")) as ServerRecord;
   function start(args: string[], input?: string) {
@@ -111,10 +130,19 @@ export function harness(t: TestContext) {
     assert.equal(reply.error.code, code);
     return reply.error.message as string;
   }
+  /** Sends one line to the running server, as the terminal client does. */
+  async function send(line: string) {
+    const socket = createConnection(record().endpoint);
+    socket.write(`${line}\n`);
+    let result = "";
+    for await (const chunk of socket) result += chunk;
+    return JSON.parse(result);
+  }
+  const request = (operation: string, input: unknown = {}) =>
+    send(JSON.stringify({ token: record().token, operation, input }));
   async function link() {
-    const r = await run("ui");
-    assert.equal(r.code, 0, r.stdout);
-    const url = new URL(r.stdout);
+    await ok("connection", "list");
+    const url = new URL((await request("ui")).data.url);
     return { origin: url.origin, code: url.hash.slice("#pair=".length) };
   }
   async function pair() {
@@ -122,13 +150,12 @@ export function harness(t: TestContext) {
     const response = await post(origin, "session", { code });
     assert.equal(response.status, 200);
     const {
-      data: { token, expiresAt },
+      data: { token },
     } = await response.json();
     return {
       origin,
       token,
       code,
-      expiresAt,
       api: (name: string, input: unknown = {}) =>
         post(origin, name, input, token).then((r) => r.json()),
     };
@@ -142,7 +169,25 @@ export function harness(t: TestContext) {
     // Unlike rmSync, this retries on Windows while the stopped server lets go of its lock.
     await rm(dir, { recursive: true, force: true, maxRetries: 10 });
   });
-  return { dir, pkg, cli, home, env, file, record, start, run, ok, error, link, pair };
+  return {
+    dir,
+    pkg,
+    cli,
+    home,
+    env,
+    file,
+    openers,
+    opened,
+    record,
+    start,
+    run,
+    ok,
+    error,
+    send,
+    request,
+    link,
+    pair,
+  };
 }
 
 export function post(

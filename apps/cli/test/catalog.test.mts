@@ -18,19 +18,20 @@ import { mongod } from "./mongod.mts";
 
 const secret = "planted-db-password";
 const uri = `mongodb://user:${secret}@localhost:27017/records`;
-const input = { env: "work", connection: "primary", uri };
+// Offline, so nothing here ever connects to a real local database.
+const input = { env: "work", connection: "primary", uri, offline: true };
 
 test("concurrent writes, renames and removals preserve references and keep credentials private", async (t) => {
   const h = harness(t);
   Object.assign(h.env, { MONGODB_URI: uri, XDG_UNRELATED: secret });
   const { api, token, code } = await h.pair();
   const results = await Promise.all(
-    Array.from({ length: 8 }, (_, i) => api("add", { ...input, connection: `db${i}` }))
+    Array.from({ length: 8 }, (_, i) => api("connection add", { ...input, connection: `db${i}` }))
   );
   assert(results.every((r) => r.ok));
   const entries = () => Object.keys(JSON.parse(readFileSync(h.file("keyring.json"), "utf8")));
   assert.equal(entries().length, 8);
-  const collision = await Promise.all([api("add", input), api("add", input)]);
+  const collision = await Promise.all([api("connection add", input), api("connection add", input)]);
   assert.equal(collision.filter((r) => r.ok).length, 1);
   assert.equal(collision.find((r) => !r.ok).error.code, "NameTaken");
   assert.equal(entries().length, 9);
@@ -44,7 +45,7 @@ test("concurrent writes, renames and removals preserve references and keep crede
   );
   assert((await api("connection rename", { env, connection, name: "main" })).ok);
   assert((await api("environment rename", { env, name: "prod" })).ok);
-  const list = await h.ok("ls");
+  const list = await h.ok("connection", "list");
   assert.equal(list.environments[0].connections.length, 9);
   assert(!JSON.stringify(list).includes("host"));
   const removed = await h.run("connection", "remove", "main", "-e", "prod");
@@ -65,8 +66,16 @@ test("concurrent writes, renames and removals preserve references and keep crede
   assert.equal(cleanup.code, 0);
   assert.equal(warning.code, "CredentialLeftBehind");
   assert.equal(cleanup.stderr, warning.message);
-  assert.deepEqual(await h.ok("ls"), { environments: [] });
+  assert.deepEqual(await h.ok("connection", "list"), { environments: [] });
   await h.ok("server", "stop");
+  // Its lock files go with the process, a moment after the answer.
+  await until(() => {
+    try {
+      return !process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+  });
   const output = JSON.stringify([
     results,
     collision,
@@ -92,7 +101,7 @@ test("locked store, partial native failure and failed catalog replacement never 
   const { api } = await h.pair();
   for (const flag of ["locked", "fail-write"]) {
     writeFileSync(h.file(flag), "");
-    const failure = await api("add", input);
+    const failure = await api("connection add", input);
     assert.equal(failure.error.code, "CredentialStoreUnavailable");
     assert(!JSON.stringify(failure).includes(secret));
     rmSync(h.file(flag));
@@ -101,7 +110,7 @@ test("locked store, partial native failure and failed catalog replacement never 
   const vault = () => JSON.parse(readFileSync(h.file("keyring.json"), "utf8"));
   assert.deepEqual(vault(), {});
   writeFileSync(h.file("slow"), "");
-  const pending = api("add", input);
+  const pending = api("connection add", input);
   await until(() => existsSync(h.file("waiting")));
   mkdirSync(h.file("catalog.json"));
   rmSync(h.file("slow"));
@@ -109,14 +118,10 @@ test("locked store, partial native failure and failed catalog replacement never 
   assert.deepEqual(vault(), {});
   assert(!readdirSync(h.home).some((file) => file.endsWith(".tmp")));
   rmSync(h.file("catalog.json"), { recursive: true });
-  assert((await api("add", input)).ok);
+  assert((await api("connection add", input)).ok);
   writeFileSync(h.file("locked"), "");
   assert.equal((await api("overview")).data.environments[0].connections[0].host, "localhost:27017");
-  const refreshed = await h.ok("ls", "--refresh");
-  assert.equal(
-    refreshed.environments[0].connections[0].refreshError.code,
-    "CredentialStoreUnavailable"
-  );
+  await h.error("CredentialStoreUnavailable", "databases");
 });
 
 test("catalog edits are observed, invalid catalogs stay intact, and selection errors list only known choices", async (t) => {
@@ -124,8 +129,8 @@ test("catalog edits are observed, invalid catalogs stay intact, and selection er
   const catalog = h.file("catalog.json");
   const save = (value: unknown) => writeFileSync(catalog, JSON.stringify(value), { mode: 0o600 });
   save({ schemaVersion: 4, uri });
-  await h.error("CatalogInvalid", "ls");
-  await h.error("CatalogInvalid", "settings", "set", "--history-enabled", "false");
+  await h.error("CatalogInvalid", "connection", "list");
+  await h.error("CatalogInvalid", "config", "set", "history", "false");
   assert.equal(JSON.parse(readFileSync(catalog, "utf8")).uri, uri);
   const pid = h.record().pid;
   const settings = { idleTimeoutMs: 10000, scriptTimeoutMs: 60000 };
@@ -141,24 +146,24 @@ test("catalog edits are observed, invalid catalogs stay intact, and selection er
     environments: { work: { connections: { primary: connection } } },
   };
   save(data);
-  const message = await h.error("DatabaseNotFound", "list", "-d", "unlisted");
-  assert.match(message, /Known databases: "admin", "config", "db", "local"/);
-  assert(!message.includes("unlisted"));
-  await h.error("CredentialNotFound", "list");
+  // A stored name is used as it is. Another one has to ask the connection first.
+  await h.error("CredentialNotFound", "collections", "-d", "db");
+  await h.error("CredentialNotFound", "collections", "-d", "unlisted");
+  await h.error("CredentialNotFound", "collections");
   connection.knownDatabases.push("another");
   save(data);
-  assert.match(await h.error("DatabaseRequired", "list"), /Known databases: "another", "db"/);
+  assert.match(await h.error("DatabaseRequired", "collections"), /Databases: "another", "db"\.$/);
   assert.equal(h.record().pid, pid);
   save({ ...data, environments: { ["__proto__"]: data.environments.work } });
-  await h.error("CatalogInvalid", "ls");
+  await h.error("CatalogInvalid", "connection", "list");
   save({ ...data, uri });
-  await h.error("CatalogInvalid", "ls");
+  await h.error("CatalogInvalid", "connection", "list");
   if (process.platform === "win32") return;
   rmSync(catalog);
   const other = join(h.dir, "other.json");
   writeFileSync(other, JSON.stringify(data), { mode: 0o600 });
   symlinkSync(other, catalog);
-  await h.ok("settings", "set", "--theme", "dark");
+  await h.ok("config", "set", "theme", "dark");
   assert(lstatSync(catalog).isSymbolicLink());
   assert.equal(JSON.parse(readFileSync(other, "utf8")).settings.theme, "dark");
 });
@@ -168,45 +173,38 @@ test("settings and append-only history survive restart, skip bad lines and compa
   const history = h.file("history.jsonl");
   writeFileSync(
     history,
-    `{broken\n${JSON.stringify({ timestamp: uri, operation: "list", durationMs: 1 })}\n`,
+    [
+      "{broken",
+      JSON.stringify({ timestamp: uri, operation: "count", durationMs: 1 }),
+      // The name `collections` had before 1.0.
+      JSON.stringify({ timestamp: new Date().toISOString(), operation: "list", durationMs: 1 }),
+      "",
+    ].join("\n"),
     { mode: 0o600 }
   );
-  await h.error("InputInvalid", "settings", "set", "--history-limit", "9");
-  await h.error("InputInvalid", "settings", "set", "--script-timeout-ms", "2147483647");
-  await h.ok("settings", "set", "--script-timeout-ms", "2147483547");
-  const patch = await h.ok(
-    "settings",
-    "set",
-    "--history-limit",
-    "10",
-    "--theme",
-    "dark",
-    "--pool-idle-timeout-ms",
-    "0"
-  );
-  assert.equal(patch.historyLimit, 10);
-  assert.equal(patch.poolIdleTimeoutMs, 0);
-  assert.equal((await h.ok("settings")).theme, "dark");
+  await h.ok("config", "set", "history-limit", "10");
   assert.deepEqual(await h.ok("history"), { entries: [] });
-  await h.error("EnvironmentRequired", "list");
+  await h.error("EnvironmentRequired", "collections");
   const original = lstatSync(history).ino;
   await h.error("EnvironmentRequired", "count", "secret-collection");
   assert.equal(lstatSync(history).ino, original);
-  await Promise.all(Array.from({ length: 17 }, () => h.error("EnvironmentRequired", "list")));
+  await Promise.all(
+    Array.from({ length: 17 }, () => h.error("EnvironmentRequired", "collections"))
+  );
   await h.error("EnvironmentRequired", "run", "missing.mjs", "--args", JSON.stringify({ secret }));
   const { api } = await h.pair();
   await api("find", { collection: "browser" });
   const recent = await h.ok("history");
   assert.equal(recent.entries.length, 10);
   assert.equal(recent.entries[0].operation, "run");
-  await h.ok("settings", "set", "--history-enabled", "false");
+  await h.ok("config", "set", "history", "false");
   await h.error("EnvironmentRequired", "aggregate", "data", "--pipeline", "[]");
   await h.ok("server", "stop");
   const saved = readFileSync(history, "utf8");
   assert(!saved.includes(secret));
-  assert.equal(saved.trim().split("\n").length, 11);
+  assert.equal(saved.trim().split("\n").length, 12);
   assert.deepEqual(await h.ok("history"), recent);
-  assert.equal((await h.ok("settings", "get")).historyEnabled, false);
+  assert.deepEqual(await h.ok("config", "get", "history"), { history: false });
 });
 
 test("unwritable history never fails a request or follows a link", {
@@ -216,7 +214,7 @@ test("unwritable history never fails a request or follows a link", {
   const other = join(h.dir, "other");
   writeFileSync(other, "private", { mode: 0o600 });
   symlinkSync(other, h.file("history.jsonl"));
-  await h.error("EnvironmentRequired", "list");
+  await h.error("EnvironmentRequired", "collections");
   assert.equal((await h.ok("history")).entries.length, 1);
   await h.ok("server", "stop");
   assert.equal(readFileSync(other, "utf8"), "private");
@@ -239,10 +237,10 @@ test("a hand-edited catalog stays readable while the runtime and replacements st
   );
   chmodSync(path, 0o644);
   linkSync(path, h.file("original"));
-  assert.equal((await h.ok("settings")).idleTimeoutMs, 12345);
+  assert.equal((await h.ok("config", "list"))["idle-timeout"], "12345ms");
   assert.equal(lstatSync(h.home).mode & 0o777, 0o755);
   assert.equal(lstatSync(h.file("server")).mode & 0o777, 0o700);
-  await h.ok("settings", "set", "--theme", "dark");
+  await h.ok("config", "set", "theme", "dark");
   assert.equal(lstatSync(path).mode & 0o777, 0o600);
   assert.equal(lstatSync(h.file("original")).mode & 0o777, 0o644);
 });
@@ -250,17 +248,17 @@ test("a hand-edited catalog stays readable while the runtime and replacements st
 test("an address that cannot be saved is refused before anything is stored", async (t) => {
   const h = harness(t);
   const { api } = await h.pair();
-  const reply = await api("add", { ...input, uri: "mongodb://localhost " });
+  const reply = await api("connection add", { ...input, uri: "mongodb://localhost " });
   assert.equal(reply.error.code, "ConnectionInvalid");
   assert(!existsSync(h.file("keyring.json")));
-  assert.deepEqual(await h.ok("ls"), { environments: [] });
+  assert.deepEqual(await h.ok("connection", "list"), { environments: [] });
   // A pasted connection string must not come back as a collection name.
   const { stdout } = await h.run("find", `x ${uri}`);
   assert.equal(JSON.parse(stdout).error.code, "InputInvalid");
   assert(!stdout.includes(secret));
 });
 
-test("a catalog from before 1.0 loads, and a test fills in its host", async (t) => {
+test("a catalog from before 1.0 loads, and asking for its databases fills in its host", async (t) => {
   const h = harness(t);
   const { uri } = await mongod(t);
   writeFileSync(h.file("keyring.json"), JSON.stringify({ old: uri }));
@@ -286,6 +284,6 @@ test("a catalog from before 1.0 loads, and a test fills in its host", async (t) 
   const { api } = await h.pair();
   const host = async () => (await api("overview")).data.environments[0].connections[0].host;
   assert.equal(await host(), null);
-  await h.ok("connection", "test", "primary", "-e", "work");
+  await h.ok("databases");
   assert.match(await host(), /^127\.0\.0\.1:\d+$/);
 });

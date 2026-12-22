@@ -11,7 +11,15 @@ const decode = S.decodeUnknownSync(
   S.Struct({
     timestamp,
     durationMs: S.Number.check(S.isInt(), S.isGreaterThanOrEqualTo(0)),
-    operation: S.Literals(["list", "describe", "find", "count", "aggregate", "run"]),
+    operation: S.Literals([
+      "databases",
+      "collections",
+      "describe",
+      "find",
+      "count",
+      "aggregate",
+      "run",
+    ]),
     env: S.optionalKey(name),
     connection: S.optionalKey(name),
     error: S.optionalKey(S.Literals(Object.keys(ERRORS) as ErrorCode[])),

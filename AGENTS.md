@@ -2,7 +2,7 @@
 Local, agent-first database access through a CLI. MongoDB first.
 
 ## The Project
-Core promise: A human registers environments and connections once, mostly through a local web UI. Agents discover them with one command and query, aggregate, script and export by name. They never handle a connection string. One light background server owns every database client and also serves the UI. Credentials stay in OS storage. Everything runs locally; the only hosted piece is a marketing site.
+Core promise: A human adds connections once, mostly in a local web UI, and groups them into environments. Agents discover them with one command and query, aggregate, script and export by name. They never handle a connection string or a private UI link. One light background server owns every database client and also serves the UI. Credentials stay in OS storage. Everything runs locally; the only hosted piece is a marketing site.
 
 Non-negotiables:
 - Database credentials decide read/write access; Runnel adds no access modes or approval gates.
@@ -14,15 +14,24 @@ Non-negotiables:
 - Keep the server light: measure memory and latency, don't guess.
 - No AI attribution lines in commits, PRs or issues.
 
-Status: building toward `1.0.0`. The MongoDB CLI uses the environment → connection → database model. One server owns the database clients and serves the setup UI. Use `@abijith-suresh/runnel@dev` for the published development build.
+Status: building toward `1.0.0`. The MongoDB CLI uses the environment → connection → database model. One server owns the database clients and serves the UI. Use `@abijith-suresh/runnel@dev` for the published development build.
 
 ## Terms
 - **Environment**: a named group of connections (`work`, `personal`). Carries no isolation guarantee.
-- **Connection**: a named server or cluster with a provider and one credential in OS storage.
-- **Database**: a database reached through a connection, chosen per command. One connection can reach many.
+- **Connection**: a named server or cluster with a provider and one connection string in OS storage.
+- **Connection string**: what a person pastes, and what `connection replace` replaces. "Credentials" is only for the promise that they stay in OS storage.
+- **Database**: a database reached through a connection, chosen per command. One connection can reach many. Runnel loads and updates the list itself.
 - **Provider**: the module that implements a database type (MongoDB today) behind one interface.
-- **Server**: the single background process that owns database clients and serves the CLI and the UI.
+- **Server**: the single background process that owns database clients and serves the CLI and the UI. Users read "Runnel"; "server" is for `runnel server ...` and contributors.
 - **Catalog**: the local file listing environments and connections. It holds credential references, never credentials.
+
+## UI
+- Ask people only for actions that mean something. Loading, refreshing and checking happen in the background.
+- No text that tells the reader nothing: no "OK" labels, scope notes or example hints.
+- Use the CLI's plain names everywhere: connection, database, check, replace, remove, history.
+- Show real values. Wrap them or say "and 3 more", and never cut one into nonsense.
+- Build with the tokens and components in `packages/ui`. No one-off styling.
+- Always show the running version, in full for dev builds.
 
 ## Issues
 Work is tracked in GitHub issues: one spec issue per effort with user stories, and vertical-slice sub-issues with native "blocked by" links. Tickets describe behavior and acceptance criteria, not file paths. Labels: `ready-for-agent`, `ready-for-human`, `owner-review` (the owner reviews the PR), `needs-triage`, `needs-info`.

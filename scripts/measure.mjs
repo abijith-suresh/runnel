@@ -27,11 +27,11 @@ function median(run, reset) {
 
 const bareMs = median(() => node("-e", ""));
 const versionMs = median(() => node(cli, "--version"));
-const ls = () => node(cli, "ls");
+const list = () => node(cli, "connection", "list");
 const stop = () => node(cli, "server", "stop");
 try {
-  const coldMs = median(ls, stop);
-  const warmMs = median(ls);
+  const coldMs = median(list, stop);
+  const warmMs = median(list);
   const { rssBytes } = JSON.parse(node(cli, "server", "status")).data;
   const installedBytes = readdirSync(prefix, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
@@ -52,8 +52,8 @@ try {
     )
   );
   if (enforce && process.platform === "linux") {
-    assert(warmMs - bareMs <= 30, "Warm ls overhead exceeds 30 ms");
-    assert(coldMs <= 500, "Cold ls exceeds 500 ms");
+    assert(warmMs - bareMs <= 30, "Warm overhead exceeds 30 ms");
+    assert(coldMs <= 500, "Cold start exceeds 500 ms");
     assert(rssBytes <= 90_000_000, "Server RSS exceeds 90 MB");
   }
 } finally {

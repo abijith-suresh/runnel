@@ -34,13 +34,10 @@
   --color-accent: var(--rn-accent);
   --color-accent-soft: var(--rn-accent-soft);
   --color-success: var(--rn-success);
-  --color-success-soft: var(--rn-success-soft);
   --color-danger: var(--rn-danger);
   --color-danger-hover: var(--rn-danger-hover);
   --color-danger-fg: var(--rn-danger-fg);
   --color-danger-soft: var(--rn-danger-soft);
-  --color-warning: var(--rn-warning);
-  --color-warning-soft: var(--rn-warning-soft);
   --color-code-key: var(--rn-code-key);
   --color-code-string: var(--rn-code-string);
   --color-code-number: var(--rn-code-number);
@@ -64,8 +61,8 @@
   --text-lg--line-height: 1.5rem;
   --text-xl: var(--rn-text-xl);
   --text-xl--line-height: 1.75rem;
-  --text-2xl: var(--rn-text-2xl);
-  --text-2xl--line-height: 2rem;
+  /* Keeps the line height around it, so names sit on the same line as the words beside them. */
+  --text-mono: var(--rn-text-mono);
 
   --radius-sm: var(--rn-radius-sm);
   --radius-md: var(--rn-radius);
@@ -153,11 +150,5 @@
       animation-iteration-count: 1 !important;
       /* biome-ignore-end lint/complexity/noImportantStyles: reduced motion must beat component animations */
     }
-  }
-}
-
-@keyframes rn-pulse {
-  50% {
-    opacity: 0.35;
   }
 }
