@@ -1,56 +1,48 @@
 import {
-  Button,
-  cn,
   Icon,
-  inputClass,
   Page,
   PageHeader,
   Panel,
   PanelRow,
   SegmentedControl,
+  Switch,
+  TextField,
   toast,
 } from "@runnel/ui";
-import { createSignal, flush, onCleanup, Show } from "solid-js";
+import { createSignal, onCleanup, Show } from "solid-js";
 import { LIMITS, type Settings as SettingsData } from "../../src/protocol.ts";
-import { call, lock, overview } from "../api";
-import { enter, megabytes, setThemeChoice, themeChoice } from "../model";
+import { call, overview } from "../api";
+import { enter, setThemeChoice, themeChoice } from "../model";
 
 type Theme = SettingsData["theme"];
-type Field = {
-  key: "poolIdleTimeoutMs" | "idleTimeoutMs" | "historyLimit";
-  label: string;
-  unit: string;
-  scale: number;
-};
-const fields: Field[] = [
-  {
-    key: "poolIdleTimeoutMs",
-    label: "Close idle pools after",
-    unit: "min",
-    scale: 60000,
-  },
-  {
-    key: "idleTimeoutMs",
-    label: "Stop server when idle for",
-    unit: "min",
-    scale: 60000,
-  },
-  { key: "historyLimit", label: "History size", unit: "ops", scale: 1 },
-];
 
 async function save(patch: Partial<SettingsData>) {
-  const reply = await call("settings set", patch);
+  const reply = await call("config set", patch);
   if (!reply.ok) toast(reply.error.message, { tone: "danger" });
   return reply.ok;
 }
 
-function NumberSetting(props: { field: Field; settings: SettingsData; step: number }) {
-  const { key, scale } = props.field;
-  const id = `setting-${key}`;
-  const [low, high] = LIMITS.settings[key];
+const grouped = new Intl.NumberFormat();
+
+function NumberSetting(props: {
+  name: "scriptTimeoutMs" | "idleTimeoutMs" | "historyLimit";
+  label: string;
+  note?: string;
+  unit?: string;
+  /** How many stored units one shown unit is. */
+  scale?: number;
+  settings: SettingsData;
+  step: number;
+}) {
+  const { name, scale = 1 } = props;
+  const [low, high] = LIMITS.settings[name];
   const min = low / scale;
   const max = Math.floor(high / scale);
-  const shown = () => String(Math.round((props.settings[key] / scale) * 100) / 100);
+  const shown = () => {
+    const value = props.settings[name] / scale;
+    // A time set in a terminal can be so short that it would round to 0, which means never.
+    return String(Math.round(value * 100) / 100 || Number(value.toPrecision(2)));
+  };
   const [draft, setDraft] = createSignal<string>();
   const [error, setError] = createSignal<string | null>(null);
   // A brief "Saved" beside the field confirms the commit; it goes without animating.
@@ -60,12 +52,12 @@ function NumberSetting(props: { field: Field; settings: SettingsData; step: numb
   const commit = async (raw: string) => {
     const value = Number(raw);
     if (raw === "" || !Number.isFinite(value) || value < min || value > max) {
-      setError(`Enter ${min} to ${max}.`);
+      setError(`Enter ${min} to ${grouped.format(max)}.`);
       return;
     }
     setError(null);
     const stored = Math.round(value * scale);
-    if (stored !== props.settings[key] && (await save({ [key]: stored }))) {
+    if (raw !== shown() && (await save({ [name]: stored }))) {
       setSaved(true);
       clearTimeout(savedTimer);
       savedTimer = setTimeout(() => setSaved(false), 2000);
@@ -74,155 +66,110 @@ function NumberSetting(props: { field: Field; settings: SettingsData; step: numb
   };
   return (
     <PanelRow class={enter(props.step)}>
-      <label for={id}>{props.field.label}</label>
-      <div class="flex flex-col items-end gap-1.5">
-        <div class="flex items-center gap-3">
-          <span role="status" class="text-sm text-success">
-            <Show when={saved()}>
-              <span class={`flex items-center gap-1 ${enter(0)}`}>
-                <Icon name="check" size={14} />
-                Saved
-              </span>
-            </Show>
-          </span>
-          <div class="relative flex w-32 items-center">
-            <input
-              value={draft() ?? shown()}
-              id={id}
-              type="number"
-              inputmode="decimal"
-              min={min}
-              max={max}
-              step="any"
-              autocomplete="off"
-              aria-invalid={error() ? "true" : undefined}
-              aria-describedby={error() ? `${id}-error` : undefined}
-              data-invalid={error() ? "" : undefined}
-              class={cn(inputClass, "pr-10 font-mono text-[0.8rem]")}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  setDraft(undefined);
-                  setError(null);
-                }
-              }}
-              onInput={(event) => {
-                setDraft(event.currentTarget.value);
-                setSaved(false);
-              }}
-              onChange={(event) => void commit(event.currentTarget.value)}
-            />
-            <span class="pointer-events-none absolute right-2.5 text-sm text-fg-subtle">
-              {props.field.unit}
-            </span>
-          </div>
-        </div>
-        <Show when={error()}>
-          <p id={`${id}-error`} class={`flex items-center gap-1.5 text-sm text-danger ${enter(0)}`}>
-            <Icon name="alert" size={14} />
-            {error()}
+      <div class="min-w-0">
+        <label for={name}>{props.label}</label>
+        <Show when={props.note}>
+          <p id={`${name}-note`} class="text-sm text-fg-subtle">
+            {props.note}
           </p>
         </Show>
+      </div>
+      <div class="flex shrink-0 items-center gap-3">
+        <span role="status" class="text-sm text-success">
+          <Show when={saved()}>
+            <span class={`flex items-center gap-1 ${enter(0)}`}>
+              <Icon name="check" size={14} />
+              Saved
+            </span>
+          </Show>
+        </span>
+        <TextField
+          id={name}
+          aria-describedby={props.note && `${name}-note`}
+          class="w-36"
+          type="number"
+          min={min}
+          max={max}
+          mono
+          suffix={props.unit}
+          value={draft() ?? shown()}
+          error={error()}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            setDraft(undefined);
+            setError(null);
+          }}
+          onChange={(value) => {
+            setDraft(value);
+            setSaved(false);
+          }}
+          onCommit={(value) => void commit(value)}
+        />
       </div>
     </PanelRow>
   );
 }
 
 export function Settings() {
-  const [confirm, setConfirm] = createSignal(false);
-  const [stopping, setStopping] = createSignal(false);
-  let stopButton: HTMLButtonElement | undefined;
-  let cancelButton: HTMLButtonElement | undefined;
-  // The confirmation replaces the button that had focus; keep the keyboard where it was.
-  const ask = (open: boolean) => {
-    setConfirm(open);
-    flush();
-    (open ? cancelButton : stopButton)?.focus();
-  };
   // The theme applies at once; it rolls back if the server refuses it.
   const pickTheme = async (theme: Theme) => {
     setThemeChoice(theme);
     await save({ theme });
     setThemeChoice(null);
   };
-  const [memory, setMemory] = createSignal<number>();
-  const controller = new AbortController();
-  const status = async () => {
-    if (document.visibilityState !== "visible") return;
-    const reply = await call("server status", {}, controller.signal);
-    if (reply.ok) setMemory(reply.data.rssBytes);
-  };
-  void status();
-  const timer = setInterval(status, 10000);
-  onCleanup(() => {
-    controller.abort();
-    clearInterval(timer);
-  });
-  const stop = async () => {
-    setStopping(true);
-    const reply = await call("server stop", {});
-    if (reply.ok) return lock("stopped");
-    setStopping(false);
-    toast(reply.error.message, { tone: "danger" });
-  };
   return (
     <Page>
       <PageHeader title="Settings" />
       <Show when={overview()?.settings}>
         {(settings) => (
-          <Panel class="max-w-2xl" aria-label="Settings">
-            {fields.map((field, index) => (
-              <NumberSetting field={field} settings={settings()} step={index} />
-            ))}
-            <PanelRow class={enter(fields.length)}>
+          <Panel aria-label="Settings">
+            <PanelRow class={enter(0)}>
               <span>Theme</span>
               <SegmentedControl
                 aria-label="Theme"
                 value={themeChoice() ?? settings().theme}
                 onChange={(theme) => void pickTheme(theme as Theme)}
-                options={(["system", "dark", "light"] as const).map((t) => ({
-                  value: t,
-                  label: t[0]?.toUpperCase() + t.slice(1),
-                }))}
+                options={[
+                  { value: "system", label: "System" },
+                  { value: "light", label: "Light" },
+                  { value: "dark", label: "Dark" },
+                ]}
               />
             </PanelRow>
-            <PanelRow class={enter(fields.length + 1)}>
-              <span class="flex items-baseline gap-2">
-                Server
-                <Show when={memory()}>
-                  {(rss) => (
-                    <span class="font-mono text-[0.8rem] text-fg-subtle">{megabytes(rss())}</span>
-                  )}
-                </Show>
-              </span>
-              <Show
-                when={confirm()}
-                fallback={
-                  <Button ref={stopButton} size="sm" onClick={() => ask(true)}>
-                    Stop server
-                  </Button>
-                }
-              >
-                <span class={`flex items-center gap-2 ${enter(0)}`}>
-                  <Button
-                    ref={cancelButton}
-                    size="sm"
-                    variant="ghost"
-                    disabled={stopping()}
-                    onClick={() => ask(false)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    disabled={stopping()}
-                    onClick={() => void stop()}
-                  >
-                    {stopping() ? "Stopping…" : "Stop"}
-                  </Button>
-                </span>
-              </Show>
+            <NumberSetting
+              name="scriptTimeoutMs"
+              label="Script time limit"
+              note="0 means no limit."
+              unit="minutes"
+              scale={60_000}
+              settings={settings()}
+              step={1}
+            />
+            <PanelRow class={enter(2)}>
+              <span>Keep history</span>
+              <Switch
+                aria-label="Keep history"
+                checked={settings().historyEnabled}
+                onChange={(historyEnabled) => void save({ historyEnabled })}
+              />
             </PanelRow>
+            <Show when={settings().historyEnabled}>
+              <NumberSetting
+                name="historyLimit"
+                label="Commands to keep"
+                settings={settings()}
+                step={3}
+              />
+            </Show>
+            <NumberSetting
+              name="idleTimeoutMs"
+              label="Stop when idle"
+              note="Runnel starts again when it's needed. 0 keeps it running."
+              unit="minutes"
+              scale={60_000}
+              settings={settings()}
+              step={4}
+            />
           </Panel>
         )}
       </Show>

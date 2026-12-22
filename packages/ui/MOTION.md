@@ -13,14 +13,14 @@ something people see a hundred times a day turns into lag.
 | Frequency | Example | Rule |
 | --- | --- | --- |
 | Constant | keyboard shortcuts, arrow keys through a list or menu, typing, focus moving | No motion. State changes on the next frame. |
-| Many times a session | hover, row highlight, tab switch | Colour only, `--rn-duration-fast`, or instant. |
+| Many times a session | hover, row highlight | Colour only, `--rn-duration-fast`, or instant. |
 | Occasional | menus, selects, dialogs, drawers, toasts | Enter with the utilities below. |
 | Rare | first run, empty states, the site's hero | More room for delight, still under 600 ms. |
 
 - Don't animate anything the keyboard triggered for its own sake. Escape closes at once, and
   the menu highlight follows arrow keys with no transition.
 - Don't animate on page load in the app. The site may reveal its hero once.
-- Nothing loops except loading indicators and the pending status dot.
+- Nothing loops except loading indicators.
 
 ## Tokens
 
@@ -123,8 +123,8 @@ Plain `transition-colors` already uses `--rn-duration-fast` and `--rn-ease-out`.
 ## Loading and pending
 
 - Act optimistically when the server almost always agrees: update the UI at once, then roll
-  back with an error toast or offer Undo if it fails.
-- A button doing work keeps its label, gets a trailing ellipsis ("Testing…") and is
+  back with an error toast if it fails.
+- A button doing work keeps its label, gets a trailing ellipsis ("Checking…") and is
   disabled. Don't swap in a spinner that changes its width.
 - `rn-skeleton` waits 200 ms before showing, so fast loads never flash it, then pulses.
   Once a skeleton shows, keep it for at least 300 ms so it doesn't flicker.
@@ -133,8 +133,7 @@ Plain `transition-colors` already uses `--rn-duration-fast` and `--rn-ease-out`.
 ## Toasts
 
 - `rn-toast` rises from below with `--rn-spring-fast`, so a small bounce is visible.
-- One line, at most three on screen, 4 s by default. Errors and toasts with an action may
-  stay longer.
+- At most three on screen, for 4 s. A long message wraps; it is never cut off.
 - A swipe follows the pointer with no transition. A cancelled swipe springs back.
 - Toasts confirm. They never carry the only copy of an error the user must act on.
 
@@ -142,7 +141,7 @@ Plain `transition-colors` already uses `--rn-duration-fast` and `--rn-ease-out`.
 
 | Class | On | Does |
 | --- | --- | --- |
-| `rn-press` | buttons, chips, icon buttons | colour transitions plus press scale |
+| `rn-press` | buttons, icon buttons | colour transitions plus press scale |
 | `rn-popover` | menus, select lists, popovers | fade and grow from the trigger |
 | `rn-dialog` | modal content | fade, rise 8 px, grow from the centre |
 | `rn-overlay` | backdrops | fade |
@@ -150,6 +149,7 @@ Plain `transition-colors` already uses `--rn-duration-fast` and `--rn-ease-out`.
 | `rn-toast` | toasts | rise and bounce, swipe handling |
 | `rn-enter` | rows, inline messages, loaded content | fade and rise 4 px, stagger with `--rn-i` |
 | `rn-skeleton` | loading placeholders | delayed fade-in, then a pulse |
+| `rn-late` | words such as "Checking…" | delayed fade-in |
 
 The kit components already use them. `npm run gallery -w packages/ui` shows each one, and its
 Motion section shows `rn-enter` and `rn-skeleton`.

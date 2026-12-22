@@ -24,7 +24,7 @@ only published package, `@abijith-suresh/runnel`. Its internal modules live unde
 | Path | What it is |
 | --- | --- |
 | `src/protocol.ts` | The contract between the server and its clients: operations, results, limits and error codes. |
-| `src/client/` | The `runnel` executable. It parses arguments, starts the server when needed and prints replies. Biome keeps Effect, providers and server code out, because every import here costs startup time. |
+| `src/client/` | The `runnel` executable. It parses arguments, starts the server when needed, prints replies and opens the browser. Biome keeps Effect, providers and server code out, because every import here costs startup time. |
 | `src/server/` | The background server: operations, catalog, credentials, history, database clients, scripts, and the socket and browser endpoints. |
 | `src/providers/` | The provider interface and the MongoDB provider, including the process that runs scripts. |
 | `src/shared/` | Files, framing and paths used on both sides. |
@@ -51,8 +51,9 @@ build from. It is never published on its own:
 One background server process owns the catalog, credentials, history and every
 database client. The terminal reaches it over a private Unix socket or Windows
 named pipe, one JSON line each way; the browser reaches the same operations over
-loopback HTTP. To add an operation, declare it in `protocol.ts` and implement it
-in `server/operations.ts`, which also says whether the browser may call it.
+loopback HTTP. An operation is named after its command. To add one, declare it in
+`protocol.ts` and implement it in `server/operations.ts`, which also says whether
+the browser may call it.
 
 - **One server per catalog.** The server holds an exclusive SQLite lock in
   `<home>/server/lock` for its lifetime. The operating system frees it on a crash,
@@ -60,7 +61,8 @@ in `server/operations.ts`, which also says whether the browser may call it.
 - **Upgrades.** A client that finds a server from another build stops it and starts
   its own. Nothing that was already sent is ever sent again.
 - **Clients.** One MongoDB client per credential, shared by concurrent operations
-  and closed when idle. Rotation stores a new credential, so it gets a new client.
+  and closed when idle. Replacing a connection string stores a new credential, so
+  it gets a new client.
 - **Scripts.** Each run forks one process. It receives a credential reference,
   never a connection string, and reports its database sessions so the server can
   end them when the process is gone.
@@ -98,9 +100,10 @@ credentials, real URIs, returned documents, catalogs and histories out of the
 repository.
 
 Tests run the built package the way people do. `test/harness.mts` gives each test
-a private copy of the package, its own `RUNNEL_HOME` and a stand-in credential
-store; `test/mongod.mts` is a stand-in database that speaks MongoDB's wire
-protocol. Add a regression test when the suite does not already cover a failure.
+a private copy of the package, its own `RUNNEL_HOME`, a stand-in credential store
+and stand-in commands that open no browser; `test/mongod.mts` is a stand-in
+database that speaks MongoDB's wire protocol. Add a regression test when the suite
+does not already cover a failure.
 
 ## Branches and pull requests
 
@@ -249,15 +252,15 @@ Trusted publishing needs GitHub-hosted runners, npm 11.5.1 or newer, and a
 rebuild, the next command replaces the running server. To go back to the
 published version, install it again.
 
-Registering a connection needs native credential storage (see the
+Adding a connection needs native credential storage (see the
 [CLI reference](apps/cli/skills/runnel/references/cli.md#setting-up-connections)).
 Set an absolute `RUNNEL_HOME` for an isolated catalog; each one gets its own
 server.
 
 `npm run check:mongodb` starts its own MongoDB in rootless Podman
 (`docker.io/mongodb/mongodb-community-server:8.0-ubuntu2204`) and checks permitted
-and denied access, exact integers, credential rotation, a transaction and a
-cancelled query. It uses the stand-in credential store and removes its container.
+and denied access, exact integers, a replaced connection string, a transaction and
+a cancelled query. It uses the stand-in credential store and removes its container.
 
 ## Documentation
 
@@ -267,7 +270,7 @@ Each fact has one home. Link to it instead of restating it.
 | --- | --- | --- |
 | [Project](README.md) and [npm](apps/cli/README.md) introductions | someone trying Runnel | one task, installation, who handles credentials and how to brief an agent |
 | [CLI reference](apps/cli/skills/runnel/references/cli.md) | people and agents looking up details offline | usage, limits and output examples |
-| [apps/cli/skills/runnel/SKILL.md](apps/cli/skills/runnel/SKILL.md) | agents, offline | how to work: discovery, targeting, Extended JSON, export, the script contract, recovering from errors |
+| [apps/cli/skills/runnel/SKILL.md](apps/cli/skills/runnel/SKILL.md) | agents, offline | how to work: finding and choosing connections, Extended JSON, export, the script contract, recovering from errors |
 | this file | contributors | development, CI and releases |
 
 Installed help draws syntax from command definitions. `runnel guide errors` lists

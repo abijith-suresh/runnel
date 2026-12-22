@@ -10,9 +10,9 @@ const site = resolve(import.meta.dirname, "..");
 const out = join(site, "src/assets/screens");
 // The region of each capture that the site shows.
 const regions = {
-  connections: { width: 1280, height: 324 },
-  "add-connection": { width: 940, height: 412 },
-  browse: { width: 1280, height: 800 },
+  connections: { width: 1280, height: 336 },
+  "add-connection": { width: 940, height: 440 },
+  browse: { width: 1280, height: 820 },
 };
 
 test("capture site screenshots", async (t) => {
@@ -27,46 +27,29 @@ test("capture site screenshots", async (t) => {
   await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
 
   const shots = {};
+  const dialog = page.getByRole("dialog");
   async function fillForm({ env, name }) {
-    await page.getByRole("link", { name: "Connections", exact: true }).first().click();
-    await page.getByRole("heading", { name: "Connections", exact: true }).waitFor();
-    await page.getByRole("link", { name: "Add connection" }).first().click();
-    await page.getByRole("heading", { name: "Add connection", exact: true }).waitFor();
-    // The environment chips are visually hidden radios; click their visible labels.
-    const chips = page.getByRole("radiogroup");
-    if (await page.getByRole("radio", { name: env, exact: true }).count())
-      await chips.getByText(env, { exact: true }).click();
-    else {
-      if (await page.getByRole("radio", { name: "New", exact: true }).count())
-        await chips.getByText("New", { exact: true }).click();
-      await page.getByLabel("New environment name").fill(env);
-    }
-    await page.getByLabel("Connection string", { exact: true }).fill(mongo.uri);
-    await page.getByLabel("Name", { exact: true }).fill(name);
-  }
-  async function save(name) {
-    await page.getByRole("button", { name: "Save", exact: true }).click();
-    await page.getByRole("heading", { name, exact: true }).waitFor();
-    await page.getByText("OK", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Add connection" }).first().click();
+    await dialog.getByLabel("Environment", { exact: true }).first().fill(env);
+    await dialog.getByLabel("Connection string", { exact: true }).fill(mongo.uri);
+    await dialog.getByLabel("Name", { exact: true }).fill(name);
   }
 
   for (const [index, connection] of connections.entries()) {
     await fillForm(connection);
     // The second connection shows the form with an existing environment chosen.
-    if (index === 1) {
-      await page.getByLabel("Name", { exact: true }).focus();
-      shots["add-connection"] = await screenshots(page);
-    }
-    await save(connection.name);
-  }
-
-  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
-  for (const { name } of connections)
+    if (index === 1) shots["add-connection"] = await screenshots(page);
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
     await page
-      .getByRole("row", { name: new RegExp(name) })
-      .getByText("OK")
+      .getByRole("row", { name: new RegExp(`^${connection.name}`) })
+      .getByText("accounts, reports")
+      .last()
       .waitFor();
+  }
   shots.connections = await screenshots(page);
+  // Taller than its region, so the version of this unreleased build stays outside.
+  await page.setViewportSize({ width: 1280, height: 900 });
 
   await page.getByRole("link", { name: "Browse", exact: true }).first().click();
   await page.getByRole("heading", { name: "Browse", exact: true }).waitFor();
@@ -78,7 +61,7 @@ test("capture site screenshots", async (t) => {
   await database.getByText("accounts", { exact: true }).waitFor();
   await page
     .getByRole("navigation", { name: "Collections" })
-    .getByRole("button", { name: "customers", exact: true })
+    .getByRole("link", { name: "customers", exact: true })
     .click();
   const query = page.getByRole("form", { name: "Query" });
   await query.getByLabel("Filter", { exact: true }).fill('{ "plan": "pro" }');

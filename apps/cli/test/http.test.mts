@@ -3,13 +3,13 @@ import { once } from "node:events";
 import { request } from "node:http";
 import { createConnection } from "node:net";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { harness, post } from "./harness.mts";
 
 test("loopback assets and API enforce origin, host, headers, size, token and operation boundaries", async (t) => {
   const h = harness(t);
-  const { origin, code, token, expiresAt, api } = await h.pair();
+  const { origin, code, token, api } = await h.pair();
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
-  assert(expiresAt > Date.now() && expiresAt <= Date.now() + 900000);
   const index = await fetch(origin);
   assert.equal(index.status, 200);
   assert.match(
@@ -69,8 +69,10 @@ test("loopback assets and API enforce origin, host, headers, size, token and ope
   }
   assert.equal((await post(origin, "find", { filter: "a".repeat(65536) }, token)).status, 413);
   for (const op of [
-    "ls",
-    "settings get",
+    "connection list",
+    "config list",
+    "server status",
+    "server stop",
     "describe",
     "aggregate",
     "run",
@@ -82,16 +84,15 @@ test("loopback assets and API enforce origin, host, headers, size, token and ope
     assert.equal(response.status, 403);
     assert.equal((await response.json()).error.code, "Forbidden");
   }
-  const invalid = await post(origin, "settings set", { theme: "dark", unexpected: true }, token);
+  const invalid = await post(origin, "config set", { theme: "dark", unexpected: true }, token);
   assert.equal(invalid.status, 200);
   assert.equal((await invalid.json()).error.code, "InputInvalid");
-  assert.equal((await api("list")).error.code, "EnvironmentRequired");
+  assert.equal((await api("collections")).error.code, "EnvironmentRequired");
   assert.deepEqual((await api("history")).data, { entries: [] });
-  assert.equal((await api("server status")).data.pid, h.record().pid);
-  assert.deepEqual((await api("server stop")).data, { stopped: true });
+  assert.equal((await api("overview")).data.version, (await h.run("--version")).stdout);
 });
 
-test("pairing codes are single-use under contention and at most eight sessions are issued", async (t) => {
+test("links work once, and every session lasts until the server stops", async (t) => {
   const h = harness(t);
   const { origin, code } = await h.link();
   const results = await Promise.all([
@@ -99,9 +100,37 @@ test("pairing codes are single-use under contention and at most eight sessions a
     post(origin, "session", { code }),
   ]);
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 401]);
-  for (let i = 0; i < 7; i++) await h.pair();
-  const next = await h.link();
-  assert.equal((await post(origin, "session", { code: next.code })).status, 401);
+  // Two links open at once, then more browsers than there can be open links.
+  const [a, b] = [await h.link(), await h.link()];
+  for (const { code } of [b, a])
+    assert.equal((await post(origin, "session", { code })).status, 200);
+  const sessions = [];
+  for (let i = 0; i < 10; i++) sessions.push(await h.pair());
+  for (const { api } of sessions) assert((await api("overview")).ok);
+  const dropped = await h.link();
+  for (let i = 0; i < 8; i++) await h.link();
+  assert.equal((await post(origin, "session", { code: dropped.code })).status, 401);
+});
+
+test("the page arrives with the stored theme", async (t) => {
+  const h = harness(t);
+  const { origin } = await h.link();
+  const page = async () => (await fetch(origin)).text();
+  assert.match(await page(), /<html data-theme="system"/);
+  await h.ok("config", "set", "theme", "dark");
+  assert.match(await page(), /<html data-theme="dark"/);
+});
+
+test("a browser that keeps asking keeps the server awake", async (t) => {
+  const h = harness(t);
+  const { api } = await h.pair();
+  const { pid } = h.record();
+  await h.ok("config", "set", "idle-timeout", "1ms");
+  for (let i = 0; i < 3; i++) {
+    await delay(1000);
+    assert((await api("overview")).ok);
+  }
+  assert.equal(h.record().pid, pid);
 });
 
 test("server stop promptly closes idle and stalled browser sockets", {

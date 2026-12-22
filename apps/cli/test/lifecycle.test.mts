@@ -16,7 +16,7 @@ test("twenty cold clients share one private owner", async (t) => {
   for (const command of ["status", "stop"])
     assert.deepEqual(await ok("server", command), { running: false });
   assert(!existsSync(file("server")));
-  const results = await Promise.all(Array.from({ length: 20 }, () => ok("ls")));
+  const results = await Promise.all(Array.from({ length: 20 }, () => ok("connection", "list")));
   for (const result of results) assert.deepEqual(result, { environments: [] });
   const first = record();
   assert.equal((await ok("server", "status")).pid, first.pid);
@@ -30,26 +30,26 @@ test("twenty cold clients share one private owner", async (t) => {
 test("clients recover after SIGKILL, a different build and a broken record", async (t) => {
   const h = harness(t);
   const { file, ok, record } = h;
-  await ok("ls");
+  await ok("connection", "list");
   const first = record();
   process.kill(first.pid, "SIGKILL");
   await until(async () => !(await ok("server", "status")).running);
   assert(existsSync(file("server/server.json")));
   if (process.platform !== "win32") assert(existsSync(first.endpoint));
-  await ok("ls");
+  await ok("connection", "list");
   const second = record();
   assert.notEqual(second.instance, first.instance);
   pretendUpgrade(h);
-  await ok("ls");
+  await ok("connection", "list");
   assert.notEqual(record().instance, second.instance);
   assert.equal((await ok("server", "stop")).stopped, true);
   await until(() => !existsSync(file("server/server.json")));
   for (const broken of ["{broken", Buffer.from([0xff])]) {
     writeFileSync(file("server/server.json"), broken, { mode: 0o600 });
-    await ok("ls");
+    await ok("connection", "list");
     await ok("server", "stop");
   }
-  await ok("ls");
+  await ok("connection", "list");
   assert.equal(record().pid, (await ok("server", "status")).pid);
   assert(!existsSync(file("server/server.log")));
 });
@@ -57,7 +57,7 @@ test("clients recover after SIGKILL, a different build and a broken record", asy
 test("a server that cannot start says why at once", async (t) => {
   const h = harness(t);
   mkdirSync(h.file("server/lock"), { recursive: true, mode: 0o700 });
-  const result = await h.run("ls");
+  const result = await h.run("connection", "list");
   assert.equal(result.code, 1);
   const { code, message } = JSON.parse(result.stdout).error;
   assert.equal(code, "ServerUnavailable");
@@ -66,9 +66,8 @@ test("a server that cannot start says why at once", async (t) => {
 
 test("server status cannot prolong idle lifetime", async (t) => {
   const h = harness(t);
-  await h.ok("settings", "set", "--idle-timeout-ms", "450");
-  await h.ok("server", "stop");
-  await h.ok("ls");
+  // Applies to the running server.
+  await h.ok("config", "set", "idle-timeout", "450ms");
   assert((await h.ok("server", "status")).running);
   await until(async () => !(await h.ok("server", "status")).running);
 });
@@ -76,44 +75,52 @@ test("server status cannot prolong idle lifetime", async (t) => {
 test("a sent request whose owner dies returns OutcomeUnknown and is never replayed", async (t) => {
   const h = harness(t);
   const { api } = await h.pair();
-  assert((await api("add", { env: "work", connection: "db", uri: "mongodb://localhost" })).ok);
+  assert(
+    (
+      await api("connection add", {
+        env: "work",
+        connection: "db",
+        uri: "mongodb://localhost",
+        offline: true,
+      })
+    ).ok
+  );
   writeFileSync(h.file("slow"), "");
-  const { done } = h.start(["connection", "test", "db", "-e", "work"]);
+  const { done } = h.start(["databases"]);
   await until(() => existsSync(h.file("waiting")));
   process.kill(h.record().pid, "SIGKILL");
   const result = await done;
   assert.equal(JSON.parse(result.stdout).error.code, "OutcomeUnknown");
   rmSync(h.file("slow"));
   assert.deepEqual(await h.ok("server", "status"), { running: false });
-  await h.ok("ls");
+  await h.ok("connection", "list");
 });
 
 test("stop waits for an in-flight credential commit and refuses new work", async (t) => {
   const h = harness(t);
   const { api } = await h.pair();
   writeFileSync(h.file("slow"), "");
-  const pending = api("add", { env: "work", connection: "one", uri: "mongodb://localhost" });
+  const pending = api("connection add", {
+    env: "work",
+    connection: "one",
+    uri: "mongodb://localhost",
+    offline: true,
+  });
   await until(() => existsSync(h.file("waiting")));
   const stop = h.ok("server", "stop");
   await until(async () => (await api("overview")).error?.code === "ServerStopping");
   rmSync(h.file("slow"));
   assert.equal((await pending).ok, true);
   assert.deepEqual(await stop, { stopped: true });
-  assert.equal((await h.ok("ls")).environments[0].connections[0].name, "one");
+  assert.equal((await h.ok("connection", "list")).environments[0].connections[0].name, "one");
   assert.equal(Object.keys(JSON.parse(readFileSync(h.file("keyring.json"), "utf8"))).length, 1);
 });
 
 test("socket authentication, framing and an interrupted CLI do not affect the next caller", async (t) => {
   const h = harness(t);
-  await h.ok("ls");
+  await h.ok("connection", "list");
   const { endpoint, token } = h.record();
-  async function send(text: string) {
-    const socket = createConnection(endpoint);
-    socket.write(`${text}\n`);
-    let result = "";
-    for await (const chunk of socket) result += chunk;
-    return JSON.parse(result);
-  }
+  const { send } = h;
   assert.equal(
     (await send(JSON.stringify({ token: "0".repeat(64), operation: "server stop", input: {} })))
       .error.code,
@@ -121,7 +128,8 @@ test("socket authentication, framing and an interrupted CLI do not affect the ne
   );
   assert.equal((await send("{")).error.code, "InputInvalid");
   assert.equal(
-    (await send(JSON.stringify({ token, operation: "ls", input: { bad: true } }))).error.code,
+    (await send(JSON.stringify({ token, operation: "connection list", input: { bad: true } })))
+      .error.code,
     "InputInvalid"
   );
   const idle = createConnection(endpoint);
@@ -129,9 +137,18 @@ test("socket authentication, framing and an interrupted CLI do not affect the ne
   assert.equal(h.record().token, token);
   if (process.platform === "win32") return;
   const { api } = await h.pair();
-  assert((await api("add", { env: "a", connection: "b", uri: "mongodb://localhost" })).ok);
+  assert(
+    (
+      await api("connection add", {
+        env: "a",
+        connection: "b",
+        uri: "mongodb://localhost",
+        offline: true,
+      })
+    ).ok
+  );
   writeFileSync(h.file("slow"), "");
-  const { child, done } = h.start(["connection", "test", "b", "-e", "a"]);
+  const { child, done } = h.start(["databases"]);
   await until(() => existsSync(h.file("waiting")));
   child.kill("SIGTERM");
   assert.equal((await done).code, 143);
@@ -144,10 +161,15 @@ test("an upgrade lets running work finish before it replaces the server", async 
   const { api } = await h.pair();
   const old = h.record();
   writeFileSync(h.file("slow"), "");
-  const work = api("add", { env: "work", connection: "db", uri: "mongodb://localhost" });
+  const work = api("connection add", {
+    env: "work",
+    connection: "db",
+    uri: "mongodb://localhost",
+    offline: true,
+  });
   await until(() => existsSync(h.file("waiting")));
   pretendUpgrade(h);
-  const next = h.ok("ls");
+  const next = h.ok("connection", "list");
   await delay(200);
   assert.equal(h.record().instance, old.instance);
   rmSync(h.file("slow"));
@@ -161,11 +183,16 @@ test("an upgrade still runs its command when the old server dies first", async (
   const { api } = await h.pair();
   const old = h.record();
   writeFileSync(h.file("slow"), "");
-  const work = api("add", { env: "work", connection: "db", uri: "mongodb://localhost" });
+  const work = api("connection add", {
+    env: "work",
+    connection: "db",
+    uri: "mongodb://localhost",
+    offline: true,
+  });
   work.catch(() => {});
   await until(() => existsSync(h.file("waiting")));
   pretendUpgrade(h);
-  const next = h.ok("settings", "set", "--theme", "light");
+  const next = h.ok("config", "set", "theme", "light");
   await delay(200);
   process.kill(old.pid, "SIGKILL");
   assert.equal((await next).theme, "light");
@@ -174,17 +201,26 @@ test("an upgrade still runs its command when the old server dies first", async (
 
 test("the shortest idle timeout still lets a command reach its new server", async (t) => {
   const h = harness(t);
-  await h.ok("settings", "set", "--idle-timeout-ms", "1");
+  await h.ok("config", "set", "idle-timeout", "1ms");
   await h.ok("server", "stop");
-  await h.ok("settings", "set", "--idle-timeout-ms", "1800000");
+  await h.ok("config", "set", "idle-timeout", "30m");
 });
 
 test("stop cancels a blocked database operation and delivers its outcome", async (t) => {
   const h = harness(t);
   const { api } = await h.pair();
-  assert((await api("add", { env: "work", connection: "db", uri: "mongodb://localhost" })).ok);
+  assert(
+    (
+      await api("connection add", {
+        env: "work",
+        connection: "db",
+        uri: "mongodb://localhost",
+        offline: true,
+      })
+    ).ok
+  );
   writeFileSync(h.file("slow"), "");
-  const pending = h.error("Cancelled", "connection", "test", "db", "-e", "work");
+  const pending = h.error("Cancelled", "databases");
   await until(() => existsSync(h.file("waiting")));
   assert.deepEqual(await h.ok("server", "stop"), { stopped: true });
   await pending;

@@ -98,7 +98,7 @@ assert.equal(run("--version"), manifest.version);
 assert.match(run("help"), /runnel find/);
 assert.match(run("guide", "all"), /^# Runnel/);
 try {
-  assert.deepEqual(JSON.parse(run("ls")), { ok: true, data: { environments: [] } });
+  assert.deepEqual(JSON.parse(run("connection", "list")), { ok: true, data: { environments: [] } });
 } finally {
   run("server", "stop");
 }

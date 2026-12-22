@@ -1,9 +1,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { ERRORS, type OperationName, type Reply, RunnelError } from "../protocol.ts";
+import {
+  ERRORS,
+  LIMITS,
+  type OperationName,
+  type Reply,
+  RunnelError,
+  type Settings,
+} from "../protocol.ts";
 import { version } from "../shared/runtime.ts";
-import { call, system32 } from "./connect.ts";
+import { openUi } from "./browser.ts";
+import { call } from "./connect.ts";
 import { exportDocuments } from "./export.ts";
 import { prompt, readInput } from "./input.ts";
 
@@ -15,17 +23,22 @@ type Values = Record<string, unknown> & {
   topic?: string;
   path?: string;
   args?: unknown;
-  open?: boolean;
+  key?: string;
+  value?: string;
+  print?: boolean;
+  offline?: boolean;
   output?: string;
 };
 type Handler = (values: Values) => Promise<string | Reply<unknown>>;
 type Command = {
-  operand?: "env" | "connection" | "collection" | "path" | "topic";
+  /** Input fields taken by position, each with the name people see. */
+  operands?: Record<string, string>;
   options?: Record<string, string>;
   required?: string;
   help: string;
   example?: string;
-} & ({ name: OperationName; run?: Handler } | { name: "guide" | "export"; run: Handler });
+} & ({ name: OperationName; run?: Handler } | { name: ClientCommand; run: Handler });
+type ClientCommand = "guide" | "export" | "config get";
 
 const env = { env: "Environment name" };
 const connection = { connection: "Connection name" };
@@ -41,216 +54,321 @@ const find = {
   limit: "Document limit (default 100, maximum 1000)",
   skip: "Documents to skip",
 };
+const collection = { collection: "collection" };
+const named = { operands: { connection: "name" }, options: env, required: "env" };
 const topics = ["overview", "query", "scripts", "management", "errors", "all"];
-const commands: Command[] = [
-  {
-    name: "guide",
-    operand: "topic",
-    help: `Print the offline guide [${topics.join("|")}].`,
-    example: "query",
-    run: async ({ topic }) => guide(topic),
-  },
-  {
-    name: "ls",
-    options: { refresh: "Refresh known databases" },
-    help: "List environments and connections.",
-    example: "--refresh",
-  },
-  {
-    name: "add",
-    operand: "env",
-    options: connection,
-    help: "Save a connection offline at a hidden prompt. The default name is primary.",
-    example: "work -c reports",
-    run: register("add"),
-  },
-  {
-    name: "connection rotate",
-    operand: "connection",
-    options: env,
-    required: "env",
-    help: "Check and replace a credential at a hidden prompt.",
-    example: "reports -e work",
-    run: register("connection rotate"),
-  },
-  {
-    name: "connection remove",
-    operand: "connection",
-    options: env,
-    required: "env",
-    help: "Remove a connection and its credential.",
-    example: "reports -e work",
-  },
-  {
-    name: "connection test",
-    operand: "connection",
-    options: env,
-    required: "env",
-    help: "Connect and refresh known databases.",
-    example: "reports -e work",
-  },
-  {
-    name: "environment remove",
-    operand: "env",
-    help: "Remove an environment and all its credentials.",
-    example: "work",
-  },
-  { name: "settings get", help: "Print settings. Also available as runnel settings." },
-  {
-    name: "settings set",
-    help: "Change one or more settings. Idle timeouts apply on the next server start.",
-    example: "--idle-timeout-ms 600000",
-    options: {
-      "idle-timeout-ms": "Idle server lifetime in ms, 0 keeps it running",
-      "pool-idle-timeout-ms": "Idle client lifetime in ms, 0 keeps it open",
-      "script-timeout-ms": "Default script deadline in ms, 0 disables it",
-      "history-enabled": "Record terminal queries (true or false)",
-      "history-limit": "Number of recent operations (10–1000)",
-      theme: "Browser theme (system, light or dark)",
-    },
-    run: async (input) => {
-      if (!Object.keys(input).length)
-        throw new Usage("Supply at least one setting. Run runnel help settings set for options.");
-      return call("settings set", input);
-    },
-  },
-  { name: "history", help: "Show recent terminal operations, newest first." },
-  { name: "list", options: target, help: "List collections.", example: "-e work -d sales" },
-  {
-    name: "describe",
-    operand: "collection",
-    options: { ...target, ...format },
-    help: "Show collection metadata and indexes.",
-    example: "orders",
-  },
-  {
-    name: "find",
-    operand: "collection",
-    options: find,
-    help: "Find documents.",
-    example: "orders --limit 5",
-  },
-  {
-    name: "count",
-    operand: "collection",
-    options: { ...target, ...filter },
-    help: "Count matching documents.",
-    example: "orders --filter-file query.json",
-  },
-  {
-    name: "aggregate",
-    operand: "collection",
-    options: { ...target, ...format, pipeline: "JSON or EJSON pipeline array", limit: find.limit },
-    required: "pipeline",
-    help: "Run an aggregation pipeline. It may write data.",
-    example: "orders --pipeline-file stages.json",
-  },
-  {
-    name: "export",
-    operand: "collection",
-    options: { ...find, output: "New file path" },
-    required: "output",
-    help: "Save a bounded document array without replacing an existing file.",
-    example: "orders --output orders.json --limit 20",
-    run: ({ output, ...input }) => exportDocuments(String(output), input),
-  },
-  {
-    name: "run",
-    operand: "path",
-    options: {
-      ...target,
-      ...format,
-      args: "Plain JSON arguments (default {})",
-      timeout: "Duration such as 1500ms, 30s, 5m or 1h, or 0 to disable",
-    },
-    help: "Run a script. Use -- <args...> for an array of strings.",
-    example: "report.mjs --timeout 30s -- weekly",
-    run: async ({ path, args, ...input }) => {
-      if (typeof args === "string") {
-        try {
-          // The protocol takes a JSON value. Non-finite numbers would silently turn into null.
-          args = JSON.parse(args, (_, v) => {
-            if (typeof v === "number" && !Number.isFinite(v)) throw new Error();
-            return v;
-          });
-        } catch {
-          throw new RunnelError("InputInvalid");
-        }
-      }
-      return call("run", { ...input, path: resolve(String(path)), cwd: process.cwd(), args });
-    },
-  },
-  { name: "server status", help: "Check whether the server is running." },
-  { name: "server stop", help: "Stop the server and cancel active work." },
-  {
-    name: "ui",
-    options: { open: "Open the link in your browser" },
-    help: "Print a single-use browser link valid for 60 seconds.",
-    example: "--open",
-    run: async ({ open }) => {
-      const reply = await call("ui", {});
-      if (!reply.ok) return reply;
-      if (open) await openBrowser(reply.data.url);
-      return reply.data.url;
-    },
-  },
-];
 
-function register(operation: "add" | "connection rotate"): Handler {
-  return async ({ env, connection = "primary" }) => {
-    const catalog = await call("ls", {});
-    if (!catalog.ok) return catalog;
-    const group = catalog.data.environments.find((e) => e.name === env);
-    const exists = group?.connections.some((c) => c.name === connection);
-    if (operation === "add" && exists) throw new RunnelError("NameTaken");
-    if (operation === "connection rotate" && !exists)
+/** Settings by the name people use. `read` returns undefined for a value it does not accept. */
+type Setting = {
+  field: keyof Settings;
+  help: string;
+  accepts: string;
+  read: (text: string) => Settings[keyof Settings] | undefined;
+};
+const within = (value: number, [low, high]: readonly [number, number]) =>
+  value >= low && value <= high ? value : undefined;
+function timeout(
+  field: "scriptTimeoutMs" | "idleTimeoutMs" | "poolIdleTimeoutMs",
+  help: string
+): Setting {
+  const read = (text: string) => within(duration(text), LIMITS.settings[field]);
+  return { field, help, accepts: "a duration such as 30s, 5m or 2h, or 0 for never", read };
+}
+const settings: Record<string, Setting> = {
+  theme: {
+    field: "theme",
+    help: "Colors of the UI",
+    accepts: "system, light or dark",
+    read: (text) => (["system", "light", "dark"] as const).find((theme) => theme === text),
+  },
+  history: {
+    field: "historyEnabled",
+    help: "Keep a history of commands",
+    accepts: "true or false",
+    read: (text) => (text === "true" ? true : text === "false" ? false : undefined),
+  },
+  "history-limit": {
+    field: "historyLimit",
+    help: "How many commands to keep",
+    accepts: `a whole number from ${LIMITS.settings.historyLimit.join(" to ")}`,
+    read: (text) =>
+      /^\d+$/.test(text) ? within(Number(text), LIMITS.settings.historyLimit) : undefined,
+  },
+  "script-timeout": timeout("scriptTimeoutMs", "When a running script is stopped"),
+  "idle-timeout": timeout("idleTimeoutMs", "When an unused Runnel stops"),
+  "pool-idle-timeout": timeout("poolIdleTimeoutMs", "When an unused database client closes"),
+};
+
+const groups: Record<string, Command[]> = {
+  "Query data": [
+    {
+      name: "databases",
+      options: { ...env, ...connection },
+      help: "Connect and list the databases.",
+      example: "-e work -c reports",
+    },
+    {
+      name: "collections",
+      options: target,
+      help: "List the collections in a database.",
+      example: "-e work -d sales",
+    },
+    {
+      name: "describe",
+      operands: collection,
+      options: { ...target, ...format },
+      help: "Show a collection's options and indexes.",
+      example: "orders",
+    },
+    {
+      name: "find",
+      operands: collection,
+      options: find,
+      help: "Find documents.",
+      example: "orders --limit 5",
+    },
+    {
+      name: "count",
+      operands: collection,
+      options: { ...target, ...filter },
+      help: "Count matching documents.",
+      example: "orders --filter-file query.json",
+    },
+    {
+      name: "aggregate",
+      operands: collection,
+      options: {
+        ...target,
+        ...format,
+        pipeline: "JSON or EJSON pipeline array",
+        limit: find.limit,
+      },
+      required: "pipeline",
+      help: "Run an aggregation pipeline. It may write data.",
+      example: "orders --pipeline-file stages.json",
+    },
+    {
+      name: "export",
+      operands: collection,
+      options: { ...find, output: "New file path" },
+      required: "output",
+      help: "Save documents to a new file.",
+      example: "orders --output orders.json --limit 20",
+      run: ({ output, ...input }) => exportDocuments(String(output), input),
+    },
+    {
+      name: "run",
+      operands: { path: "path" },
+      options: {
+        ...target,
+        ...format,
+        args: "Plain JSON arguments (default {})",
+        timeout: "Duration such as 1500ms, 30s, 5m or 1h, or 0 for no limit",
+      },
+      help: "Run a script. Use -- <args...> for an array of strings.",
+      example: "report.mjs --timeout 30s -- weekly",
+      run: async ({ path, args, ...input }) => {
+        if (typeof args === "string") {
+          try {
+            // The protocol takes a JSON value. Non-finite numbers would silently turn into null.
+            args = JSON.parse(args, (_, v) => {
+              if (typeof v === "number" && !Number.isFinite(v)) throw new Error();
+              return v;
+            });
+          } catch {
+            throw new RunnelError("InputInvalid");
+          }
+        }
+        return call("run", { ...input, path: resolve(String(path)), cwd: process.cwd(), args });
+      },
+    },
+  ],
+  Connections: [
+    { name: "connection list", help: "List environments, connections and databases." },
+    {
+      name: "connection add",
+      ...named,
+      options: { ...env, offline: "Save without connecting" },
+      help: "Check and save a connection string at a hidden prompt.",
+      example: "reports -e work",
+      run: secret("connection add"),
+    },
+    {
+      name: "connection replace",
+      ...named,
+      help: "Check and replace a connection string at a hidden prompt.",
+      example: "reports -e work",
+      run: secret("connection replace"),
+    },
+    {
+      name: "connection rename",
+      ...named,
+      operands: { connection: "name", name: "new-name" },
+      help: "Rename a connection.",
+      example: "reports analytics -e work",
+    },
+    {
+      name: "connection remove",
+      ...named,
+      help: "Remove a connection and its connection string.",
+      example: "reports -e work",
+    },
+    {
+      name: "environment rename",
+      operands: { env: "name", name: "new-name" },
+      help: "Rename an environment.",
+      example: "work office",
+    },
+    {
+      name: "environment remove",
+      operands: { env: "name" },
+      help: "Remove an environment and all its connections.",
+      example: "work",
+    },
+  ],
+  Settings: [
+    {
+      name: "config list",
+      help: "Show every setting.",
+      run: async () => settingsReply(await call("config list", {}), Object.keys(settings)),
+    },
+    {
+      name: "config get",
+      operands: { key: "key" },
+      help: "Show one setting.",
+      example: "theme",
+      run: async ({ key = "" }) => {
+        setting(key);
+        return settingsReply(await call("config list", {}), [key]);
+      },
+    },
+    {
+      name: "config set",
+      operands: { key: "key", value: "value" },
+      help: "Change one setting. It applies at once.",
+      example: "script-timeout 10m",
+      run: async ({ key = "", value = "" }) => {
+        const { field, accepts, read } = setting(key);
+        const next = read(value);
+        if (next === undefined) throw new Usage(`${key} takes ${accepts}.`);
+        return settingsReply(await call("config set", { [field]: next }), [key]);
+      },
+    },
+  ],
+  "Runnel itself": [
+    {
+      name: "ui",
+      options: { print: "Print the private link instead, in a terminal only" },
+      help: "Open Runnel in your browser.",
+      run: ({ print }) => openUi(print),
+    },
+    { name: "history", help: "Show recent commands, newest first." },
+    {
+      name: "guide",
+      operands: { topic: "topic" },
+      help: "Print the offline guide.",
+      example: "query",
+      run: async ({ topic }) => guide(topic),
+    },
+    { name: "server status", help: "Show whether Runnel is running." },
+    { name: "server stop", help: "Stop Runnel and cancel its work." },
+  ],
+};
+const commands = Object.values(groups).flat();
+
+function secret(operation: "connection add" | "connection replace"): Handler {
+  return async (input) => {
+    const saved = await call("connection list", {});
+    if (!saved.ok) return saved;
+    const group = saved.data.environments.find((e) => e.name === input.env);
+    const exists = group?.connections.some((c) => c.name === input.connection);
+    const add = operation === "connection add";
+    if (add && exists) throw new RunnelError("NameTaken");
+    if (!add && !exists)
       throw new RunnelError(group ? "ConnectionNotFound" : "EnvironmentNotFound");
-    return call(operation, { env, connection, uri: (await prompt()).trim() });
+    const reply = await call(operation, { ...input, uri: (await prompt()).trim() });
+    if (add && !reply.ok && !input.offline && /^(Database|Auth)/.test(reply.error.code))
+      reply.error.message += " Nothing was saved. Use --offline to save without connecting.";
+    return reply;
   };
+}
+
+function setting(key: string) {
+  const known = Object.hasOwn(settings, key) && settings[key];
+  if (!known) throw new Usage(`Choose a setting from ${Object.keys(settings).join(", ")}.`);
+  return known;
+}
+function settingsReply(reply: Reply<Settings>, keys: string[]): Reply<unknown> {
+  if (!reply.ok) return reply;
+  const shown = keys.map((key) => {
+    const { field } = setting(key);
+    const value = reply.data[field];
+    return [key, field.endsWith("Ms") ? durationText(Number(value)) : value];
+  });
+  return { ...reply, data: Object.fromEntries(shown) };
+}
+
+const units = { h: 3600000, m: 60000, s: 1000, ms: 1 };
+function duration(text: string) {
+  if (text === "0") return 0;
+  const [, count, unit] = /^(\d+)(ms|s|m|h)$/.exec(text) ?? [];
+  return Number(count) * units[unit as keyof typeof units];
+}
+function durationText(ms: number) {
+  if (!ms) return "0";
+  const [unit, size] = Object.entries(units).find(([, size]) => ms % size === 0) ?? ["ms", 1];
+  return `${ms / size}${unit}`;
 }
 
 const shorts: Record<string, string> = { env: "e", connection: "c", db: "d" };
 const files = new Set(["filter", "projection", "sort", "pipeline", "args"]);
-const flags = new Set(["open", "refresh"]);
+const flags = new Set(["print", "offline"]);
 function help(command: string) {
   const lines: string[] = [];
-  for (const { name, operand, options = {}, required, help, example } of commands) {
-    if (command && command !== name && !name.startsWith(`${command} `)) continue;
-    const arg = operand === "topic" ? "[topic]" : operand && `<${operand}>`;
-    const mandatory = required && `--${required} <value>`;
-    const usage = [
-      name,
-      arg,
-      mandatory,
-      Object.keys(options).length > Number(!!required) ? "[options]" : "",
-      name === "run" && "[-- <args...>]",
-    ]
-      .filter(Boolean)
-      .join(" ");
-    lines.push(`  runnel ${usage.padEnd(46)} ${help}`);
-    if (!command) continue;
-    for (const [key, description] of Object.entries(options)) {
-      const short = shorts[key];
-      const suffix = flags.has(key)
-        ? ""
-        : files.has(key)
-          ? ` <json> | --${key}-file <file>`
-          : " <value>";
-      lines.push(
-        `    ${`${short ? `-${short}, ` : ""}--${key}${suffix}`.padEnd(46)} ${description}`
-      );
+  const row = (left: string, right: string) => lines.push(`  ${left.padEnd(58)} ${right}`);
+  for (const [title, group] of Object.entries(groups)) {
+    const shown = group.filter(
+      ({ name }) => !command || command === name || name.startsWith(`${command} `)
+    );
+    if (shown.length && !command) lines.push("", title);
+    for (const { name, operands = {}, options = {}, required, help, example } of shown) {
+      const usage = [
+        name,
+        ...Object.values(operands).map((arg) => (arg === "topic" ? "[topic]" : `<${arg}>`)),
+        required &&
+          (shorts[required]
+            ? `-${shorts[required]} <${required}>`
+            : `--${required} ${files.has(required) ? "<json>" : "<file>"}`),
+        Object.keys(options).length > Number(!!required) && "[options]",
+        name === "run" && "[-- <args...>]",
+      ];
+      row(`runnel ${usage.filter(Boolean).join(" ")}`, help);
+      if (!command) continue;
+      for (const [key, description] of Object.entries(options)) {
+        const short = shorts[key] ? `-${shorts[key]}, ` : "";
+        const value = flags.has(key)
+          ? ""
+          : files.has(key)
+            ? ` <json> | --${key}-file <file>`
+            : " <value>";
+        row(`  ${short}--${key}${value}`, description);
+      }
+      if ("topic" in operands) row("  [topic]", topics.join(", "));
+      if ("key" in operands)
+        for (const [key, { help, accepts }] of Object.entries(settings))
+          row(`  ${key}`, `${help}: ${accepts}`);
+      lines.push(`  Example   runnel ${name} ${example ?? ""}`.trimEnd(), "");
     }
-    lines.push(`  Example   runnel ${name} ${example ?? ""}`.trimEnd(), "");
   }
-  if (!lines.length) throw new Usage("Unknown command.");
+  if (!lines.length) throw new Usage("Unknown command. Run runnel help.");
   return [
-    "Runnel — named database access for agents",
-    "",
+    "Runnel: named database access for agents",
+    ...(command ? [""] : []),
     ...lines,
-    "",
-    "Omit -e, -c or -d on queries when there is one choice. Only non-system databases are inferred.",
+    ...(command ? [] : [""]),
+    "Leave out -e, -c or -d when there is only one choice. System databases don't count.",
     "Use - as an input filename to read stdin.",
-    "Run runnel help <command> for options, --version for the version, or runnel guide for examples.",
+    "Run runnel help <command> for options, runnel guide for examples, or runnel --version.",
   ].join("\n");
 }
 function guide(topic = "overview") {
@@ -271,40 +389,15 @@ function guide(topic = "overview") {
 
 function value(key: string, text: string) {
   if (key === "timeout") {
-    const units: Record<string, number> = { ms: 1, s: 1000, m: 60000, h: 3600000 };
-    if (text === "0") return 0;
-    const match = /^(\d+)(ms|s|m|h)$/.exec(text);
-    if (!match) throw new Usage("Use --timeout with a duration such as 30s, or 0.");
-    return Number(match[1]) * Number(units[String(match[2])]);
+    const ms = duration(text);
+    if (Number.isNaN(ms)) throw new Usage("Use --timeout with a duration such as 30s, or 0.");
+    return ms;
   }
-  if (key.endsWith("-ms") || ["limit", "skip", "history-limit"].includes(key)) {
+  if (key === "limit" || key === "skip") {
     if (!/^\d+$/.test(text)) throw new Usage(`--${key} requires a nonnegative integer.`);
     return Number(text);
   }
-  if (key === "history-enabled") {
-    if (text !== "true" && text !== "false")
-      throw new Usage("Use --history-enabled true or false.");
-    return text === "true";
-  }
   return text;
-}
-
-async function openBrowser(url: string) {
-  const { spawn } = await import("node:child_process");
-  const windows = process.platform === "win32";
-  const command = windows
-    ? system32("rundll32.exe")
-    : process.platform === "darwin"
-      ? "open"
-      : "xdg-open";
-  const child = spawn(command, windows ? ["url.dll,FileProtocolHandler", url] : [url], {
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  child.once("error", () =>
-    process.stderr.write("Cannot open the browser. Use the printed link.\n")
-  );
-  child.unref();
 }
 
 async function parse(command: Command, args: string[], trailing?: string[]) {
@@ -323,12 +416,12 @@ async function parse(command: Command, args: string[], trailing?: string[]) {
     allowPositionals: true,
   });
   const input: Values = {};
-  const { operand, required } = command;
-  if (positionals.length > Number(!!operand)) throw new Usage("Unexpected argument.");
-  if (operand) {
-    const arg = positionals[0];
-    if (!arg && operand !== "topic") throw new Usage(`Missing <${operand}> argument.`);
-    if (arg) input[operand] = arg;
+  const { operands = {}, required } = command;
+  if (positionals.length > Object.keys(operands).length) throw new Usage("Unexpected argument.");
+  for (const [index, [field, name]] of Object.entries(operands).entries()) {
+    const arg = positionals[index];
+    if (!arg && field !== "topic") throw new Usage(`Missing <${name}> argument.`);
+    if (arg) input[field] = arg;
   }
   const sources = new Map<string, string>();
   for (const token of tokens) {
@@ -337,8 +430,7 @@ async function parse(command: Command, args: string[], trailing?: string[]) {
     if (!Object.hasOwn(options, key))
       throw new Usage(`Unknown option. Run runnel help ${command.name} for usage.`);
     const stem = key.replace(/-file$/, "");
-    const field =
-      stem === "timeout" ? "timeoutMs" : stem.replace(/-./g, (s) => s.slice(1).toUpperCase());
+    const field = stem === "timeout" ? "timeoutMs" : stem;
     if (field in input || sources.has(field))
       throw new Usage(`Supply --${stem} only once, inline or from a file where supported.`);
     if (flags.has(key)) {
@@ -372,12 +464,19 @@ export async function execute(argv: string[]): Promise<string | Reply<unknown>> 
   const args = stop < 0 ? argv : argv.slice(0, stop);
   const name = args.shift() ?? "";
   if (name === "--help" || name === "-h") return help("");
-  const group = commands.some((c) => c.name.startsWith(`${name} `));
-  const action = group && args[0] && !args[0].startsWith("-") ? args.shift() : undefined;
+  const actions = commands.flatMap((c) =>
+    c.name.startsWith(`${name} `) ? c.name.slice(name.length + 1) : []
+  );
+  const action = actions.length && args[0] && !args[0].startsWith("-") ? args.shift() : undefined;
   const key = action ? `${name} ${action}` : name;
   if (args.includes("--help") || args.includes("-h")) return help(key);
-  const command = commands.find((c) => c.name === (key === "settings" ? "settings get" : key));
-  if (!command) throw new Usage(group ? "Missing or invalid action." : "Unknown command.");
+  const command = commands.find((c) => c.name === key);
+  if (!command)
+    throw new Usage(
+      actions.length
+        ? `Choose what to do: runnel ${name} ${actions.join(", ")}.`
+        : "Unknown command. Run runnel help."
+    );
   const input = await parse(command, args, stop < 0 ? undefined : argv.slice(stop + 1));
   return command.run ? command.run(input) : call(command.name as OperationName, input);
 }

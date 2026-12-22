@@ -9,15 +9,15 @@ import { mongod } from "./mongod.mts";
 
 async function fixture(t: TestContext) {
   const h = harness(t);
-  const mongo = await mongod(t, { databases: ["shop", "reports"] });
+  const databases = ["shop", "reports"];
+  const mongo = await mongod(t, { databases });
   const { api } = await h.pair();
   const pair = { env: "local", connection: "primary" };
-  assert((await api("add", { ...pair, uri: mongo.uri })).ok);
-  assert((await api("connection test", pair)).ok);
+  assert((await api("connection add", { ...pair, uri: mongo.uri })).ok);
   const path = h.file("entry #%.mjs");
   const args = ["run", path, "-d", "shop"];
   const script = (body: string) => writeFileSync(path, body);
-  return { ...h, ...mongo, args, script };
+  return { ...h, ...mongo, databases, args, script };
 }
 
 test("one script can connect, commit a transaction and return native BSON", async (t) => {
@@ -109,6 +109,17 @@ test("exits and asynchronous failures after return fail the run without replay",
   }
   f.script('export default ({connect})=>connect({db:"missing"})');
   await f.error("DatabaseNotFound", ...f.args);
+  f.script('export default ({connect})=>connect({db:""})');
+  await f.error("InputInvalid", ...f.args);
+  // Created since the connection was added. One question is enough for both.
+  f.databases.push("fresh");
+  const asked = () => f.commands.filter((c) => "listDatabases" in c).length;
+  const before = asked();
+  f.script(
+    'export default async ({connect})=>[(await connect({db:"fresh"})).databaseName,!!await connect({db:"fresh"})]'
+  );
+  assert.deepEqual((await f.ok(...f.args)).value, ["fresh", true]);
+  assert.equal(asked(), before + 1);
   f.script("export default 1");
   await f.error("ScriptInvalid", ...f.args);
   f.script(`export default ({signal,connect})=>{
@@ -171,7 +182,7 @@ test("a blocked script does not outlive a killed server", async (t) => {
       return true;
     }
   });
-  await f.ok("ls");
+  await f.ok("connection", "list");
 });
 
 test("a script's session ends even when its connection was removed meanwhile", async (t) => {
@@ -264,7 +275,6 @@ test("failed spawns release the four script slots", async (t) => {
   const m = await mongod(t);
   const { api } = await h.pair();
   const target = { env: "work", connection: "primary" };
-  assert((await api("add", { ...target, uri: m.uri })).ok);
-  assert((await api("connection test", target)).ok);
+  assert((await api("connection add", { ...target, uri: m.uri })).ok);
   for (let i = 0; i < 5; i++) await h.error("ScriptFailed", "run", "unused.mjs", "--timeout", "3s");
 });

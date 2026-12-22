@@ -1,133 +1,34 @@
 import {
   Button,
-  ButtonLink,
   cn,
   EmptyState,
   Icon,
+  InlineError,
   ListIndicator,
   Page,
   PageHeader,
   Panel,
-  SegmentedControl,
   Select,
   TextField,
 } from "@runnel/ui";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  flush,
-  Match,
-  onCleanup,
-  Show,
-  Switch,
-} from "solid-js";
-import { type Data, type Failure, type Input, LIMITS, type Reply } from "../../src/protocol.ts";
+import type { JSX } from "@solidjs/web";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { type Data, ERRORS, type Input, LIMITS } from "../../src/protocol.ts";
 import { call, environments } from "../api";
-import { CopyButton } from "../copy";
-import { enter, findConnection, key, runTest, settle, userDatabases } from "../model";
-import { href } from "../router";
+import { Documents } from "../documents";
+import { check, checkFailure, createRead, enter, findConnection, userDatabases } from "../model";
+import { go, href, type Place } from "../router";
+import { AddButton } from "./Connections";
 
-type FindQuery = Input<"find"> & { limit: number; skip: number };
-type Result =
-  | { kind: "find"; query: FindQuery; starts: number[]; value: Data<"find"> }
-  | { kind: "count"; count: number };
+type Query = Input<"find"> & { limit: number; skip: number };
+/** One page of documents, the query behind it and where the pages before it started. */
+type Result = { query: Query; starts: number[]; found: Data<"find"> };
+type Collection = Required<Place>;
 
-// Kept for the session, so leaving the screen and coming back keeps the place.
-const [target, setTarget] = createSignal<string | null>(null);
-const [db, setDb] = createSignal<string | null>(null);
-const [collections, setCollections] = createSignal<string[] | null>(null);
-const [collection, setCollection] = createSignal<string | null>(null);
-const [mode, setMode] = createSignal<"find" | "count">("find");
-const [filter, setFilter] = createSignal("");
-const [sort, setSort] = createSignal("");
-const [limit, setLimit] = createSignal("20");
-const [result, setResult] = createSignal<Result | null>(null);
-const [error, setError] = createSignal<Failure | null>(null);
-const [pending, setPending] = createSignal<AbortController>();
-const busy = () => !!pending();
-
-const split = (value: string | null) => {
-  const [env, connection] = value?.split("\u0000") ?? [];
-  return env && connection ? { env, connection } : null;
-};
-
-function cancel() {
-  pending()?.abort();
-  setPending(undefined);
-  setResult(null);
-}
-
-async function load<T>(
-  work: (signal: AbortSignal) => Promise<Reply<T>>,
-  apply: (value: T) => void
-) {
-  pending()?.abort();
-  const controller = new AbortController();
-  const { signal } = controller;
-  setPending(controller);
-  const started = performance.now();
-  setError(null);
-  const reply = await work(signal);
-  if (!result()) await settle(started);
-  if (signal.aborted) return;
-  setPending(undefined);
-  if (reply.ok) apply(reply.data);
-  else {
-    setResult(null);
-    setError(reply.error);
-  }
-}
-
-export function clearBrowse(env?: string, connection?: string) {
-  const selected = split(target());
-  if (env && (selected?.env !== env || (connection && selected.connection !== connection))) return;
-  chooseConnection(null);
-  setFilter("");
-  setSort("");
-  setLimit("20");
-}
-
-function chooseConnection(value: string | null) {
-  setTarget(value);
-  chooseDatabase(null);
-  const t = split(value);
-  if (!t) return;
-  void load(
-    (signal) => runTest(t, signal),
-    ({ databases }) => {
-      const names = userDatabases(databases);
-      if (names.length === 1) chooseDatabase(names[0] ?? null);
-    }
-  );
-}
-
-function chooseDatabase(value: string | null) {
-  cancel();
-  setDb(value);
-  setCollections(null);
-  setCollection(null);
-  setError(null);
-  if (!value) return;
-  const t = split(target());
-  if (!t) return;
-  void load(
-    (signal) => call("list", { ...t, db: value }, signal),
-    (value) => setCollections(value.collections.map((c) => c.name).sort())
-  );
-}
-
-function chooseCollection(name: string) {
-  if (collection() !== name || mode() !== "find") setResult(null);
-  setCollection(name);
-  setFilter("");
-  setSort("");
-  setMode("find");
-  // Writes are batched; commit them so the query reads the new collection.
-  flush();
-  run();
-}
+// What is typed for a collection stays while the person looks at another screen, unless its
+// connection was replaced by one to another host.
+const blank = { filter: "", sort: "", limit: "20" };
+const [draft, setDraft] = createSignal({ at: "", ...blank });
 
 const objectProblem = (text: string) => {
   if (!text.trim()) return null;
@@ -137,550 +38,330 @@ const objectProblem = (text: string) => {
   } catch {}
   return "Enter a JSON object.";
 };
-const limitProblem = () => {
-  const n = Number(limit());
+const limitProblem = (text: string) => {
+  const n = Number(text);
   return Number.isInteger(n) && n >= 1 && n <= LIMITS.documents ? null : `1 to ${LIMITS.documents}`;
 };
-
-/** One page of a find; paging repeats the query that produced the page. */
-function find(query: FindQuery, starts: number[] = []) {
-  void load(
-    (signal) => call("find", query, signal),
-    (value) => setResult({ kind: "find", query, starts, value })
-  );
-}
-
-function run() {
-  const t = split(target());
-  const database = db();
-  const name = collection();
-  if (!t || !database || !name) return;
-  if (objectProblem(filter()) || (mode() === "find" && (objectProblem(sort()) || limitProblem())))
-    return cancel();
-  const base = { ...t, db: database, collection: name, filter: filter().trim() || "{}" };
-  if (mode() === "count") {
-    void load(
-      (signal) => call("count", base, signal),
-      (value) => setResult({ kind: "count", count: value.count })
-    );
-    return;
-  }
-  const order = sort().trim();
-  find({
-    format: "ejson",
-    ...base,
-    ...(order ? { sort: order } : {}),
-    limit: Number(limit()),
-    skip: 0,
-  });
-}
-
 const grouped = new Intl.NumberFormat();
 
-/** A type wrapper such as { "$oid": "…" } around a single value. */
-const wrapper = (value: unknown): boolean => {
-  if (value === null || typeof value !== "object") return true;
-  if (Array.isArray(value)) return false;
-  const keys = Object.keys(value);
-  return (
-    keys.length === 1 &&
-    keys[0]?.startsWith("$") === true &&
-    wrapper((value as Record<string, unknown>)[keys[0]])
-  );
-};
-
-/**
- * A display token. The kinds colour keys, $-prefixed type keys ({ "$oid": … }), strings,
- * numbers and literals; "plain" is punctuation and whitespace. The tokens joined are the text
- * that is shown and copied.
- */
-type Kind = "key" | "type" | "string" | "number" | "literal" | "plain";
-type Token = [kind: Kind, text: string];
-
-const scalar = (value: unknown): Token => [
-  typeof value === "string" ? "string" : typeof value === "number" ? "number" : "literal",
-  JSON.stringify(value),
-];
-const label = (name: string): Token => [
-  name.startsWith("$") ? "type" : "key",
-  JSON.stringify(name),
-];
-
-const inline = (value: unknown, out: Token[]) => {
-  if (value === null || typeof value !== "object") {
-    out.push(scalar(value));
-    return;
-  }
-  for (const [k, v] of Object.entries(value)) {
-    out.push(["plain", "{ "], label(k), ["plain", ": "]);
-    inline(v, out);
-    out.push(["plain", " }"]);
-  }
-};
-
-const safe = (text: string) => {
-  const n = Number(text);
-  return Number.isSafeInteger(n) ? n : null;
-};
-
-/**
- * Canonical to relaxed EJSON for display: numbers become plain numbers and dates ISO strings,
- * except where that would lose a value (an Int64 beyond 2^53, a non-finite double, -0).
- */
-function relaxed(value: unknown): unknown {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(relaxed);
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record);
-  const only = keys.length === 1 ? keys[0] : undefined;
-  const text = only ? record[only] : undefined;
-  if (typeof text === "string") {
-    if (only === "$numberInt") return Number(text);
-    if (only === "$numberLong") return safe(text) ?? value;
-    if (only === "$numberDouble") {
-      const n = Number(text);
-      return Number.isFinite(n) && !Object.is(n, -0) ? n : value;
-    }
-  }
-  if (only === "$date" && text !== null && typeof text === "object") {
-    const ms = safe(String((text as { $numberLong?: unknown }).$numberLong));
-    if (ms !== null && ms >= 0 && ms < 253402300800000)
-      return { $date: new Date(ms).toISOString().replace(".000Z", "Z") };
-  }
-  return Object.fromEntries(keys.map((k) => [k, relaxed(record[k])]));
-}
-
-/** Indented EJSON, with type wrappers kept on their value's line. */
-function ejson(value: unknown, out: Token[] = [], depth = 0): Token[] {
-  if (wrapper(value)) {
-    inline(value, out);
-    return out;
-  }
-  const pad = "  ".repeat(depth + 1);
-  const end = "  ".repeat(depth);
-  const array = Array.isArray(value);
-  const entries = Object.entries(value as Record<string, unknown>);
-  if (entries.length === 0) {
-    out.push(["plain", array ? "[]" : "{}"]);
-    return out;
-  }
-  out.push(["plain", array ? "[\n" : "{\n"]);
-  entries.forEach(([k, v], i) => {
-    out.push(["plain", i === 0 ? pad : `,\n${pad}`]);
-    if (!array) out.push(label(k), ["plain", ": "]);
-    ejson(v, out, depth + 1);
-  });
-  out.push(["plain", `\n${end}${array ? "]" : "}"}`]);
-  return out;
-}
-
-const tone: Record<Kind, string | undefined> = {
-  key: "text-code-key",
-  type: "text-code-type",
-  string: "text-code-string",
-  number: "text-code-number",
-  literal: "text-code-number",
-  plain: undefined,
-};
-/** Past this many tokens a document shows as plain text, so a huge page stays light. */
-const highlightLimit = 10_000;
-
-/** The tokens as text nodes, coloured by kind; never parsed as markup. */
-function Highlighted(props: { tokens: Token[] }) {
-  return (
-    <Show
-      when={props.tokens.length <= highlightLimit}
-      fallback={<span class="text-fg">{props.tokens.map((t) => t[1]).join("")}</span>}
-    >
-      {props.tokens.map(([kind, text]) =>
-        kind === "plain" ? text : <span class={tone[kind]}>{text}</span>
-      )}
-    </Show>
-  );
-}
-
-function Documents(props: { result: Extract<Result, { kind: "find" }> }) {
-  const documents = () => props.result.value.documents;
-  const skip = () => props.result.query.skip;
-  const size = () => props.result.query.limit;
-  const first = () => skip() + 1;
-  const last = () => skip() + documents().length;
-  // A single document over the byte budget comes back as an empty page; step past it.
-  const next = () => skip() + Math.max(1, documents().length);
-  const truncation = () => {
-    const { truncated } = props.result.value;
-    if (!truncated) return null;
-    return truncated === "bytes"
-      ? `Truncated at ${LIMITS.resultBytes / 1024} KiB`
-      : `Truncated at ${grouped.format(size())} documents`;
-  };
-  return (
-    <div class="flex flex-col">
-      <div class="flex min-h-11 items-center justify-between gap-3 border-b border-line px-4 py-2">
-        <p class="flex min-w-0 items-center gap-3 text-sm text-fg-muted" aria-live="polite">
-          <span class="font-mono tabular-nums text-fg">
-            {documents().length === 0
-              ? "0"
-              : `${grouped.format(first())}–${grouped.format(last())}`}
-          </span>
-          <Show when={truncation()}>
-            {(text) => <span class="truncate text-warning">{text()}</span>}
-          </Show>
-        </p>
-        <div class="flex items-center gap-1">
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="Previous page"
-            disabled={busy() || props.result.starts.length === 0}
-            onClick={() => {
-              const starts = props.result.starts;
-              find({ ...props.result.query, skip: starts.at(-1) ?? 0 }, starts.slice(0, -1));
-            }}
-          >
-            <Icon name="chevron-right" size={14} class="rotate-180" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="Next page"
-            disabled={busy() || !props.result.value.truncated}
-            onClick={() =>
-              find({ ...props.result.query, skip: next() }, [...props.result.starts, skip()])
-            }
-          >
-            <Icon name="chevron-right" size={14} />
-          </Button>
-        </div>
-      </div>
-      <Show
-        when={documents().length > 0}
-        fallback={
-          <p class={`px-4 py-10 text-center text-fg-muted ${enter(0)}`}>
-            {props.result.value.truncated
-              ? "This document is over the page budget. Step past it with Next."
-              : props.result.query.filter !== "{}"
-                ? "No documents match this filter"
-                : skip() > 0
-                  ? "No more documents"
-                  : "This collection is empty"}
-          </p>
-        }
-      >
-        <ol aria-label="Documents" class="flex flex-col">
-          <For each={documents()}>
-            {(document, i) => {
-              const tokens = ejson(relaxed(document));
-              const text = tokens.map((t) => t[1]).join("");
-              return (
-                <li class={`group relative border-b border-line last:border-b-0 ${enter(i())}`}>
-                  <pre class="overflow-x-auto py-3 pr-12 pl-4 font-mono text-[0.8rem] leading-5 text-fg-muted max-md:wrap-anywhere max-md:whitespace-pre-wrap">
-                    <Highlighted tokens={tokens} />
-                  </pre>
-                  <CopyButton
-                    text={() => text}
-                    label="Copy document"
-                    class="absolute top-2 right-2 bg-surface opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-                  />
-                </li>
-              );
-            }}
-          </For>
-        </ol>
-      </Show>
-    </div>
-  );
-}
-
-const found = () => {
-  const r = result();
-  return r?.kind === "find" ? r : false;
-};
-const counted = () => {
-  const r = result();
-  return r?.kind === "count" ? r : false;
-};
-
-/** Placeholder for a result on its way. Invisible for the first 200 ms, so fast loads skip it. */
+/** Placeholder for documents on their way. Invisible for the first 200 ms, so fast loads skip it. */
 function Loading() {
   return (
     <div aria-busy="true">
       <span class="sr-only" role="status">
         Loading
       </span>
-      <Show
-        when={mode() === "find"}
-        fallback={
-          <div aria-hidden="true" class="flex flex-col gap-2 px-4 py-6">
-            <span class="rn-skeleton h-3.5 w-36" />
-            <span class="rn-skeleton h-7 w-20" />
-          </div>
-        }
-      >
-        <div aria-hidden="true">
-          <div class="flex min-h-11 items-center border-b border-line px-4">
-            <span class="rn-skeleton h-3.5 w-14" />
-          </div>
-          <For each={[0, 1, 2]}>
-            {() => (
-              <div class="flex flex-col gap-2 border-b border-line px-4 py-4 last:border-b-0">
-                <span class="rn-skeleton h-3 w-3" />
-                <span class="rn-skeleton ml-4 h-3 w-2/3" />
-                <span class="rn-skeleton ml-4 h-3 w-1/3" />
-                <span class="rn-skeleton ml-4 h-3 w-1/2" />
-                <span class="rn-skeleton h-3 w-3" />
-              </div>
-            )}
-          </For>
+      <div aria-hidden="true">
+        <div class="flex h-11 items-center border-b border-line px-4">
+          <span class="h-3 w-14 rn-skeleton" />
         </div>
-      </Show>
+        <For each={[0, 1, 2]}>
+          {() => (
+            <div class="flex flex-col gap-2 border-b border-line p-4 last:border-b-0">
+              <span class="h-3 w-3 rn-skeleton" />
+              <span class="ml-4 h-3 w-2/3 rn-skeleton" />
+              <span class="ml-4 h-3 w-1/2 rn-skeleton" />
+              <span class="h-3 w-3 rn-skeleton" />
+            </div>
+          )}
+        </For>
+      </div>
     </div>
   );
 }
 
-function Results() {
-  return (
-    <Show
-      when={error()}
-      fallback={
-        <Switch>
-          <Match when={found()}>{(r) => <Documents result={r()} />}</Match>
-          <Match when={counted()}>
-            {(r) => (
-              <div class={`flex flex-col gap-1 px-4 py-6 ${enter(0)}`} aria-live="polite">
-                <span class="text-sm text-fg-muted">Matching documents</span>
-                <span class="font-mono text-2xl tabular-nums text-fg">
-                  {grouped.format(r().count)}
-                </span>
-              </div>
-            )}
-          </Match>
-          <Match when={busy() && collection()}>
-            <Loading />
-          </Match>
-        </Switch>
-      }
-    >
-      {(e) => (
-        <p
-          class={`flex items-start gap-2 px-4 py-4 text-sm text-fg-muted ${enter(0)}`}
-          role="alert"
-        >
-          <Icon name="alert" size={14} class="mt-0.5 text-danger" />
-          <span>
-            <span class="font-mono text-danger">{e().code}</span> {e().message}
-          </span>
-        </p>
-      )}
-    </Show>
-  );
-}
+const Hint = (props: { children: JSX.Element }) => (
+  <p class={`px-4 py-10 text-center text-fg-muted ${enter(0)}`}>{props.children}</p>
+);
+const Failed = (props: { children: string }) => (
+  <InlineError role="alert" class="p-4">
+    {props.children}
+  </InlineError>
+);
 
-function Query() {
+/** Mounted once per collection, so its place never changes. */
+function CollectionView({ place }: { place: Collection }) {
+  const { env, conn: connection, db, collection } = place;
+  const result = createRead<Result>();
+  const total = createRead<number>();
   const [tried, setTried] = createSignal(false);
+  const at = `${href.browse(place)} ${findConnection(env, connection)?.host}`;
+  const text = () => (draft().at === at ? draft() : { at, ...blank });
+  const edit = (part: Partial<typeof blank>) => setDraft({ ...text(), ...part });
+
+  /** One page of a find; paging repeats the query that produced the page. */
+  async function find(query: Query, starts: number[] = []) {
+    await result.read(async (signal) => {
+      const reply = await call("find", query, signal);
+      if (!reply.ok) return reply;
+      const { documents, truncated } = reply.data;
+      // The last page says how many there are.
+      if (!truncated && (documents.length || !query.skip)) total.set(query.skip + documents.length);
+      return { ok: true, data: { query, starts, found: reply.data } };
+    });
+  }
+  function run() {
+    const { filter, sort, limit } = text();
+    setTried(true);
+    if (objectProblem(filter) || objectProblem(sort) || limitProblem(limit)) return;
+    total.set();
+    void find({
+      env,
+      connection,
+      db,
+      collection,
+      format: "ejson",
+      filter: filter.trim() || "{}",
+      ...(sort.trim() ? { sort: sort.trim() } : {}),
+      limit: Number(limit),
+      skip: 0,
+    });
+  }
+  const count = ({ filter }: Query) =>
+    void total.read(async (signal) => {
+      const input = { env, connection, db, collection, ...(filter ? { filter } : {}) };
+      const reply = await call("count", input, signal);
+      return reply.ok ? { ok: true, data: reply.data.count } : reply;
+    });
+  onSettled(run);
+
   return (
-    <form
-      class="flex flex-col gap-3 border-b border-line p-4"
-      aria-label="Query"
-      onSubmit={(event) => {
-        event.preventDefault();
-        setTried(true);
-        run();
-      }}
-    >
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="min-w-0 truncate font-mono text-md text-fg">{collection()}</h2>
-        <SegmentedControl
-          aria-label="Operation"
-          value={mode()}
-          onChange={(value) => {
-            setMode(value === "count" ? "count" : "find");
-            setResult(null);
-            setError(null);
-            // Switching answers straight away with the same filter; Run is for edits.
-            flush();
-            run();
-          }}
-          options={[
-            { value: "find", label: "Find" },
-            { value: "count", label: "Count" },
-          ]}
-        />
-      </div>
-      <div class="flex flex-col gap-3 lg:flex-row lg:items-start">
-        <TextField
-          class="min-w-0 flex-[2]"
-          aria-label="Filter"
-          placeholder='{ "status": "active" }'
-          mono
-          value={filter()}
-          onChange={setFilter}
-          error={tried() && objectProblem(filter())}
-        />
-        <Show when={mode() === "find"}>
+    <>
+      <form
+        class="flex flex-col gap-3 border-b border-line p-4"
+        aria-label="Query"
+        onSubmit={(event) => {
+          event.preventDefault();
+          run();
+        }}
+      >
+        <h2 class="truncate font-mono text-md text-fg" title={collection}>
+          {collection}
+        </h2>
+        <div class="flex flex-wrap items-start gap-3 lg:flex-nowrap">
           <TextField
-            class={`min-w-0 flex-1 ${enter(0)}`}
-            aria-label="Sort"
-            placeholder='{ "_id": -1 }'
+            class="min-w-0 basis-full lg:flex-2 lg:basis-0"
+            label="Filter"
             mono
-            value={sort()}
-            onChange={setSort}
-            error={tried() && objectProblem(sort())}
+            value={text().filter}
+            onChange={(filter) => edit({ filter })}
+            error={tried() && objectProblem(text().filter)}
           />
           <TextField
-            class={`w-full lg:w-24 ${enter(1)}`}
-            aria-label="Limit"
+            class="min-w-0 flex-1"
+            label="Sort"
+            mono
+            value={text().sort}
+            onChange={(sort) => edit({ sort })}
+            error={tried() && objectProblem(text().sort)}
+          />
+          <TextField
+            class="w-24"
+            label="Limit"
             type="number"
             min={1}
             max={LIMITS.documents}
             mono
-            value={limit()}
-            onChange={setLimit}
-            error={tried() && limitProblem()}
+            value={text().limit}
+            onChange={(limit) => edit({ limit })}
+            error={tried() && limitProblem(text().limit)}
           />
-        </Show>
-        <Button variant="primary" type="submit" disabled={busy()}>
-          {busy() ? "Running…" : "Run"}
-        </Button>
-      </div>
-    </form>
+          {/* As wide as its longest label and level with the fields, under their labels. */}
+          <Button
+            variant="primary"
+            type="submit"
+            class="min-w-20 max-sm:w-full sm:mt-5.5"
+            disabled={result.busy()}
+          >
+            {result.busy() ? "Running…" : "Run"}
+          </Button>
+        </div>
+      </form>
+      <Show
+        when={result.data()}
+        fallback={
+          <Show when={result.error()} fallback={result.busy() && <Loading />}>
+            {(failure) => <Failed>{failure().message}</Failed>}
+          </Show>
+        }
+      >
+        {(page) => (
+          <div
+            class={cn(
+              "transition-opacity duration-(--rn-duration-base)",
+              result.busy() && "opacity-60 delay-200"
+            )}
+          >
+            <Results
+              result={page()}
+              total={total}
+              busy={result.busy()}
+              onPage={(skip, starts) => void find({ ...page().query, skip }, starts)}
+              onCount={() => count(page().query)}
+            />
+          </div>
+        )}
+      </Show>
+    </>
   );
 }
 
-export function Browse() {
-  const options = createMemo(() =>
-    environments().flatMap((env) =>
-      env.connections.map((c) => ({
-        value: key(env.name, c.name),
-        label: `${env.name} / ${c.name}`,
-      }))
-    )
-  );
-  onCleanup(() => {
-    if (!pending()) return;
-    if (!collections()) chooseConnection(null);
-    else cancel();
-  });
-  createEffect(options, (current) => {
-    if (current.some((o) => o.value === target())) return;
-    chooseConnection(current.length === 1 ? (current[0]?.value ?? null) : null);
-  });
-  // Keep an open listbox stable when an overview refresh returns the same names.
-  const databases = createMemo((previous?: { value: string; label: string }[]) => {
-    const t = split(target());
-    const names = t ? userDatabases(findConnection(t.env, t.connection)?.knownDatabases ?? []) : [];
-    if (previous?.length === names.length && names.every((name, i) => name === previous[i]?.value))
-      return previous;
-    return names.map((name) => ({ value: name, label: name }));
-  });
+function Results(props: {
+  result: Result;
+  total: ReturnType<typeof createRead<number>>;
+  busy: boolean;
+  onPage: (skip: number, starts: number[]) => void;
+  onCount: () => void;
+}) {
+  const documents = () => props.result.found.documents;
+  const truncated = () => props.result.found.truncated;
+  const skip = () => props.result.query.skip;
+  // A single document over the size limit comes back as an empty page; step past it.
+  const length = () => documents().length || (truncated() ? 1 : 0);
+  const range = () => {
+    const first = grouped.format(skip() + 1);
+    const last = grouped.format(skip() + length());
+    return first === last ? first : `${first}–${last}`;
+  };
+  const known = () => {
+    const total = props.total.data();
+    return total === undefined ? undefined : ` of ${grouped.format(total)}`;
+  };
   return (
-    <Page>
-      <PageHeader title="Browse" />
+    <>
+      <Show when={length() || skip()}>
+        <div class="flex min-h-11 items-center justify-between gap-3 border-b border-line px-4 py-2">
+          <div class="flex min-w-0 items-center gap-2">
+            <Show when={length()}>
+              <p aria-live="polite" class="whitespace-nowrap tabular-nums">
+                {range()}
+                {known()}
+              </p>
+              <Show when={!known()}>
+                <Button
+                  size="sm"
+                  disabled={props.busy || props.total.busy()}
+                  onClick={props.onCount}
+                >
+                  {props.total.busy() ? "Counting…" : "Count"}
+                </Button>
+              </Show>
+              <Show when={props.total.error()}>
+                {(failure) => <InlineError role="alert">{failure().message}</InlineError>}
+              </Show>
+            </Show>
+          </div>
+          <div class="flex items-center gap-1">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Previous page"
+              disabled={props.busy || props.result.starts.length === 0}
+              onClick={() => {
+                const { starts } = props.result;
+                props.onPage(starts.at(-1) ?? 0, starts.slice(0, -1));
+              }}
+            >
+              <Icon name="chevron-right" size={14} class="rotate-180" />
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Next page"
+              disabled={props.busy || !truncated()}
+              onClick={() => props.onPage(skip() + length(), [...props.result.starts, skip()])}
+            >
+              <Icon name="chevron-right" size={14} />
+            </Button>
+          </div>
+        </div>
+      </Show>
       <Show
-        when={options().length > 0}
+        when={documents().length > 0}
         fallback={
-          <EmptyState
-            title="No connections"
-            action={
-              <ButtonLink variant="primary" href={href.add()}>
-                <Icon name="plus" size={14} />
-                Add connection
-              </ButtonLink>
-            }
-          />
+          <Hint>
+            {truncated()
+              ? "This document is too large to show."
+              : props.result.query.filter !== "{}"
+                ? "No documents match this filter."
+                : skip()
+                  ? "No more documents."
+                  : "This collection is empty."}
+          </Hint>
         }
       >
-        <div class={`flex flex-col gap-3 sm:flex-row ${enter(0)}`}>
-          <Select
-            class="sm:w-72"
-            aria-label="Connection"
-            placeholder="Connection"
-            mono
-            options={options()}
-            value={target()}
-            onChange={chooseConnection}
-          />
-          <Select
-            class="sm:w-56"
-            aria-label="Database"
-            placeholder="Database"
-            mono
-            disabled={!target()}
-            options={databases()}
-            value={db()}
-            onChange={chooseDatabase}
-          />
-        </div>
+        <Documents documents={documents()} />
+      </Show>
+    </>
+  );
+}
+
+/** Mounted once per database. */
+function Database(props: { env: string; conn: string; db: string; collection?: string }) {
+  const { env, conn, db } = props;
+  const list = createRead<Data<"collections">>();
+  onSettled(() => {
+    void list.read((signal) => call("collections", { env, connection: conn, db }, signal));
+  });
+  const names = createMemo(
+    () =>
+      list
+        .data()
+        ?.collections.map((c) => c.name)
+        .sort() ?? []
+  );
+  const missing = () => {
+    const { collection } = props;
+    const loaded = list.data();
+    return loaded && !loaded.truncated && !!collection && !names().includes(collection);
+  };
+  return (
+    <Panel class={enter(1)}>
+      <Show
+        when={!list.error()}
+        fallback={<Failed>{list.error()?.message ?? ERRORS.InternalError}</Failed>}
+      >
         <Show
-          when={target() && db()}
-          fallback={
-            <Show
-              when={error()}
-              fallback={
-                <p class={`py-6 text-center text-fg-muted ${enter(1)}`}>
-                  {target()
-                    ? "Choose a database to see its collections."
-                    : "Choose a connection, then a database."}
-                </p>
-              }
-            >
-              <Panel>
-                <Results />
-              </Panel>
-            </Show>
-          }
+          when={!list.data() || names().length > 0}
+          fallback={<Hint>This database has no collections.</Hint>}
         >
-          <Panel class={`grid md:grid-cols-[14rem_minmax(0,1fr)] ${enter(1)}`}>
+          <div class="flex flex-col md:flex-row">
             {/* The divider sits on this wrapper so it runs the panel's full height. */}
-            <div class="border-b border-line md:border-r md:border-b-0">
+            <div class="shrink-0 border-b border-line md:w-sidebar md:border-r md:border-b-0">
               <nav
                 aria-label="Collections"
                 class="max-h-64 overflow-y-auto py-1 md:max-h-[calc(100dvh-12rem)]"
               >
                 <Show
-                  when={(collections() ?? []).length > 0}
+                  when={list.data()}
                   fallback={
-                    <Show
-                      when={collections() !== null}
-                      fallback={
-                        <Show when={busy()}>
-                          <div aria-hidden="true" class="flex flex-col gap-px px-1">
-                            <For each={[0.7, 0.5, 0.6]}>
-                              {(width) => (
-                                <div class="flex h-8 items-center px-3">
-                                  <span
-                                    class="rn-skeleton h-3"
-                                    style={{ width: `${width * 100}%` }}
-                                  />
-                                </div>
-                              )}
-                            </For>
+                    <div aria-hidden="true" class="flex flex-col gap-px px-1">
+                      <For each={["w-3/4", "w-1/2", "w-2/3"]}>
+                        {(width) => (
+                          <div class="flex h-8 items-center px-3">
+                            <span class={`h-3 rn-skeleton ${width}`} />
                           </div>
-                        </Show>
-                      }
-                    >
-                      <p class={`px-4 py-3 text-sm text-fg-subtle ${enter(0)}`}>
-                        No collections in this database
-                      </p>
-                    </Show>
+                        )}
+                      </For>
+                    </div>
                   }
                 >
                   <ul class="relative flex flex-col gap-px px-1">
                     <ListIndicator
-                      index={(collections() ?? []).indexOf(collection() ?? "")}
+                      index={names().indexOf(props.collection ?? "")}
                       class="inset-x-1"
                     />
-                    <For each={collections() ?? []}>
+                    <For each={names()}>
                       {(name, i) => (
                         <li class={enter(i())}>
-                          <button
-                            type="button"
-                            aria-current={collection() === name ? "true" : undefined}
-                            class="relative flex h-8 w-full cursor-pointer items-center rounded-md px-3 text-left font-mono text-[0.8rem] text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=true]:text-fg"
-                            onClick={() => chooseCollection(name)}
+                          <a
+                            href={href.browse({ env, conn, db, collection: name })}
+                            aria-current={props.collection === name ? "page" : undefined}
+                            title={name}
+                            class="relative flex h-8 items-center rounded-md px-3 font-mono text-mono text-fg-muted transition-colors hover:bg-hover hover:text-fg aria-[current=page]:text-fg"
                           >
                             <span class="truncate">{name}</span>
-                          </button>
+                          </a>
                         </li>
                       )}
                     </For>
@@ -688,30 +369,157 @@ export function Browse() {
                 </Show>
               </nav>
             </div>
-            <div
-              class={cn(
-                "flex min-w-0 flex-col transition-opacity duration-(--rn-duration-base)",
-                busy() && result() && "opacity-60 delay-200"
-              )}
-            >
-              <Show
-                when={collection()}
-                fallback={
-                  <>
-                    <Results />
-                    <Show when={!error()}>
-                      <p class="px-4 py-10 text-center text-fg-muted">
-                        Choose a collection to read its documents.
-                      </p>
+            <div class="flex min-w-0 flex-1 flex-col">
+              <Show when={!missing()} fallback={<Failed>{ERRORS.CollectionNotFound}</Failed>}>
+                <Show
+                  when={props.collection}
+                  keyed
+                  fallback={
+                    <Show when={list.data()}>
+                      <Hint>Choose a collection.</Hint>
                     </Show>
-                  </>
-                }
-              >
-                <Query />
-                <Results />
+                  }
+                >
+                  {(collection) => <CollectionView place={{ env, conn, db, collection }} />}
+                </Show>
               </Show>
             </div>
+          </div>
+        </Show>
+      </Show>
+    </Panel>
+  );
+}
+
+/** What to do or what went wrong while there is no database to show. */
+function Choose(props: { place: Place }) {
+  const connection = () => findConnection(props.place.env, props.place.conn);
+  return (
+    <Show when={props.place.conn} fallback={<Hint>Choose a connection.</Hint>}>
+      <Show
+        when={connection()}
+        fallback={
+          <Panel>
+            <Failed>{ERRORS.ConnectionNotFound}</Failed>
           </Panel>
+        }
+      >
+        {(found) => (
+          <Show
+            when={checkFailure(props.place.env ?? "", found())}
+            fallback={
+              <Show
+                when={found().databases}
+                fallback={<p class="px-4 py-10 text-center text-fg-muted rn-late">Checking…</p>}
+              >
+                <Hint>
+                  {userDatabases(found()).length > 0
+                    ? "Choose a database."
+                    : "This connection has no databases yet."}
+                </Hint>
+              </Show>
+            }
+          >
+            {(failure) => (
+              <Panel>
+                <Failed>{failure().message}</Failed>
+              </Panel>
+            )}
+          </Show>
+        )}
+      </Show>
+    </Show>
+  );
+}
+
+const joined = ({ env, conn }: Place) => `${env}/${conn}`;
+
+type Option = { value: string; label: string };
+/** Keeps an open listbox stable when an overview refresh returns the same choices. */
+const createOptions = (read: () => Option[]) =>
+  createMemo((previous?: Option[]) => {
+    const next = read();
+    return previous?.length === next.length &&
+      next.every(({ value }, i) => value === previous[i]?.value)
+      ? previous
+      : next;
+  });
+
+export function Browse(props: { place: Place }) {
+  const options = createOptions(() =>
+    environments().flatMap((env) =>
+      env.connections.map((c) => ({
+        value: joined({ env: env.name, conn: c.name }),
+        label: `${env.name} / ${c.name}`,
+      }))
+    )
+  );
+  const target = createMemo(() => joined(props.place));
+  const connection = () => findConnection(props.place.env, props.place.conn);
+  // The stored databases show at once; this brings them up to date.
+  createEffect(target, () => {
+    const { env } = props.place;
+    const found = connection();
+    if (env && found) void check(env, found, "retry");
+  });
+  const databases = createOptions(() =>
+    userDatabases(connection()).map((name) => ({ value: name, label: name }))
+  );
+  /** With one choice there is nothing to choose. */
+  const only = createMemo(() => {
+    const { env, conn, db } = props.place;
+    const [option, ...others] = conn ? databases() : options();
+    if (db || (env && !conn) || !option || others.length) return;
+    return env && conn
+      ? href.browse({ env, conn, db: option.value })
+      : `${href.browse()}/${option.value}`;
+  });
+  createEffect(only, (address) => {
+    if (address) go(address, true);
+  });
+  const database = createMemo(() => {
+    const { env, conn, db } = props.place;
+    const found = connection();
+    // Another host means another database behind the same name: start over.
+    return db && found ? `${href.browse({ env, conn, db })} ${found.host}` : null;
+  });
+  return (
+    <Page>
+      <PageHeader title="Browse" />
+      <Show
+        when={options().length > 0}
+        fallback={<EmptyState title="No connections" action={<AddButton />} />}
+      >
+        <div class={`flex flex-col gap-3 sm:flex-row ${enter(0)}`}>
+          <Select
+            class="min-w-0 sm:max-w-md sm:flex-2"
+            aria-label="Connection"
+            placeholder="Connection"
+            mono
+            options={options()}
+            value={target()}
+            onChange={(value) => value && go(`${href.browse()}/${value}`)}
+          />
+          <Select
+            class="min-w-0 sm:max-w-xs sm:flex-1"
+            aria-label="Database"
+            placeholder="Database"
+            mono
+            disabled={databases().length === 0}
+            options={databases()}
+            value={props.place.db}
+            onChange={(db) => db && go(href.browse({ ...props.place, db, collection: undefined }))}
+          />
+        </div>
+        <Show when={database()} keyed fallback={<Choose place={props.place} />}>
+          {(_) => (
+            <Database
+              env={props.place.env ?? ""}
+              conn={props.place.conn ?? ""}
+              db={props.place.db ?? ""}
+              collection={props.place.collection}
+            />
+          )}
         </Show>
       </Show>
     </Page>

@@ -13,7 +13,7 @@ export function CopyButton(props: { text: () => string; label: string; class?: s
     try {
       await navigator.clipboard.writeText(props.text());
     } catch {
-      toast("Could not copy. Select the text instead.", { tone: "danger" });
+      toast("Can't copy. Select the text instead.", { tone: "danger" });
       return;
     }
     setCopied(true);

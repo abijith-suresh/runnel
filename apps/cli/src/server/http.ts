@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { extname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ERRORS, type ErrorCode, type OperationName } from "../protocol.ts";
+import { ERRORS, type ErrorCode, type OperationName, type Settings } from "../protocol.ts";
 import type { Dispatch } from "./socket.ts";
 
 const headers = {
@@ -64,10 +64,16 @@ async function body(req: IncomingMessage) {
 const token = () => randomBytes(32).toString("hex");
 const digest = (value: string) => hash("sha256", value);
 
-export async function startHttp(dispatch: Dispatch) {
+const LINK_MS = 5 * 60000;
+/** A visible tab asks more often than this, so it outlives even the shortest idle timeout. */
+const TAB_MS = 15000;
+
+export async function startHttp(dispatch: Dispatch, theme: () => Promise<Settings["theme"]>) {
   const files = await assets();
-  const pairing = new Map<string, number>();
-  const sessions = new Map<string, number>();
+  const links = new Map<string, number>();
+  /** A paired browser stays paired until the server stops. */
+  const sessions = new Set<string>();
+  let seen = 0;
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const path = req.url ?? "";
@@ -82,8 +88,12 @@ export async function startHttp(dispatch: Dispatch) {
     if (req.method === "GET") {
       const asset = files.get(path === "/" ? "/index.html" : path);
       if (!asset) return fail(res, 404, "Forbidden");
+      // The theme is set before the first paint, so nothing flashes.
+      const content = asset.type.startsWith("text/html")
+        ? asset.body.toString().replace("<html", `<html data-theme="${await theme()}"`)
+        : asset.body;
       res.writeHead(200, { ...headers, "Content-Type": asset.type });
-      res.end(asset.body);
+      res.end(content);
       return;
     }
     if (
@@ -97,8 +107,6 @@ export async function startHttp(dispatch: Dispatch) {
     if (Number(req.headers["content-length"]) > 65536) return fail(res, 413, "InputTooLarge");
     const input = await body(req).catch(() => undefined);
     if (input === undefined) return fail(res, 400, "InputInvalid");
-    const now = Date.now();
-    for (const [key, expires] of sessions) if (expires <= now) sessions.delete(key);
     if (path === "/api/session") {
       if (
         !input ||
@@ -109,13 +117,12 @@ export async function startHttp(dispatch: Dispatch) {
       )
         return fail(res, 400, "InputInvalid");
       const key = digest(input.code);
-      if ((pairing.get(key) ?? 0) <= now || sessions.size >= 8)
-        return fail(res, 401, "Unauthorized");
-      pairing.delete(key);
-      const value = token(),
-        expiresAt = now + 15 * 60000;
-      sessions.set(digest(value), expiresAt);
-      return json(res, 200, { ok: true, data: { token: value, expiresAt } });
+      if ((links.get(key) ?? 0) <= Date.now()) return fail(res, 401, "Unauthorized");
+      links.delete(key);
+      const value = token();
+      sessions.add(digest(value));
+      seen = Date.now();
+      return json(res, 200, { ok: true, data: { token: value } });
     }
     const auth = header("authorization");
     if (
@@ -124,6 +131,7 @@ export async function startHttp(dispatch: Dispatch) {
       !sessions.has(digest(auth.slice(7)))
     )
       return fail(res, 401, "Unauthorized");
+    seen = Date.now();
     const controller = new AbortController();
     res.once("close", () => controller.abort());
     if (res.destroyed) return;
@@ -148,12 +156,12 @@ export async function startHttp(dispatch: Dispatch) {
   return {
     link() {
       const code = token();
-      const first = pairing.keys().next().value;
-      if (first && pairing.size >= 8) pairing.delete(first);
-      pairing.set(digest(code), Date.now() + 60000);
+      const first = links.keys().next().value;
+      if (first && links.size >= 8) links.delete(first);
+      links.set(digest(code), Date.now() + LINK_MS);
       return `${origin}/#pair=${code}`;
     },
-    activeUntil: () => Math.max(0, ...sessions.values(), ...pairing.values()),
+    activeUntil: () => Math.max(seen + TAB_MS, ...links.values()),
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());

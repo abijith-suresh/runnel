@@ -12,7 +12,7 @@ import "../styles/site.css";
 const install = "npm i -g @abijith-suresh/runnel@dev";
 const repo = "https://github.com/abijith-suresh/runnel";
 const description =
-  "A local, open source CLI that hands coding agents your databases by name. Paste your connection once. The agent never holds the credentials. MongoDB today, more databases soon.";
+  "A local, open source CLI that hands coding agents your databases by name. Paste a connection string once. The agent never sees it. MongoDB today, more databases soon.";
 ---
 
 <!doctype html>
@@ -73,7 +73,7 @@ const description =
               Your agent, meet your database.
             </h1>
             <p class="enter max-w-[46ch] text-lg leading-relaxed text-pretty text-fg-muted" style="--i: 1">
-              Paste your connection once. Your agent gets the database by name. You keep the credentials.
+              Paste a connection string once. Your agent uses the database by name. You keep the credentials.
             </p>
             <div class="enter flex max-w-[28rem] flex-col gap-2" style="--i: 2">
               <CopyCommand command={install} />
@@ -81,7 +81,7 @@ const description =
             </div>
           </div>
           <div class="enter enter-frame" style="--i: 3">
-            <Screen dark={connectionsDark} light={connectionsLight} alt="Runnel's Connections screen lists three MongoDB connections across the personal and work environments, all OK." eager />
+            <Screen dark={connectionsDark} light={connectionsLight} alt="The Connections screen in Runnel lists three connections in the personal and work environments, each with its host and databases." eager />
           </div>
         </div>
       </section>
@@ -98,24 +98,24 @@ const description =
             <li class="step" data-reveal>
               <span class="step-n">02</span>
               <h3 class="step-title">Make the introduction</h3>
-              <pre class="term"><span class="p">$</span> runnel ui --open</pre>
-              <p class="step-note">This opens the local UI with a one-use pairing link. Paste your connection string and you're done.</p>
+              <pre class="term"><span class="p">$</span> runnel ui</pre>
+              <p class="step-note">Runnel opens in your browser. Add a connection, paste its connection string and you're done.</p>
             </li>
             <li class="step" data-reveal>
               <span class="step-n">03</span>
               <h3 class="step-title">Your agent takes it from here</h3>
-              <pre class="term"><span class="p">$</span> runnel ls
+              <pre class="term"><span class="p">$</span> runnel connection list
 <span class="p">$</span> runnel find customers \
     -e work -c app -d accounts \
     --filter '&#123;"plan":"pro"&#125;' \
-    --limit 3</pre>
-              <p class="step-note">It can query, inspect, script and export by name, and every result is one JSON envelope. <code>runnel guide</code> teaches it the rest, offline.</p>
+    --limit 3 --format json</pre>
+              <p class="step-note">It can query, script and export by name, and every result is one JSON object. <code>runnel guide</code> teaches it the rest, offline.</p>
             </li>
           </ol>
           <div class="mt-12 flex flex-col gap-4">
             <h3 class="step-title" data-reveal>See what your agent sees</h3>
             <div data-reveal="frame">
-              <Screen dark={browseDark} light={browseLight} alt="The Browse screen in the Runnel UI shows the same find: three pro-plan customers in the accounts database on work / app." />
+              <Screen dark={browseDark} light={browseLight} alt="The Browse screen in Runnel shows the same find: three customers on the pro plan, in the accounts database of the app connection." />
             </div>
           </div>
         </div>
@@ -131,12 +131,12 @@ const description =
             <ul class="facts">
               <li data-reveal>Read-only database user? Read-only agent. Runnel adds no access modes of its own.</li>
               <li data-reveal>No connection string in output, errors, history, process arguments or script handles.</li>
-              <li data-reveal>It lives in Keychain on macOS, Credential Manager on Windows or Secret Service on Linux.</li>
-              <li data-reveal>Runnel runs on your machine. One background server holds every database client, and the CLI talks to it over local IPC.</li>
+              <li data-reveal>Connection strings live in Keychain on macOS, Credential Manager on Windows or Secret Service on Linux.</li>
+              <li data-reveal>Everything runs on your machine. The UI is reachable only from there, through a private link.</li>
             </ul>
           </div>
           <div data-reveal="frame">
-            <Screen dark={addDark} light={addLight} alt="Adding a connection in the Runnel UI. The connection string field is masked." />
+            <Screen dark={addDark} light={addLight} alt="The Add connection dialog in Runnel, with the connection string hidden." />
           </div>
         </div>
       </section>

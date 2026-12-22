@@ -162,6 +162,11 @@
     rn-skeleton-pulse 1.6s ease-in-out 400ms infinite;
 }
 
+/* Words that say something is loading. Like a skeleton, they wait 200ms so fast loads skip them. */
+@utility rn-late {
+  animation: rn-fade-in var(--rn-duration-base) var(--rn-ease-out) 200ms both;
+}
+
 @keyframes rn-fade-in {
   from {
     opacity: 0;

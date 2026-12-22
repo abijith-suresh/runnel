@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
@@ -104,7 +105,15 @@ test("concurrent callers share the same client until interruption, including wit
   assert.notEqual(await get(), a);
   const kept = await get();
   await Effect.runPromise(databases.forget(connection));
-  assert.notEqual(await get(), kept);
+  const last = await get();
+  assert.notEqual(last, kept);
+  // A new idle time also reaches the client that is already open.
+  await Effect.runPromise(databases.keep(1));
+  const brief = await get();
+  assert.notEqual(brief, last);
+  await delay(50);
+  assert.notEqual(await get(), brief);
+  await Effect.runPromise(databases.keep(0));
   await deleteCredential(connection.secretRef);
   connection.secretRef = "keyring:runnel/missing";
   await assert.rejects(get(), { code: "CredentialNotFound" });

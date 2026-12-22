@@ -6,49 +6,19 @@ export {
   PageHeader,
   Wordmark,
 } from "./components/app-shell";
-export {
-  Badge,
-  type BadgeProps,
-  Status,
-  StatusDot,
-  type StatusKind,
-  type Tone,
-} from "./components/badge";
-export {
-  Button,
-  ButtonLink,
-  type ButtonProps,
-  type ButtonSize,
-  type ButtonVariant,
-  buttonClass,
-} from "./components/button";
-export {
-  ChoiceChips,
-  type ChoiceChipsOption,
-  type ChoiceChipsProps,
-} from "./components/choice-chips";
+export { Button, type ButtonProps } from "./components/button";
 export { cn } from "./components/cn";
+export { Combobox, type ComboboxProps } from "./components/combobox";
 export { Dialog, type DialogProps } from "./components/dialog";
 export { DropdownMenu, type DropdownMenuProps, type MenuItem } from "./components/dropdown-menu";
 export { EmptyState, type EmptyStateProps } from "./components/empty-state";
 export { Icon, type IconName } from "./components/icon";
-export {
-  inputClass,
-  SecretField,
-  type SecretFieldProps,
-  TextField,
-  type TextFieldProps,
-} from "./components/input";
+export { InlineError } from "./components/inline-error";
+export { SecretField, TextField, type TextFieldProps } from "./components/input";
 export { ListIndicator, type ListIndicatorProps } from "./components/list-indicator";
-export { Panel, PanelHeader, PanelRow } from "./components/panel";
-export { Select, type SelectOption, type SelectProps } from "./components/select";
+export { Panel, PanelRow } from "./components/panel";
+export { SegmentedControl, type SegmentedControlProps } from "./components/segmented-control";
+export { Select, type SelectProps } from "./components/select";
+export { Switch, type SwitchProps } from "./components/switch";
 export { Table, TBody, TD, TH, THead, TR } from "./components/table";
-export {
-  SegmentedControl,
-  type SegmentedControlProps,
-  type SegmentedOption,
-  type TabItem,
-  Tabs,
-  type TabsProps,
-} from "./components/tabs";
 export { Toaster, type ToastOptions, toast } from "./components/toast";
