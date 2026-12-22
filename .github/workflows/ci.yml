@@ -11,40 +11,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  changes:
-    name: changes
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+  ci:
+    name: CI
     permissions:
-      pull-requests: read
-    outputs:
-      cli: ${{ steps.filter.outputs.cli }}
-      site: ${{ steps.filter.outputs.site }}
-    steps:
-      - name: Detect CLI and site changes
-        id: filter
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')"
-          printf '%s\n' "$files"
-          # The CLI, the UI kit it will bundle, the scripts that verify it, and root config.
-          pattern='^(apps/cli/|packages/ui/|scripts/|package\.json$|package-lock\.json$|tsconfig\.base\.json$|biome\.json$|mise\.toml$|\.npmrc$|\.github/workflows/ci\.yml$)'
-          if grep -Eq "$pattern" <<< "$files"; then
-            echo "cli=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "cli=false" >> "$GITHUB_OUTPUT"
-          fi
-          # The site, the UI kit it styles itself with, the lock, and the config that checks it.
-          site_pattern='^(apps/site/|packages/ui/|package-lock\.json$|biome\.json$|mise\.toml$|\.github/workflows/ci\.yml$)'
-          if grep -Eq "$site_pattern" <<< "$files"; then
-            echo "site=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "site=false" >> "$GITHUB_OUTPUT"
-          fi
+      contents: read
+    uses: abijith-suresh/workflows/.github/workflows/npm-quality.yml@c172dc84050bbaab08869894b03f2f81809359a6 # v0.11.0
 
   dependency-review:
     name: dependency-review
@@ -62,18 +33,8 @@ jobs:
       - name: Require a changeset for changed versioned packages
         uses: abijith-suresh/workflows/.github/actions/changeset@c172dc84050bbaab08869894b03f2f81809359a6 # v0.11.0
 
-  cli-quality:
-    name: cli-quality
-    needs: changes
-    if: needs.changes.outputs.cli == 'true'
-    permissions:
-      contents: read
-    uses: abijith-suresh/workflows/.github/workflows/npm-quality.yml@c172dc84050bbaab08869894b03f2f81809359a6 # v0.11.0
-
   cli-windows:
     name: cli-windows
-    needs: changes
-    if: needs.changes.outputs.cli == 'true'
     runs-on: windows-2025
     timeout-minutes: 15
     permissions:
@@ -115,8 +76,6 @@ jobs:
 
   cli-browser:
     name: cli-browser
-    needs: changes
-    if: needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -162,8 +121,6 @@ jobs:
 
   cli-minimum-runtime:
     name: cli-minimum-runtime
-    needs: changes
-    if: needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -209,38 +166,8 @@ jobs:
           npm --version
           npm run pack:check -- --tarball "$RUNNEL_TARBALL"
 
-  # The shared gate counts skipped jobs as failures. CLI jobs are skipped on
-  # purpose when a PR does not touch the CLI, so this job turns "skipped because
-  # nothing changed" into success and anything else into the jobs' own result.
-  cli:
-    name: cli
-    if: ${{ !cancelled() }}
-    needs: [changes, cli-quality, cli-windows, cli-browser, cli-minimum-runtime]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require CLI jobs to succeed when the CLI changed
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          CLI_CHANGED: ${{ needs.changes.outputs.cli }}
-          RESULTS: ${{ needs.cli-quality.result }} ${{ needs.cli-windows.result }} ${{ needs.cli-browser.result }} ${{ needs.cli-minimum-runtime.result }}
-        run: |
-          set -euo pipefail
-          echo "changes=$CHANGES cli=$CLI_CHANGED results=$RESULTS"
-          test "$CHANGES" = success
-          for result in $RESULTS; do
-            if [[ "$CLI_CHANGED" == true ]]; then
-              test "$result" = success
-            else
-              test "$result" = skipped
-            fi
-          done
-
   site-quality:
     name: site-quality
-    needs: changes
-    if: needs.changes.outputs.site == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -287,34 +214,19 @@ jobs:
             apps/site/dist-screenshots
           if-no-files-found: ignore
 
-  # Same pattern as `cli`: skipped because the site did not change counts as success.
-  site:
-    name: site
-    if: ${{ !cancelled() }}
-    needs: [changes, site-quality]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require site jobs to succeed when the site changed
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          SITE_CHANGED: ${{ needs.changes.outputs.site }}
-          RESULT: ${{ needs.site-quality.result }}
-        run: |
-          set -euo pipefail
-          echo "changes=$CHANGES site=$SITE_CHANGED result=$RESULT"
-          test "$CHANGES" = success
-          if [[ "$SITE_CHANGED" == true ]]; then
-            test "$RESULT" = success
-          else
-            test "$RESULT" = skipped
-          fi
-
   gate:
     name: gate
     if: ${{ !cancelled() }}
-    needs: [changes, dependency-review, changeset, cli, site]
+    needs:
+      [
+        ci,
+        dependency-review,
+        changeset,
+        cli-windows,
+        cli-browser,
+        cli-minimum-runtime,
+        site-quality,
+      ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

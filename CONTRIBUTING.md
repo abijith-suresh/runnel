@@ -119,28 +119,24 @@ checks: `gate` and `pr-title / Validate title`.
 [abijith-suresh/workflows](https://github.com/abijith-suresh/workflows) caller
 layout, pinned to a release commit:
 
-- `changes` lists the PR's files and decides whether the CLI changed (`apps/cli/`,
-  `scripts/`, root package, lock, TypeScript, Biome, mise and npm config, or
-  `ci.yml` itself).
-- When it did, `cli-quality` (the shared npm quality workflow running `verify`),
-  `cli-windows` (native Windows build, tests, installed-tarball check and native
-  credentials), `cli-browser` (the UI in Chromium on Linux), and
-  `cli-minimum-runtime` (dev-built tarball installed and checked with Node
-  24.19.0 and npm 11) run.
-- `cli` passes when those jobs succeeded, or were skipped because the CLI did not
-  change. The shared gate action treats any skipped job as a failure, so the
-  gate depends on `cli` rather than on the skippable jobs directly.
-- `changes` also decides whether the site changed (`apps/site/`, `packages/ui/`,
-  the lock, Biome and mise config, or `ci.yml`). When it did, `site-quality` runs
-  Biome over `apps/site`, `astro check`, the site build and `page-check`, which
-  loads the page in Chromium in both themes, fails on any off-site request or
-  horizontal overflow or a clipped command, and screenshots it. The build and screenshots are uploaded
-  as the `site` artifact. `site` turns a skip into success the same way `cli`
-  does. CLI jobs never build the site.
+Every job runs on every PR:
+
+- `ci` is the shared npm quality workflow running `verify`.
+- `cli-windows` runs the native Windows build, tests, installed-tarball check and
+  native credentials.
+- `cli-browser` exercises the UI in Chromium on Linux.
+- `cli-minimum-runtime` installs and checks the dev-built tarball with Node
+  24.19.0 and npm 11.
+- `site-quality` runs Biome over `apps/site`, `astro check`, the site build and
+  `page-check`, which loads the page in Chromium in both themes, fails on any
+  off-site request, horizontal overflow or clipped command, and screenshots it.
+  The build and screenshots are uploaded as the `site` artifact.
 - `changeset` runs the shared changeset action, which fails a PR that changes
   the published CLI without a changeset.
-  `dependency-review` runs on every PR. The shared `gate` requires these checks,
-  `changes`, `cli` and `site` to pass.
+- `dependency-review` checks dependency changes.
+
+The shared `gate` fails unless every one of them succeeded, so add new jobs to
+its `needs`.
 
 `pr-title.yml` calls the shared title check. Dependabot proposes weekly npm and
 GitHub Actions updates; `dependabot-auto-merge.yml` auto-merges eligible npm
