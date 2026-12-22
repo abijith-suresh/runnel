@@ -117,11 +117,9 @@ checks: `gate` and `pr-title / Validate title`.
 
 `.github/workflows/ci.yml` follows the shared
 [abijith-suresh/workflows](https://github.com/abijith-suresh/workflows) caller
-layout, pinned to a release commit:
+layout, pinned to a release commit. Every job runs on every PR:
 
-Every job runs on every PR:
-
-- `ci` is the shared npm quality workflow running `verify`.
+- `ci` is the shared CI workflow running `verify`.
 - `cli-windows` runs the native Windows build, tests, installed-tarball check and
   native credentials.
 - `cli-browser` exercises the UI in Chromium on Linux.
