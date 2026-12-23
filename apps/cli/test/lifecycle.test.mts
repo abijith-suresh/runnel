@@ -66,8 +66,8 @@ test("a server that cannot start says why at once", async (t) => {
 
 test("server status cannot prolong idle lifetime", async (t) => {
   const h = harness(t);
-  // Applies to the running server.
-  await h.ok("config", "set", "idle-timeout", "450ms");
+  // Applies to the running server; long enough for a slow CLI start to see it running.
+  await h.ok("config", "set", "idle-timeout", "4s");
   assert((await h.ok("server", "status")).running);
   await until(async () => !(await h.ok("server", "status")).running);
 });
