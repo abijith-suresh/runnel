@@ -5,12 +5,7 @@
  */
 
 export type Json =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly Json[]
-  | { readonly [key: string]: Json };
+  null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 export type Document = { readonly [key: string]: Json };
 /** Canonical EJSON keeps every BSON type. Relaxed JSON refuses integers it cannot hold exactly. */
 export type Format = "ejson" | "json";
