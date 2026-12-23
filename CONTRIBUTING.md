@@ -76,7 +76,7 @@ dependency because it is native; everything else is bundled.
 
 | Command | What it does |
 | --- | --- |
-| `npm run verify` | Format check, lint, build, typecheck, tests, the site's checks and build, then the server budgets (Linux only) |
+| `npm run verify` | Format check, lint, build, typecheck, tests, the site's checks and build, then `measure` |
 | `npm run build` | Builds the CLI and the UI kit gallery |
 | `npm run typecheck` | Typechecks source, tests, UI and site without emitting |
 | `npm test` | Runs the test suite against `dist`; build first |
@@ -85,13 +85,13 @@ dependency because it is native; everything else is bundled.
 | `npm run lint`, `format`, `format:check` | Biome |
 | `npm run clean` | Removes build output |
 | `npm run test:e2e` | The browser UI, then the built site, in Chromium. Writes measurements and screenshots to `test-results`. Build first, and run `npm exec -- playwright install chromium` once |
-| `npm run measure` | Startup, server memory and package size; build first. `-- --enforce` fails over the budgets on Linux |
+| `npm run measure` | Startup, server memory and package size; build first. On Linux, CI fails over the budgets; add `-- --enforce` to do the same locally |
 | `npm run install:local` | Builds and links this checkout as the global `runnel` |
 | `npm run dev -w @runnel/site` | Serves the site locally with reload |
 | `npm run build -w @runnel/site`, `typecheck -w @runnel/site` | Builds the site into `apps/site/dist`; `astro check` for types |
 | `npm run page-check -w @runnel/site` | After a site build: loads it in Chromium, fails on off-site requests, overflow or clipped commands, writes screenshots |
 | `npm run screenshots -w @runnel/site` | Drives the built UI with synthetic data and refreshes the site's UI screenshots (WebP) |
-| `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry |
+| `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry. Stopping it midway can leave that entry in your keyring |
 | `npm run check:mongodb` | Optional check against an authenticated MongoDB in rootless Podman |
 
 Before opening a PR, run `verify` and `pack:check`, and `test:e2e` when the UI or

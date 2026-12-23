@@ -22,7 +22,7 @@
     "test:platform": "npm run build && npm run test && npm run pack:check && npm run check:native-credentials",
     "pack:check": "node scripts/check-lock.mjs node scripts/pack-check.mjs",
     "verify": "node scripts/check-lock.mjs npm run verify:steps",
-    "verify:steps": "npm run format:check && npm run lint && npm run build && npm run typecheck && npm run test:scripts && npm run test && npm run site:check && npm run measure -- --enforce",
+    "verify:steps": "npm run format:check && npm run lint && npm run build && npm run typecheck && npm run test:scripts && npm run test && npm run site:check && npm run measure",
     "site:check": "biome check apps/site && npm run build --workspace @runnel/site",
     "prepare": "husky",
     "install:local": "npm run build && npm install --global ./apps/cli",
