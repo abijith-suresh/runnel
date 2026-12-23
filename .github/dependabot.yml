@@ -18,6 +18,9 @@ updates:
     ignore:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # Clicking an item in the Database dropdown fails because the element is detached; see PR #115.
+      - dependency-name: "@kobalte/core"
+        versions: ["2.1.1"]
     groups:
       minor-and-patch:
         patterns:
