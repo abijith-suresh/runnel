@@ -3,8 +3,7 @@ import { createMemo, createSignal } from "solid-js";
 /** Where Browse is. Each level needs the one before it. */
 export type Place = { env?: string; conn?: string; db?: string; collection?: string };
 export type Route =
-  | { name: "connections" | "history" | "settings" }
-  | { name: "browse"; place: Place };
+  { name: "connections" | "history" | "settings" } | { name: "browse"; place: Place };
 
 const read = () => (location.hash.startsWith("#/") ? location.hash.slice(1) : "/");
 const [path, setPath] = createSignal(read());

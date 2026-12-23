@@ -1,11 +1,5 @@
 export type ClassValue =
-  | string
-  | number
-  | boolean
-  | null
-  | undefined
-  | ClassValue[]
-  | Record<string, boolean | undefined>;
+  string | number | boolean | null | undefined | ClassValue[] | Record<string, boolean | undefined>;
 
 /** Joins class names, skipping empty values. Accepts Solid's array and object forms. */
 export function cn(...values: ClassValue[]): string {
