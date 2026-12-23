@@ -118,7 +118,11 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
             rssBytes: process.memoryUsage.rss(),
             active,
           }),
-          stop,
+          stop: async () => {
+            await stop();
+            // Read flush() after draining so it includes the last completed operation's entry.
+            await log.flush();
+          },
           busy: () => active > 0,
           // The idle timer restarts with these once this operation ends.
           configure: (next) => {
