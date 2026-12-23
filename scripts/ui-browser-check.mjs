@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { expect } from "@playwright/test";
 import { mongod } from "../apps/cli/test/mongod.mts";
@@ -9,8 +9,10 @@ const desktop = { width: 1280, height: 800 };
 const wide = { width: 1440, height: 900 };
 const phone = { width: 390, height: 844 };
 const themes = ["dark", "light"];
-const shots = process.env.RUNNEL_UI_SCREENSHOT;
-const shot = (name) => shots.replace(/\.png$/, `-${name}.png`);
+// CI keeps this folder after every run.
+const results = "test-results";
+const shot = (name) => `${results}/ui-installed-${name}.png`;
+mkdirSync(results, { recursive: true });
 const secretPattern = /browser-value|mongodb:|synthetic:/;
 
 test("setup and browse in Chromium", async (t) => {
@@ -22,7 +24,7 @@ test("setup and browse in Chromium", async (t) => {
   try {
     await check(fixture, start);
   } catch (error) {
-    if (shots) await fixture.page.screenshot({ path: shot("failure") }).catch(() => {});
+    await fixture.page.screenshot({ path: shot("failure") }).catch(() => {});
     throw error;
   }
 });
@@ -70,7 +72,6 @@ async function check({ h, mongo, many, browser, page, url, link }, start) {
       await page.evaluate(() => Object.keys({ ...localStorage, ...sessionStorage })),
       ["runnel-session"]
     );
-    if (!shots) return;
     for (const size of sizes) {
       await page.setViewportSize(size);
       const images = await screenshots(page, open);
@@ -616,6 +617,5 @@ async function check({ h, mongo, many, browser, page, url, link }, start) {
   assert(errors.every((message) => message.includes("net::ERR_CONNECTION_REFUSED")));
   assert(requests.every((request) => new URL(request).origin === origin));
   assert(!secretPattern.test(requests.join("") + (await Promise.all(responses)).join("")));
-  if (process.env.RUNNEL_UI_EVIDENCE)
-    writeFileSync(process.env.RUNNEL_UI_EVIDENCE, `${JSON.stringify(evidence, null, 2)}\n`);
+  writeFileSync(`${results}/ui-measurements.json`, `${JSON.stringify(evidence, null, 2)}\n`);
 }

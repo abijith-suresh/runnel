@@ -32,9 +32,9 @@ only published package, `@abijith-suresh/runnel`. Its internal modules live unde
 | `scripts/build.mjs` | Bundles the client, the server, the script process and the UI into `dist`, and collects third-party licences. |
 
 `apps/site` is `@runnel/site`, the private marketing site: one static Astro page with
-no client framework, styled with the kit's tokens, Tailwind v4 and Geist. The root
-`build`, `typecheck` and `test` scripts never touch it, and it is never packed with
-the CLI.
+no client framework, styled with the kit's tokens, Tailwind v4 and Geist. It is
+never packed with the CLI, and the root `build` leaves it out because `publish.yml`
+runs that script in jobs that can publish to npm. `verify` and `test:e2e` build it.
 
 `packages/ui` is `@runnel/ui`, the private UI kit that the local UI and the site
 build from. It is never published on its own:
@@ -76,25 +76,27 @@ dependency because it is native; everything else is bundled.
 
 | Command | What it does |
 | --- | --- |
-| `npm run verify` | Format check, lint, one build, typecheck, tests, then one installed-tarball check |
+| `npm run verify` | Format check, lint, build, typecheck, tests, the site's checks and build, then the server budgets (Linux only) |
 | `npm run build` | Builds the CLI and the UI kit gallery |
-| `npm run typecheck` | Typechecks source, tests and UI without emitting |
+| `npm run typecheck` | Typechecks source, tests, UI and site without emitting |
 | `npm test` | Runs the test suite against `dist`; build first |
 | `npm run pack:check` | Packs the CLI, installs the tarball globally in a temporary prefix and runs the suite against it; build first |
+| `npm run test:platform` | What CI runs on Windows and macOS: build, tests, `pack:check` and `check:native-credentials` |
 | `npm run lint`, `format`, `format:check` | Biome |
 | `npm run clean` | Removes build output |
-| `npm run test:ui` | The browser UI in Chromium; run `npm exec -- playwright install chromium` once |
-| `npm run measure` | Startup, server memory and package size; build first |
+| `npm run test:e2e` | The browser UI, then the built site, in Chromium. Writes measurements and screenshots to `test-results`. Build first, and run `npm exec -- playwright install chromium` once |
+| `npm run measure` | Startup, server memory and package size; build first. `-- --enforce` fails over the budgets on Linux |
 | `npm run install:local` | Builds and links this checkout as the global `runnel` |
 | `npm run dev -w @runnel/site` | Serves the site locally with reload |
-| `npm run build -w @runnel/site`, `check -w @runnel/site` | Builds the site into `apps/site/dist`; `astro check` for types |
+| `npm run build -w @runnel/site`, `typecheck -w @runnel/site` | Builds the site into `apps/site/dist`; `astro check` for types |
 | `npm run page-check -w @runnel/site` | After a site build: loads it in Chromium, fails on off-site requests, overflow or clipped commands, writes screenshots |
 | `npm run screenshots -w @runnel/site` | Drives the built UI with synthetic data and refreshes the site's UI screenshots (WebP) |
 | `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry |
 | `npm run check:mongodb` | Optional check against an authenticated MongoDB in rootless Podman |
 
-`verify` needs no database or credentials and never publishes or installs
-anything globally. Locally, `verify`, `test`, `pack:check` and `test:ui` take
+Before opening a PR, run `verify` and `pack:check`, and `test:e2e` when the UI or
+the site changes. `verify` needs no database or credentials and never publishes or
+installs anything globally. Locally, `verify`, `test`, `pack:check` and `test:e2e` take
 turns across worktrees; set `RUNNEL_NO_TEST_LOCK=1` to skip that. Keep
 credentials, real URIs, returned documents, catalogs and histories out of the
 repository.
@@ -118,26 +120,21 @@ checks: `gate` and `pr-title / Validate title`.
 
 ## CI
 
-`.github/workflows/ci.yml` follows the shared
-[abijith-suresh/workflows](https://github.com/abijith-suresh/workflows) caller
-layout, pinned to a release commit. Every job runs on every PR:
+`.github/workflows/ci.yml` calls the shared CI workflow from
+[abijith-suresh/workflows](https://github.com/abijith-suresh/workflows), pinned to a
+release commit. It runs this repository's root scripts on every PR:
 
-- `ci` is the shared CI workflow running `verify`.
-- `cli-windows` runs the native Windows build, tests, installed-tarball check and
-  native credentials.
-- `cli-browser` exercises the UI in Chromium on Linux.
-- `cli-minimum-runtime` installs and checks the dev-built tarball with Node
-  24.19.0 and npm 11.
-- `site-quality` runs Biome over `apps/site`, `astro check`, the site build and
-  `page-check`, which loads the page in Chromium in both themes, fails on any
-  off-site request, horizontal overflow or clipped command, and screenshots it.
-  The build and screenshots are uploaded as the `site` artifact.
-- `changeset` runs the shared changeset action, which fails a PR that changes
-  the published CLI without a changeset.
-- `dependency-review` checks dependency changes.
+- `ci / verify` runs `verify`, then `pack:check`.
+- `ci / browser (1)` runs `test:e2e` against Chromium in Playwright's container and
+  keeps both `test-results` folders for 7 days.
+- `ci / windows` and `ci / macos` run `test:platform`.
+- `ci / minimum-node` runs `pack:check` on the dev-built tarball with Node 24.19.0
+  and the npm that ships with it.
+- `ci / changeset` fails a PR that changes the published CLI without a changeset.
+- `ci / dependency-review` checks dependency changes.
 
-The shared `gate` fails unless every one of them succeeded, so add new jobs to
-its `needs`.
+`gate` fails unless all of them succeeded. Add a check to one of these scripts. A
+job that belongs only to this repository goes in `ci.yml` and in the gate's `needs`.
 
 `pr-title.yml` calls the shared title check. Dependabot proposes weekly npm and
 GitHub Actions updates; `dependabot-auto-merge.yml` auto-merges eligible npm

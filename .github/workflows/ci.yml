@@ -7,233 +7,30 @@ on:
 permissions: {}
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   ci:
-    name: CI
+    name: ci
     permissions:
       contents: read
-    uses: abijith-suresh/workflows/.github/workflows/ci.yml@c334dcfa9d4b80c568c59045af16fa95d192d8f5 # v0.13.0
+    uses: abijith-suresh/workflows/.github/workflows/ci.yml@dde2d301c2baee314923d0bb8c6dfb5a3096b3da # v0.15.0
     with:
-      browser-tests: false
-
-  dependency-review:
-    name: dependency-review
-    permissions:
-      contents: read
-    uses: abijith-suresh/workflows/.github/workflows/dependency-review.yml@c334dcfa9d4b80c568c59045af16fa95d192d8f5 # v0.13.0
-
-  changeset:
-    name: changeset
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - name: Require a changeset for changed versioned packages
-        uses: abijith-suresh/workflows/.github/actions/changeset@c334dcfa9d4b80c568c59045af16fa95d192d8f5 # v0.13.0
-
-  cli-windows:
-    name: cli-windows
-    runs-on: windows-2025
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Read versions from mise.toml
-        run: |
-          set -euo pipefail
-          for tool in node npm; do
-            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
-            test -n "$version"
-            echo "${tool}_version=$version" >> "$GITHUB_ENV"
-          done
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.node_version }}
-          cache: npm
-      - name: Install pinned npm and dependencies
-        run: |
-          npm install --global "npm@${npm_version}"
-          npm ci --ignore-scripts
-      # Formatting, lint and typecheck are platform independent and run on Linux.
-      - name: Build
-        run: npm run build
-      - name: Test
-        run: npm test
-      - name: Check installed tarball
-        run: npm run pack:check
-      - name: Check native credential storage
-        run: node scripts/check-native-credentials.mjs
-
-  cli-browser:
-    name: cli-browser
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Read versions from mise.toml
-        run: |
-          set -euo pipefail
-          for tool in node npm; do
-            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
-            test -n "$version"
-            echo "${tool}_version=$version" >> "$GITHUB_ENV"
-          done
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.node_version }}
-          cache: npm
-      - name: Install pinned npm and dependencies
-        run: |
-          npm install --global "npm@${npm_version}"
-          npm ci --ignore-scripts
-      - name: Install Chromium
-        run: npm exec -- playwright install --with-deps chromium
-      - name: Exercise the built manager in a browser
-        env:
-          RUNNEL_UI_EVIDENCE: ui-measurements.json
-          RUNNEL_UI_SCREENSHOT: ui-installed.png
-        run: npm run test:ui
-      - name: Keep measurements and screenshot
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: installed-ui
-          path: |
-            ui-measurements.json
-            ui-installed*.png
-          if-no-files-found: ignore
-
-  cli-minimum-runtime:
-    name: cli-minimum-runtime
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Read versions from mise.toml
-        run: |
-          set -euo pipefail
-          for tool in node npm; do
-            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
-            test -n "$version"
-            echo "${tool}_version=$version" >> "$GITHUB_ENV"
-          done
-      - name: Set up development Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.node_version }}
-          cache: npm
-      - name: Build and pack with the development toolchain
-        run: |
-          set -euo pipefail
-          npm install --global "npm@${npm_version}"
-          npm ci --ignore-scripts
-          npm run build
-          tarball="$(npm pack --ignore-scripts --workspace @abijith-suresh/runnel --pack-destination "$RUNNER_TEMP")"
-          echo "RUNNEL_TARBALL=$RUNNER_TEMP/$tarball" >> "$GITHUB_ENV"
-      - name: Enforce Linux server budgets
-        run: npm run measure -- --enforce
-      - name: Set up minimum Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.19.0"
-          package-manager-cache: false
-      - name: Install and check the tarball with npm 11
-        env:
-          npm_config_engine_strict: "true"
-        run: |
-          npm install --global npm@11
-          npm --version
-          npm run pack:check -- --tarball "$RUNNEL_TARBALL"
-
-  site-quality:
-    name: site-quality
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Read versions from mise.toml
-        run: |
-          set -euo pipefail
-          for tool in node npm; do
-            version="$(sed -nE "s/^${tool}[[:space:]]*=[[:space:]]*\"([0-9.]+)\".*/\1/p" mise.toml)"
-            test -n "$version"
-            echo "${tool}_version=$version" >> "$GITHUB_ENV"
-          done
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.node_version }}
-          cache: npm
-      - name: Install pinned npm and dependencies
-        run: |
-          npm install --global "npm@${npm_version}"
-          npm ci --ignore-scripts
-      - name: Format and lint site files
-        run: npm exec -- biome check apps/site
-      - name: Check types
-        run: npm run check --workspace @runnel/site
-      - name: Build
-        run: npm run build --workspace @runnel/site
-      - name: Install Chromium
-        run: npm exec -- playwright install --with-deps chromium
-      - name: Load the page in both themes, offline, at desktop and phone width
-        run: npm run page-check --workspace @runnel/site
-      - name: Keep the built site and its screenshots
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: site
-          path: |
-            apps/site/dist
-            apps/site/dist-screenshots
-          if-no-files-found: ignore
+      test-windows: true
+      test-macos: true
+      npm-package: true
+      changesets: true
 
   gate:
     name: gate
-    if: ${{ !cancelled() }}
-    needs:
-      [
-        ci,
-        dependency-review,
-        changeset,
-        cli-windows,
-        cli-browser,
-        cli-minimum-runtime,
-        site-quality,
-      ]
+    if: always()
+    needs: [ci]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Require every job to succeed
-        uses: abijith-suresh/workflows/.github/actions/gate@c334dcfa9d4b80c568c59045af16fa95d192d8f5 # v0.13.0
+        uses: abijith-suresh/workflows/.github/actions/gate@dde2d301c2baee314923d0bb8c6dfb5a3096b3da # v0.15.0
         with:
           needs: ${{ toJSON(needs) }}
