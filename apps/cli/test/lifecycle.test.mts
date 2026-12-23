@@ -238,15 +238,15 @@ test("stop waits for pending history writes before replying", async (t) => {
 import { existsSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const target = join(process.env.RUNNEL_HOME, "history.jsonl");
 const hold = join(process.env.RUNNEL_HOME, "hold-history");
 const waiting = join(process.env.RUNNEL_HOME, "history-waiting");
 const realOpen = fsPromises.open;
 fsPromises.open = async function (path, ...rest) {
-  if (path === target && existsSync(hold)) {
+  // By name: the server opens the resolved path, which can differ from RUNNEL_HOME.
+  if (basename(String(path)) === "history.jsonl" && existsSync(hold)) {
     writeFileSync(waiting, "");
     while (existsSync(hold)) await delay(10);
   }
