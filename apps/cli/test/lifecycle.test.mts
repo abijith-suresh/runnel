@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
+import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { harness, until } from "./harness.mts";
 
 /** Makes the running server look like it came from another build. */
@@ -224,4 +227,65 @@ test("stop cancels a blocked database operation and delivers its outcome", async
   await until(() => existsSync(h.file("waiting")));
   assert.deepEqual(await h.ok("server", "stop"), { stopped: true });
   await pending;
+});
+
+test("stop waits for pending history writes before replying", async (t) => {
+  const h = harness(t);
+  const hook = join(h.dir, "hold-history.mjs");
+  writeFileSync(
+    hook,
+    `
+import { existsSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { basename, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+const hold = join(process.env.RUNNEL_HOME, "hold-history");
+const waiting = join(process.env.RUNNEL_HOME, "history-waiting");
+const realOpen = fsPromises.open;
+fsPromises.open = async function (path, ...rest) {
+  // By name: the server opens the resolved path, which can differ from RUNNEL_HOME.
+  if (basename(String(path)) === "history.jsonl" && existsSync(hold)) {
+    writeFileSync(waiting, "");
+    while (existsSync(hold)) await delay(10);
+  }
+  return realOpen.call(this, path, ...rest);
+};
+syncBuiltinESMExports();
+`
+  );
+  const server = spawn(
+    process.execPath,
+    ["--import", pathToFileURL(hook).href, join(h.pkg, "dist", "server.js")],
+    { cwd: h.dir, env: h.env, stdio: "ignore" }
+  );
+  const exited = once(server, "close");
+  t.after(async () => {
+    rmSync(h.file("hold-history"), { force: true });
+    if (server.exitCode === null && server.signalCode === null) {
+      server.kill("SIGTERM");
+      await exited;
+    }
+  });
+  await until(() => existsSync(h.file("server/server.json")));
+
+  writeFileSync(h.file("hold-history"), "");
+  await h.error("EnvironmentRequired", "databases");
+  await until(() => existsSync(h.file("history-waiting")));
+
+  let replied = false;
+  const stop = h.request("server stop").then((reply) => {
+    replied = true;
+    return reply;
+  });
+  await delay(200);
+  assert.equal(replied, false);
+
+  rmSync(h.file("hold-history"));
+  assert.deepEqual(await stop, { ok: true, data: { stopped: true } });
+  const lines = readFileSync(h.file("history.jsonl"), "utf8").trim().split("\n");
+  assert.equal(lines.length, 1);
+  assert.equal(JSON.parse(lines[0] ?? "").operation, "databases");
+  await exited;
 });
