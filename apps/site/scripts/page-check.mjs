@@ -1,7 +1,7 @@
 // Serves the built site and loads it in Chromium in both themes at desktop and phone
 // width. Fails on any request that leaves the local server, horizontal overflow, a
 // command clipped inside its box, or content the scroll reveals leave hidden, and writes
-// full-page screenshots to the directory given (default: dist-screenshots). It also
+// full-page screenshots to the directory given (default: test-results). It also
 // checks that reduced motion and a browser without JavaScript show every section at once.
 //
 //   npm run build -w @runnel/site && npm run page-check -w @runnel/site
@@ -11,11 +11,11 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "@playwright/test";
+import { openChromium } from "../../../scripts/chromium.mjs";
 
 const site = resolve(fileURLToPath(import.meta.url), "../..");
 const dist = join(site, "dist");
-const out = resolve(site, process.argv[2] ?? "dist-screenshots");
+const out = resolve(site, process.argv[2] ?? "test-results");
 mkdirSync(out, { recursive: true });
 
 const types = {
@@ -48,7 +48,7 @@ const hidden = (page) =>
       .map((element) => element.textContent?.trim().slice(0, 40) || element.tagName)
   );
 
-const browser = await chromium.launch();
+const browser = await openChromium();
 try {
   // Reduced motion and no JavaScript: everything is visible on the first frame, no scrolling.
   for (const [name, options] of [

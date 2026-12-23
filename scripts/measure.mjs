@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { install } from "./package-install.mjs";
 
-const {
-  values: { enforce },
-} = parseArgs({ options: { enforce: { type: "boolean" } } });
+const { values } = parseArgs({ options: { enforce: { type: "boolean" } } });
+// A busy laptop can miss these timings, so only CI fails on them unless asked.
+const enforce = values.enforce || process.env.GITHUB_ACTIONS === "true";
 using temp = mkdtempDisposableSync(join(tmpdir(), "runnel-measure-"));
 const { pack, prefix, pkg } = install(temp.path);
 const env = { ...process.env, RUNNEL_HOME: join(temp.path, "home") };
@@ -55,6 +55,7 @@ try {
     assert(warmMs - bareMs <= 30, "Warm overhead exceeds 30 ms");
     assert(coldMs <= 500, "Cold start exceeds 500 ms");
     assert(rssBytes <= 90_000_000, "Server RSS exceeds 90 MB");
+    console.error("Within the server budgets");
   }
 } finally {
   stop();

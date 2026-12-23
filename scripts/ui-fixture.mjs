@@ -1,7 +1,7 @@
-import { chromium } from "@playwright/test";
 import { BSON } from "mongodb";
 import { harness } from "../apps/cli/test/harness.mts";
 import { mongod } from "../apps/cli/test/mongod.mts";
+import { openChromium } from "./chromium.mjs";
 
 export async function uiFixture(t) {
   const plans = ["pro", "free"];
@@ -46,9 +46,7 @@ export async function uiFixture(t) {
     return `${origin}/#pair=${code}`;
   };
   const url = await link();
-  const browser = await chromium.launch({
-    executablePath: process.env.RUNNEL_BROWSER_EXECUTABLE_PATH,
-  });
+  const browser = await openChromium();
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
