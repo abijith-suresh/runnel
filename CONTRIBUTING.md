@@ -33,8 +33,8 @@ only published package, `@abijith-suresh/runnel`. Its internal modules live unde
 
 `apps/site` is `@runnel/site`, the private marketing site: one static Astro page with
 no client framework, styled with the kit's tokens, Tailwind v4 and Geist. It is
-never packed with the CLI, and the root `build` leaves it out because `publish.yml`
-runs that script in jobs that can publish to npm. `verify` and `test:e2e` build it.
+never packed with the CLI, so the root `build` leaves it out. `verify` and
+`test:e2e` build it.
 
 `packages/ui` is `@runnel/ui`, the private UI kit that the local UI and the site
 build from. It is never published on its own:
@@ -183,31 +183,34 @@ changeset. If a PR touches those files but ships nothing to users, run
 Changesets consumes the notes and updates the CLI version, lockfile and
 changelog in its generated Version Packages PR.
 
-The `Publish` workflow runs on pushes to `main`. Both channels use npm trusted
-publishing through GitHub OIDC. See the [npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers/).
+The `Publish` workflow runs on pushes to `main` and calls the shared
+[npm publishing workflows](https://github.com/abijith-suresh/workflows#publishing-to-npm).
+For both channels, a job without write access checks the tarball and a second
+job publishes that same file through GitHub OIDC. See the
+[npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers/).
 
-- **Dev.** When changesets are pending, the workflow builds and tests
-  `<pending version>-dev.<YYYYMMDD>.<run number>`. Set `NPM_PUBLISH_DEV=true`
-  to publish that tarball under the `dev` tag. You can also run the dev build
-  from the Actions tab on `main`.
+- **Dev.** When changesets are pending, the workflow runs `verify`, `build` and
+  `pack:check` on `<pending version>-dev.<commit date>.<run number>`. With
+  `NPM_PUBLISH_DEV=true` it publishes that tarball under the `dev` tag, unless
+  `main` has moved on. You can also run the dev build from the Actions tab on
+  `main`.
 - **Stable.** Changesets opens or updates `chore(release): version packages`.
   Merge that PR to publish the new version under `latest` and create a GitHub
-  Release tagged `v<version>`. The first Version Packages PR targets `1.0.0`.
+  Release tagged `@abijith-suresh/runnel@<version>`. The first Version Packages
+  PR targets `1.0.0`.
 
-Dev runs coalesce in their own `dev-build` concurrency group: a running dev
-build always finishes, and newer pushes replace any queued run instead of
-building every intermediate merge, while the stable `release` job keeps its
-queued `publish` group so every push still runs it in order. A final
-`failure-issue` job tracks dev-build outages in a single `Dev build is failing
-on main` issue (assigned to the repository owner under the `dev-build-failed`
-label), commenting on repeat failures and closing it on the next run that
-publishes a dev build; skipped, cancelled, or no-op runs neither open nor close
-the issue.
+A final `failure-issue` job tracks dev-build outages in a single `Dev build is
+failing on main` issue (assigned to the repository owner under the
+`dev-build-failed` label), commenting on repeat failures and closing it on the
+next run that publishes a dev build; skipped, cancelled, or no-op runs neither
+open nor close the issue.
 
 Before opening the first Version Packages PR, enable **Allow GitHub Actions to
 create and approve pull requests** under Settings → Actions → General →
 Workflow permissions. If the generated PR shows **Approve workflows to run**,
-click it to start the required checks.
+click it to start the required checks. With the `RELEASE_TOKEN` secret, a
+fine-grained token that can write contents and pull requests, they start by
+themselves.
 
 ### One-time npm setup
 
