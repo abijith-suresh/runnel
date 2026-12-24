@@ -760,6 +760,13 @@ test("each kind of database names the commands of the other", async (t) => {
   );
   assert.match(await h.error("TableNotFound", "describe", "itms", "-c", "app"), /runnel tables/);
   assert.equal(h.pg.asked().length, 0);
+  // A description larger than what Runnel reads isn't a missing table.
+  const huge = await postgres(t, { describe: () => ({ values: "x".repeat(2 ** 20) }) });
+  await h.add(huge.uri(), "huge");
+  assert.equal(
+    await h.error("ResultTooLarge", "describe", "items", "-c", "huge"),
+    ERRORS.ResultTooLarge
+  );
   // Only a name that can't be one is an unknown table. A failure of Runnel's own SQL isn't.
   const broken = await postgres(t, {
     describe: (table) => ({ error: { code: table, message: "no" } }),

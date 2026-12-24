@@ -1,7 +1,6 @@
 import type { Connection, FieldDef, Submittable } from "pg";
 import type Client from "pg/lib/client.js";
 import { type Json, LIMITS, RunnelError } from "../../protocol.ts";
-import { unusable } from "../sql/errors.ts";
 import {
   isOwnType,
   jsonTypes,
@@ -72,7 +71,7 @@ class Statement implements Submittable {
       refuse(new RunnelError("QueryInvalid", "COPY to or from stdin can't run here."));
     const count = (chunk: Buffer) => {
       this.#waiting += chunk.length;
-      if (this.#waiting > ROW_BYTES) refuse(unusable("ResultTooLarge"));
+      if (this.#waiting > ROW_BYTES) refuse(new RunnelError("ResultTooLarge"));
     };
     const notice = () => {
       this.#waiting = 0;

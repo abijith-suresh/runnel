@@ -20,7 +20,8 @@ import { columns, type Step, TYPE_STEPS, typeParameters } from "./values.ts";
 
 /** One of Runnel's own statements, which all return one JSON value. */
 async function read<T>(client: Client, sql: string, values: unknown[] = []) {
-  const { rows } = await execute(client, sql, values.map(prepareValue), 1);
+  const { rows, cut } = await execute(client, sql, values.map(prepareValue), 1);
+  if (cut) throw new RunnelError("ResultTooLarge");
   return JSON.parse(rows[0]?.[0] ?? "null") as T | null;
 }
 
@@ -130,10 +131,12 @@ function open(uri: string): SqlClient {
               ...fit(converted, limit, cut),
             };
           } catch {
-            throw unusable("ResultInvalid");
+            throw new RunnelError("ResultInvalid");
           }
         });
       } catch (error) {
+        const { code } = error as RunnelError;
+        if (code === "ResultTooLarge" || code === "ResultInvalid") throw unusable(code);
         throw failure(error, sql, config.leaks);
       }
     },
