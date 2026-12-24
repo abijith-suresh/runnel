@@ -352,6 +352,32 @@ test("connecting fails with a reason and without the database's words", async (t
   const requests = h.pg.encryptionRequests();
   assert((await h.add(h.pg.uri("/shop?sslmode=disable"))).ok);
   assert.equal(h.pg.encryptionRequests(), requests);
+
+  for (const [code, said, rest, message] of [
+    ["ConnectionInvalid", "42704", "?options=x", /options in the connection string/],
+    ["ConnectionInvalid", "22023", "?options=x", /options in the connection string/],
+    ["DatabaseUnavailable", "42P01", "", /answered/],
+    ["DatabaseUnavailable", "57P03", "?options=x", /answered/],
+  ] as const) {
+    const refusing = await postgres(t, { refuses: { code: said, message: "secret_word" } });
+    const { error } = await h.add(refusing.uri(`/shop${rest}`), said);
+    assert.equal(error.code, code);
+    assert.match(error.message, message);
+    assert.doesNotMatch(error.message, /secret_word/);
+  }
+});
+
+test("channel_binding=require is kept, or nothing is sent", async (t) => {
+  const uri = "/shop?channel_binding=require";
+  const h = await fixture(t, { password: "right" });
+  const trusting = await postgres(t);
+  for (const pg of [h.pg, trusting]) {
+    const { error } = await h.add(pg.uri(uri));
+    assert.equal(error.code, "DatabaseUnavailable");
+    assert.match(error.message, /channel_binding=require/);
+    assert.equal(pg.passwords() + pg.statements.length, 0);
+  }
+  assert((await h.add(h.pg.uri("/shop?channel_binding=prefer"))).ok);
 });
 
 test("nothing but the connection string decides how to connect", async (t) => {
@@ -418,6 +444,22 @@ test("a connection string is read as psql reads it, or refused without an echo",
   assert.deepEqual([nobody.user, nobody.database], [userInfo().username, undefined]);
   assert.equal(read("postgres://me@db/app?ssl=true").sslmode, "require");
   assert.equal(read("postgres://me@db/app?sslrootcert=system").sslmode, "verify-full");
+  assert.equal(read("postgres://me@db/app?sslmode=disable&sslmode=require").sslmode, "require");
+  assert.equal(read("postgres://me:a,b@db/app").password, "a,b");
+  assert.equal(readUri("postgres://me@db/app").channelBinding, "prefer");
+  const refused = (uri: string, message: RegExp) =>
+    assert.throws(() => readUri(uri), { code: "ConnectionInvalid", message }, uri);
+  for (const uri of [
+    "postgres://me:hunter2@one,two/app",
+    "postgres://me:a,b@one:1,two:2",
+    "postgres://one,two?user=me",
+    "postgres://me:hunter2@db/app?host=one,two",
+  ])
+    refused(uri, /one Postgres host/);
+  for (const typo of ["sslmod=require", "SSLMODE=require", "sslcrl=/x"])
+    refused(`postgres://me@db/app?${typo}`, /start with ssl/);
+  refused("postgres://me@db/app?require_auth=scram-sha-256", /require_auth/);
+  refused("postgres://me@db/app?channel_binding=yes", /channel_binding takes/);
 
   for (const uri of [
     "postgres://me:hunter2/x@db/app",
@@ -428,8 +470,6 @@ test("a connection string is read as psql reads it, or refused without an echo",
     "postgres://me:hunter2@db/app#x",
     "postgres://me:hunter2@db:99999/app",
     "postgres://me:hunter2@db/app?port=0",
-    "postgres://me:hunter2@one,two/app",
-    "postgres://me:hunter2@db/app?host=one,two",
     "postgres://me:hunter2@db/app?sslmode=no-verify",
     "postgres://me:hunter2@db/app?sslrootcert=ca.pem",
     "postgres://me:hunter2 @db/app",

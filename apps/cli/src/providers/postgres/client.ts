@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import Client from "pg/lib/client.js";
 import Connection from "pg/lib/connection.js";
+import { RunnelError } from "../../protocol.ts";
 import { connectFailure } from "./errors.ts";
 import { attempts } from "./tls.ts";
 import type { Config } from "./uri.ts";
@@ -25,34 +26,56 @@ function final(error: { code?: string; syscall?: string; message?: string }) {
   );
 }
 
+const unbound = () =>
+  new RunnelError(
+    "DatabaseUnavailable",
+    "The database doesn't offer the channel binding that channel_binding=require asks for."
+  );
+
 export async function connect(config: Config, database: string, signal: AbortSignal) {
   let failed: ReturnType<typeof connectFailure> | undefined;
+  const required = config.channelBinding === "require";
   for (const ssl of attempts(config)) {
+    let offered = false;
+    let bound = false;
     const client = new Client({
       host: config.host,
       port: config.port,
       user: config.user,
       database,
-      // As a function, so that the driver doesn't look an empty one up in ~/.pgpass.
-      password: () => config.password,
+      // As a function, so that the driver doesn't look an empty one up in ~/.pgpass. It asks once it
+      // knows how the server wants to be told.
+      password: () => {
+        if (required && !offered) throw unbound();
+        return config.password;
+      },
       options: config.options,
       ssl,
+      enableChannelBinding: !!ssl && config.channelBinding !== "disable",
       application_name: "runnel",
       connectionTimeoutMillis: 10000,
       keepAlive: true,
     });
     // Without a listener, a lost connection would end this process.
     client.on("error", () => {});
+    client.connection.once("authenticationSASL", ({ mechanisms }: { mechanisms: string[] }) => {
+      offered = !!ssl && mechanisms.includes("SCRAM-SHA-256-PLUS");
+    });
+    client.connection.once("authenticationSASLFinal", () => {
+      bound = offered;
+    });
     const destroy = () => client.connection.stream.destroy();
     signal.addEventListener("abort", destroy, { once: true });
     try {
       signal.throwIfAborted();
       await client.connect();
+      // A server can also let anyone in, or stop halfway through proving itself.
+      if (required && !bound) throw unbound();
       await client.query(TEXT_FORMS);
       return client;
     } catch (error) {
       destroy();
-      const failure = connectFailure(error);
+      const failure = connectFailure(error, config.options);
       // An answer says more than a server that can't be reached this way.
       if (!failed || failed.code === "DatabaseUnavailable") failed = failure;
       if (signal.aborted || final(error as Error)) break;

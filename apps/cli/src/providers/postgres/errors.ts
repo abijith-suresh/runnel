@@ -9,9 +9,9 @@ const full = () =>
   new RunnelError("DatabaseUnavailable", "The database has no free connection. Try again shortly.");
 
 /** What kept us from connecting. None of it is the database's own text, which can name the user. */
-export function connectFailure(error: unknown): RunnelError {
+export function connectFailure(error: unknown, options?: string): RunnelError {
   if (error instanceof RunnelError) return error;
-  const { code = "", message = "" } = error as Failure;
+  const { code = "", message = "", severity } = error as Failure;
   if (code === "3D000" || /no such database/.test(message))
     return new RunnelError("DatabaseNotFound");
   if (code === "42501")
@@ -38,7 +38,17 @@ export function connectFailure(error: unknown): RunnelError {
       "DatabaseUnavailable",
       "The database's certificate doesn't pass the check that sslmode asks for."
     );
-  return new RunnelError("DatabaseUnavailable");
+  if (!severity) return new RunnelError("DatabaseUnavailable");
+  // PgBouncer has its own words for a setting it doesn't pass on.
+  if (options && (/^(22|42)/.test(code) || /startup parameter/.test(message)))
+    return new RunnelError(
+      "ConnectionInvalid",
+      "The database refuses the options in the connection string."
+    );
+  return new RunnelError(
+    "DatabaseUnavailable",
+    "The database answered, but it isn't accepting this connection."
+  );
 }
 
 /** What went wrong with a statement. */
