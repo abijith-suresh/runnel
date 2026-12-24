@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { createConnection } from "node:net";
+import { type AddressInfo, createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { TestContext } from "node:test";
@@ -61,6 +61,31 @@ export async function until(ready: () => boolean | Promise<boolean>) {
     if (Date.now() >= deadline) assert.fail("Timed out waiting for a condition");
     await delay(20);
   }
+}
+
+/** A connection a script holds for as long as its process lives, because the system closes it with
+ * the process. A process ID can't show that: Windows soon gives it to another process. */
+export async function lifeline(t: TestContext) {
+  let held = false;
+  let ended = false;
+  const server = createServer((socket) => {
+    held = true;
+    // A killed process can end its connection with a reset. Neither this nor the listener may keep
+    // a failed test running while the script lives on.
+    socket.on("error", () => {}).resume();
+    socket.unref().on("close", () => {
+      ended = true;
+    });
+  }).unref();
+  t.after(() => server.close());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const { port } = server.address() as AddressInfo;
+  return {
+    /** Script source that takes the connection. */
+    hold: `{const net=await import("node:net");await new Promise(done=>net.connect(${port},"127.0.0.1",done))}`,
+    held: () => held,
+    ended: () => ended,
+  };
 }
 
 export function harness(t: TestContext) {

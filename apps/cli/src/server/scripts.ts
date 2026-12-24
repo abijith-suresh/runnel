@@ -38,7 +38,7 @@ export type ToScript =
   | { type: "stop" };
 export type FromScript =
   | { type: "connect"; id: number; target: Target }
-  | { type: "session"; provider: string; secretRef: string; id: string; ended: boolean }
+  | { type: "session"; secretRef: string; id: string; ended: boolean }
   /** From an SQL database as text, which can hold numbers with more digits than JavaScript keeps. */
   | { type: "result"; value: Json; exact?: false }
   | { type: "result"; value: string; exact: true }
@@ -60,8 +60,18 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
 
     const scope = yield* Effect.scope;
     const sessions = new Map<string, { client: Promise<ProviderClient>; ids: Set<string> }>();
+    /** Before the script can use a connection, because that may be removed any moment. */
+    const hold = ({ provider, secretRef }: ScriptTarget) => {
+      if (sessions.has(secretRef)) return;
+      const client = Effect.runPromise(
+        databases.borrow({ provider, secretRef }).pipe(Effect.provideService(Scope.Scope, scope))
+      );
+      client.catch(() => {});
+      sessions.set(secretRef, { client, ids: new Set() });
+    };
     const exited = Promise.withResolvers<number | null>();
     let result: Effect.Effect<Json, RunnelError> = Effect.fail(new RunnelError("ScriptFailed"));
+    hold(input.target);
     const child = yield* Effect.try({
       try: () =>
         fork(new URL("./script.js", import.meta.url), [String(process.pid)], {
@@ -84,21 +94,9 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
     child.on("message", (message: FromScript) => {
       switch (message.type) {
         case "session": {
-          const { provider, secretRef, id, ended } = message;
-          let held = sessions.get(secretRef);
-          if (!held) {
-            // Borrow now. The connection may be removed before the script ends.
-            const client = Effect.runPromise(
-              databases
-                .borrow({ provider, secretRef })
-                .pipe(Effect.provideService(Scope.Scope, scope))
-            );
-            client.catch(() => {});
-            held = { client, ids: new Set() };
-            sessions.set(secretRef, held);
-          }
-          if (ended) held.ids.delete(id);
-          else held.ids.add(id);
+          const ids = sessions.get(message.secretRef)?.ids;
+          if (message.ended) ids?.delete(message.id);
+          else ids?.add(message.id);
           break;
         }
         case "connect": {
@@ -106,7 +104,10 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
           Effect.runFork(
             resolve(target).pipe(
               Effect.match({
-                onSuccess: (target) => send({ type: "resolved", id, target }),
+                onSuccess: (target) => {
+                  hold(target);
+                  send({ type: "resolved", id, target });
+                },
                 onFailure: (error) => send({ type: "rejected", id, code: error.code }),
               })
             ),

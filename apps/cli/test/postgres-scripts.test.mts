@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ERRORS } from "../src/protocol.ts";
-import { harness, until } from "./harness.mts";
+import { harness, lifeline, until } from "./harness.mts";
 import { mongod } from "./mongod.mts";
 import { type Answer, postgres } from "./postgres.mts";
 
@@ -404,26 +404,37 @@ test("nothing a script gets leads to the connection string, the user or the pass
 
 for (const mode of ["cancel", "deadline", "crash", "removed"])
   test(`${mode} ends what a script left running in the database`, async (t) => {
-    const h = await fixture(t, { query: (sql) => (sql === "long" ? { runs: "queued" } : {}) });
-    const marker = h.file("pid");
-    // A new server has no client for the connection yet.
-    if (mode === "removed") await h.ok("server", "stop");
+    let open: Promise<unknown> = Promise.resolve();
+    const h = await fixture(t, {
+      query: (sql) => (sql === "long" ? { runs: "queued" } : {}),
+      login: ({ welcome }) => open.then(welcome),
+    });
+    const life = await lifeline(t);
     h.write(`const client = await db.connect();
       await client.query("set application_name = 'mine'");
       await client.query("begin");
       void client.query("long").catch(() => {});
-      setTimeout(() => {
-        writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+      setTimeout(async () => {
+        ${life.hold}
         ${mode === "crash" ? "process.exit(1)" : "while (true) {}"}
       }, 100);
       await new Promise(() => {});`);
+    // A new server has no client for the connection yet.
+    if (mode === "removed") await h.ok("server", "stop");
+    const { promise, resolve: welcome } = Promise.withResolvers();
+    if (mode === "removed") open = promise;
+    const before = h.pg.startups.length;
     const { child, done } = h.start([
       ...h.args,
       ...["-d", "shop", "--timeout", mode === "deadline" ? "2s" : "0"],
     ]);
-    await until(() => existsSync(marker));
-    const pid = Number(readFileSync(marker, "utf8"));
-    if (mode === "removed") await h.ok("connection", "remove", "app", "-e", "work");
+    if (mode === "removed") {
+      // The script is still connecting.
+      await until(() => h.pg.startups.length > before);
+      await h.ok("connection", "remove", "app", "-e", "work");
+      welcome(undefined);
+    }
+    await until(life.held);
     if (mode === "cancel" || mode === "removed") child.kill("SIGTERM");
     const { stdout } = await done;
     if (mode === "deadline" || mode === "crash")
@@ -432,7 +443,7 @@ for (const mode of ["cancel", "deadline", "crash", "removed"])
         mode === "crash" ? "ScriptFailed" : "ScriptTimedOut"
       );
     await until(() => h.pg.ended.length === 2);
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    assert(life.ended(), "the script's process is still there");
     const { client } = h.pg.asked().find(({ sql }) => sql === "long") ?? {};
     const startup = h.pg.startups.findLast(({ application_name: name }) => name !== "runnel");
     const { application_name: known } = startup ?? {};

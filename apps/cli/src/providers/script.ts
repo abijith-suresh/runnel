@@ -42,11 +42,11 @@ async function run({ input, deadline }: Extract<ToScript, { type: "run" }>) {
     loaded.set(id, provider);
     return provider;
   }
-  async function open(provider: ScriptProvider, { provider: name, secretRef }: ScriptTarget) {
+  async function open(provider: ScriptProvider, { secretRef }: ScriptTarget) {
     const uri = await readCredential(secretRef);
     active();
     return provider.open(uri, (id, ended = false) =>
-      send({ type: "session", provider: name, secretRef, id, ended } satisfies FromScript)
+      send({ type: "session", secretRef, id, ended } satisfies FromScript)
     );
   }
   async function database(target: ScriptTarget) {

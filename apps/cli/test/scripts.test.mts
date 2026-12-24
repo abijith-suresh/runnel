@@ -2,10 +2,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { harness, until } from "./harness.mts";
+import { harness, lifeline, until } from "./harness.mts";
 import { mongod } from "./mongod.mts";
 
 async function fixture(t: TestContext) {
@@ -19,31 +18,6 @@ async function fixture(t: TestContext) {
   const args = ["run", path, "-d", "shop"];
   const script = (body: string) => writeFileSync(path, body);
   return { ...h, ...mongo, databases, args, script };
-}
-
-/** A connection a script holds for as long as its process lives, because the system closes it with
- * the process. A process ID can't show that: Windows soon gives it to another process. */
-async function lifeline(t: TestContext) {
-  let held = false;
-  let ended = false;
-  const server = createServer((socket) => {
-    held = true;
-    // A killed process can end its connection with a reset. Neither this nor the listener may keep
-    // a failed test running while the script lives on.
-    socket.on("error", () => {}).resume();
-    socket.unref().on("close", () => {
-      ended = true;
-    });
-  }).unref();
-  t.after(() => server.close());
-  await once(server.listen(0, "127.0.0.1"), "listening");
-  const { port } = server.address() as AddressInfo;
-  return {
-    /** Script source that takes the connection. */
-    hold: `{const net=await import("node:net");await new Promise(done=>net.connect(${port},"127.0.0.1",done))}`,
-    held: () => held,
-    ended: () => ended,
-  };
 }
 
 test("one script can connect, commit a transaction and return native BSON", async (t) => {
