@@ -25,10 +25,11 @@ const sqlCommands: Partial<Record<OperationName, string>> = {
   aggregate: "query",
 };
 
+/** Doesn't say which command it was, because `export` arrives as `find`. */
 export function unsupported({ name }: ProviderInfo, operation: OperationName) {
   const other = sqlCommands[operation];
   return new RunnelError(
     "OperationUnsupported",
-    `${name} has no ${operation} command.${other ? ` Use runnel ${other}.` : ""}`
+    `${name} does not support this command.${other ? ` Use runnel ${other} instead.` : ""}`
   );
 }
