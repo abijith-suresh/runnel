@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { harness, until } from "./harness.mts";
@@ -18,6 +19,31 @@ async function fixture(t: TestContext) {
   const args = ["run", path, "-d", "shop"];
   const script = (body: string) => writeFileSync(path, body);
   return { ...h, ...mongo, databases, args, script };
+}
+
+/** A connection a script holds for as long as its process lives, because the system closes it with
+ * the process. A process ID can't show that: Windows soon gives it to another process. */
+async function lifeline(t: TestContext) {
+  let held = false;
+  let ended = false;
+  const server = createServer((socket) => {
+    held = true;
+    // A killed process can end its connection with a reset. Neither this nor the listener may keep
+    // a failed test running while the script lives on.
+    socket.on("error", () => {}).resume();
+    socket.unref().on("close", () => {
+      ended = true;
+    });
+  }).unref();
+  t.after(() => server.close());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const { port } = server.address() as AddressInfo;
+  return {
+    /** Script source that takes the connection. */
+    hold: `{const net=await import("node:net");await new Promise(done=>net.connect(${port},"127.0.0.1",done))}`,
+    held: () => held,
+    ended: () => ended,
+  };
 }
 
 test("one script can connect, commit a transaction and return native BSON", async (t) => {
@@ -132,19 +158,17 @@ test("exits and asynchronous failures after return fail the run without replay",
 for (const mode of ["cancel", "deadline", "crash"]) {
   test(`${mode} ends the fork and its database session`, async (t) => {
     const f = await fixture(t);
-    const marker = f.file("pid");
+    const life = await lifeline(t);
     f.script(`
-      import {writeFileSync} from "node:fs";
       export default async ({db})=>{
         const session=db.client.startSession();
         session.startTransaction();
         await db.collection("items").insertOne({x:1},{session});
-        writeFileSync(${JSON.stringify(marker)},String(process.pid));
+        ${life.hold}
         ${mode === "crash" ? "process.exit(1)" : "while(true){}"}
       }`);
     const { child, done } = f.start([...f.args, "--timeout", mode === "deadline" ? "1500ms" : "0"]);
-    await until(() => existsSync(marker));
-    const pid = Number(readFileSync(marker, "utf8"));
+    await until(life.held);
     if (mode === "cancel") child.kill("SIGTERM");
     const reply = await done;
     if (mode === "cancel") {
@@ -159,29 +183,20 @@ for (const mode of ["cancel", "deadline", "crash"]) {
     await until(() => f.commands.some(({ killSessions }) => killSessions));
     const { killSessions } = await f.waitFor("killSessions");
     assert.deepEqual(killSessions, [lsid]);
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    assert(life.ended(), "the script's process is still there");
     assert.equal(f.commands.filter((c) => "insert" in c).length, 1);
   });
 }
 
 test("a blocked script does not outlive a killed server", async (t) => {
   const f = await fixture(t);
-  const marker = f.file("pid");
-  f.script(`
-    import {writeFileSync} from "node:fs";
-    export default ()=>{writeFileSync(${JSON.stringify(marker)},String(process.pid));while(true){}}`);
+  const life = await lifeline(t);
+  f.script(`export default async ()=>{${life.hold};while(true){}}`);
   const { done } = f.start([...f.args, "--timeout", "0"]);
-  await until(() => existsSync(marker));
-  const pid = Number(readFileSync(marker, "utf8"));
+  await until(life.held);
   process.kill(JSON.parse(readFileSync(f.file("server/server.json"), "utf8")).pid, "SIGKILL");
   assert.equal(JSON.parse((await done).stdout).error.code, "OutcomeUnknown");
-  await until(() => {
-    try {
-      return !process.kill(pid, 0);
-    } catch {
-      return true;
-    }
-  });
+  await until(life.ended);
   await f.ok("connection", "list");
 });
 
