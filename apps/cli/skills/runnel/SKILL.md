@@ -316,10 +316,12 @@ runnel run copy-orders.mjs -c billing -d shop
   and `NaN` and infinities in a `real` or `double precision` are numbers. A number in
   `json` that JavaScript would round is an object that can be written back or returned
   as it was, but not calculated with. Select it with `->>` to get a string.
-- Parameters are written as `pg` writes them. Use `JSON.stringify` for a list that goes
-  into `json` or `jsonb`, because a list is a Postgres array otherwise. An `ObjectId`,
-  `Long`, `Decimal128` or `Binary` from MongoDB works as a parameter, though not inside
-  an object.
+- Parameters work as in `pg`, except where that would change a value. A list is one JSON
+  value for `json` and `jsonb`, and a Postgres array for other types. A `Date` is sent in
+  UTC. Values from MongoDB work too, on their own or in a document for `jsonb`: an
+  `ObjectId` or UUID becomes its text, and a `Long` or `Decimal128` a number with all its
+  digits. What JSON has no form for, such as `NaN`, bytes or a `Map` in an object, fails
+  with `InputInvalid`, so convert it first.
 - A rejected statement throws an error with Postgres' own `message`, its SQLSTATE as
   `code`, and `detail`, `hint`, `position` or `constraint` where there is one. If you
   don't catch it, the command only says `QueryInvalid` or `ConstraintViolated`.

@@ -516,6 +516,87 @@ test("after the end of a script nothing more reaches the database", async (t) =>
   );
 });
 
+test("parameters reach Postgres exactly, or not at all", async (t) => {
+  const types = { json: [3802], domain: [20001], "json list": [20002], text: [1009] };
+  const h = await fixture(t, {
+    types: (sql) => types[sql as keyof typeof types] ?? [25],
+    query: () => ({ tag: "DONE" }),
+  });
+  const mongo = await mongod(t, { databases: ["shop"] });
+  await h.add(mongo.uri, "mongo");
+  // The script's process has the server's time zone.
+  Object.assign(h.env, { TZ: "America/New_York" });
+  await h.ok("server", "stop");
+  h.write(`const { Long, Int32, Double, Decimal128, Binary, UUID, ObjectId, Timestamp } = bson;
+    const pg = await connect({ connection: "app", db: "shop" });
+    const bytes = Buffer.from("6c9b54c7c8d048f5b60d91e23861f06a", "hex");
+    const id = new ObjectId("6a0000000000000000000001");
+    const at = new Date("2026-07-02T03:04:05.678Z");
+    const old = new Date("1800-01-01T00:00:00Z");
+    assert.notEqual(at.getTimezoneOffset(), 0);
+    const doc = { long: Long.MAX_VALUE, int: new Int32(7), double: new Double(1.5), zero: new Double(-0),
+      amount: Decimal128.fromString("1.50"), huge: Decimal128.fromString("1E+400"), big: 2n ** 64n,
+      id, uuid: new UUID(bytes), binary: new Binary(bytes, 4), at, list: [Long.MIN_VALUE, { id }],
+      none: null, missing: undefined };
+    await pg.query("single", [doc]);
+    await pg.query("text", [[doc.long, { a: doc.amount }, at, [null, "x"], bytes]]);
+    for (const value of [[], [doc.long, [], null, "x"]]) {
+      await pg.query("json", [value]);
+      await pg.query("domain", [value]);
+      await pg.query("json list", [value]);
+    }
+    for (const value of [at, old, new Date("-000043-03-15T00:00:00Z"), new Date("+010000-01-01T00:00:00Z"),
+      new Binary(bytes, 4), new Binary(Buffer.from("raw")), new Timestamp(7n), NaN])
+      await pg.query("single", [value]);
+    const refused = [];
+    const wrong = [{ a: NaN }, { a: [-Infinity] }, { a: new Double(NaN) }, { a: Decimal128.fromString("NaN") },
+      { a: bytes }, { a: new Binary(bytes, 0) }, { a: new Timestamp(7n) }, { a: new bson.MinKey() }, new Map(),
+      { a: new Set() }, { a: /x/ }, { a: () => 1 }, { a: Symbol() }, { a: [undefined] }, { a: new Date(NaN) },
+      new Date(NaN), [new Date(NaN)], new bson.Code("x")];
+    for (const value of wrong)
+      await pg.query("refused", [value]).then(() => refused.push("nothing"), ({ code, message }) => refused.push(code + " " + message));
+    await pg.query("json", [[NaN]]).catch(({ message }) => refused.push(message));
+    return refused;`);
+  const { value } = await h.ok("run", h.file("entry.mjs"), "-c", "mongo", "-d", "shop");
+  const uuid = "6c9b54c7-c8d0-48f5-b60d-91e23861f06a";
+  const id = "6a0000000000000000000001";
+  const asked = h.pg.asked();
+  const sent = (sql: string) =>
+    asked.filter((statement) => statement.sql === sql).map(({ params: [param] }) => param);
+  const [doc, ...singles] = sent("single");
+  assert.equal(
+    doc,
+    `{"long":9223372036854775807,"int":7,"double":1.5,"zero":-0,"amount":1.50,"huge":1E+400,` +
+      `"big":18446744073709551616,"id":"${id}","uuid":"${uuid}","binary":"${uuid}",` +
+      `"at":"2026-07-02T03:04:05.678Z","list":[-9223372036854775808,{"id":"${id}"}],"none":null}`
+  );
+  assert.deepEqual(singles, [
+    ...["2026-07-02T03:04:05.678Z", "1800-01-01T00:00:00.000Z", "0044-03-15T00:00:00.000Z BC"],
+    ...["10000-01-01T00:00:00.000Z", uuid, "raw", "7", "NaN"],
+  ]);
+  assert.deepEqual(sent("text"), [
+    `{"9223372036854775807","{\\"a\\":1.50}","2026-07-02T03:04:05.678Z",{NULL,"x"},\\\\x6c9b54c7c8d048f5b60d91e23861f06a}`,
+  ]);
+  const json = ["[]", '[9223372036854775807,[],null,"x"]'];
+  assert.deepEqual([sent("json"), sent("domain")], [json, json]);
+  assert.deepEqual(sent("json list"), ["{}", '{"9223372036854775807","[]",NULL,"\\"x\\""}']);
+  const names = value.map((said: string) => /: (.*)\. Convert it first\.$/.exec(said)?.[1] ?? said);
+  assert.deepEqual(names, [
+    ...["NaN", "-Infinity", "NaN", "NaN", "Buffer", "Binary", "Timestamp", "MinKey", "Map"],
+    ...["Set", "RegExp", "function", "symbol", "undefined", "invalid Date"],
+    ...[
+      "InputInvalid A parameter is an invalid Date.",
+      "InputInvalid A parameter is an invalid Date.",
+    ],
+    ...["Code", "NaN"],
+  ]);
+  assert.match(value[0], /^InputInvalid A parameter has a value that JSON can't hold exactly/);
+  assert(!asked.some(({ sql }) => sql === "refused"));
+  // Only the nine arrays cost a question, and a type is looked up once.
+  assert.equal(h.pg.described(), 9);
+  assert.equal(h.pg.statements.filter(({ sql }) => sql.includes("typbasetype")).length, 2);
+});
+
 test("one script reads MongoDB and writes Postgres, and each driver loads only when needed", async (t) => {
   const h = await fixture(t, { query: () => ({ columns: [column("n", 23)], rows: [["1"]] }) });
   const mongo = await mongod(t, { databases: ["shop"] });

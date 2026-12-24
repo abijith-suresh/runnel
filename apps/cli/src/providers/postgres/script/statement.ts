@@ -1,30 +1,37 @@
 import type Client from "pg/lib/client.js";
 import type Connection from "pg/lib/connection.js";
 import Query, { type Result } from "pg/lib/query.js";
-import { prepareValue } from "pg/lib/utils.js";
 import { RunnelError } from "../../../protocol.ts";
-import { columns, native, type Step, TEXT_TYPES, TYPE_STEPS, typeParameters } from "../values.ts";
+import {
+  columns,
+  isOwnType,
+  jsonTypes,
+  native,
+  type Step,
+  TEXT_TYPES,
+  TYPE_STEPS,
+  typeParameters,
+} from "../values.ts";
+import { parameter } from "./parameters.ts";
 
 export type Input = { text: string; values: unknown[]; rowMode?: "array" | undefined };
 type Convert = (text: string) => unknown;
 /** How to read each type, by object ID. */
 type Types = Map<number, Convert>;
 /** What the statements of one database have in common. */
-export type Context = { mark: string; types: Types };
+export type Context = {
+  mark: string;
+  types: Types;
+  /** What `jsonTypes` says about a parameter's type. */
+  json: Map<number, number>;
+};
 
 const asText: Convert = (text) => text;
 
-/** A value from MongoDB would arrive as JSON, so that an ID would keep its quotes. */
-function parameter(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(parameter);
-  const { _bsontype: type, sub_type: kind } = (value ?? {}) as Record<string, unknown>;
-  if (type === "Binary" && kind !== 4) return (value as { value(): Uint8Array }).value();
-  return /^(ObjectId|Long|Decimal128|Double|Int32|Timestamp|Binary)$/.test(String(type))
-    ? String(value)
-    : value;
-}
-
-/** Reads the arguments of `query` as `pg` does. The driver never gets the script's own objects. */
+/**
+ * Reads the arguments of `query` as `pg` does. The driver never gets the script's own objects. An
+ * array stays one until `prepared` knows its type.
+ */
 export function readInput(input: unknown, given: unknown): Input {
   const { text, values, rowMode, types, submit } = (
     typeof input === "string" ? { text: input } : (input ?? {})
@@ -41,7 +48,11 @@ export function readInput(input: unknown, given: unknown): Input {
       "InputInvalid",
       "query takes SQL and an array of values, or an object with text, values and rowMode."
     );
-  return { text, values: list.map((value) => prepareValue(parameter(value))), rowMode };
+  return {
+    text,
+    values: list.map((value) => (Array.isArray(value) ? value : parameter(value))),
+    rowMode,
+  };
 }
 
 /** Nothing reads or feeds a COPY here. */
@@ -56,6 +67,15 @@ class Statement extends Query {
   }
 }
 
+/** Asks for the types of a statement's parameters and runs nothing. */
+class Question extends Statement {
+  override prepare(connection: Connection) {
+    connection.parse({ name: "", text: this.text, types: [] }, true);
+    connection.describe({ type: "S" }, true);
+    connection.sync();
+  }
+}
+
 /**
  * Puts the mark in front, since Postgres only keeps the start of a long statement. A hint for the
  * planner stays before it, because pg_hint_plan only reads the first comment.
@@ -64,13 +84,18 @@ const marked = (sql: string, mark: string) =>
   sql.replace(/^(?:\s*\/\*\+[\s\S]*?\*\/)?/, (hint) => hint + mark);
 
 /** Runs what `pg` would run, and settles when the client is ready for the next one. */
-export function send(client: Client, input: Input, context: Context): Promise<Result[]> {
+export function send(
+  client: Client,
+  input: Input,
+  context: Context,
+  Kind = Statement
+): Promise<Result[]> {
   const { connection } = client;
   const { mark, types } = context;
   return new Promise((resolve, reject) => {
     const refused = () =>
       new RunnelError("QueryInvalid", "COPY to or from stdin can't run in a script.");
-    const statement: Statement = new Statement({
+    const statement: Statement = new Kind({
       ...input,
       text: marked(input.text, mark),
       types: { getTypeParser: (type) => types.get(type) ?? asText },
@@ -109,14 +134,9 @@ export const knownTypes = (): Types =>
     ...Object.entries(native).map(([type, convert]) => [Number(type), careful(convert)] as const),
   ]);
 
-/** Learns the types in these results that nobody asked about yet, and converts their values. */
-export async function convert(client: Client, results: readonly Result[], context: Context) {
-  const { types } = context;
-  const found = results.flatMap(({ fields }) => fields).map(({ dataTypeID }) => dataTypeID);
-  const unknown = [...new Set(found)].filter((type) => !types.has(type));
-  if (!unknown.length) return;
-  const fields = unknown.map((dataTypeID) => ({
-    name: "",
+/** The steps to what is behind these types. */
+async function steps(client: Client, types: readonly number[], context: Context): Promise<Step[]> {
+  const fields = types.map((dataTypeID) => ({
     dataTypeID,
     dataTypeModifier: -1,
     tableID: 0,
@@ -124,8 +144,49 @@ export async function convert(client: Client, results: readonly Result[], contex
   }));
   const question = { text: TYPE_STEPS, values: typeParameters(fields), rowMode: "array" as const };
   const [answer] = await send(client, question, context);
-  const steps = (answer?.rows[0]?.[0] ?? []) as Step[];
-  for (const [index, { convert }] of columns(fields, steps, native).entries())
+  return (answer?.rows[0]?.[0] ?? []) as Step[];
+}
+
+/** Writes arrays as their parameters need it, which takes a question that other values don't. */
+export async function prepared(client: Client, input: Input, context: Context): Promise<Input> {
+  const { text, values } = input;
+  if (!values.some(Array.isArray)) return input;
+  let types: number[] = [];
+  const described = ({ dataTypeIDs }: { dataTypeIDs: number[] }) => {
+    types = dataTypeIDs;
+  };
+  client.connection.on("parameterDescription", described);
+  try {
+    await send(client, { text, values: [null] }, context, Question);
+  } finally {
+    client.connection.off("parameterDescription", described);
+  }
+  const { json } = context;
+  const unknown = [...new Set(types)].filter((type) => isOwnType(type) && !json.has(type));
+  if (unknown.length)
+    for (const [index, type] of jsonTypes(unknown, await steps(client, unknown, context)).entries())
+      json.set(unknown[index] as number, type);
+  return {
+    ...input,
+    values: values.map((value, index) => {
+      const type = types[index] ?? 0;
+      return Array.isArray(value) ? parameter(value, json.get(type) ?? type) : value;
+    }),
+  };
+}
+
+/** Learns the types in these results that nobody asked about yet, and converts their values. */
+export async function convert(client: Client, results: readonly Result[], context: Context) {
+  const { types } = context;
+  const all = results.flatMap(({ fields }) => fields).map(({ dataTypeID }) => dataTypeID);
+  const unknown = [...new Set(all)].filter((type) => !types.has(type));
+  if (!unknown.length) return;
+  const found = await steps(client, unknown, context);
+  for (const [index, { convert }] of columns(
+    unknown.map(() => ({ name: "" })),
+    found,
+    native
+  ).entries())
     types.set(unknown[index] as number, careful(convert));
   for (const { fields, rows } of results) {
     const array = Array.isArray(rows[0]);

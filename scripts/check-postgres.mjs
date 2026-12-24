@@ -688,6 +688,35 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       );
       const { value } = (await h.cli(...other.with(3, "mongo"))).data;
       assert.deepEqual(value, expected);
+
+      // Whole documents and the kinds of value that Postgres reads in its own way.
+      h.env.TZ = "America/New_York";
+      await h.run("server", "stop");
+      const whole = script(
+        h,
+        "documents.mjs",
+        `const pg = await connect({ connection: "owner", db: "shop" });
+        const documents = db.collection("documents");
+        const at = new Date("2026-07-02T03:04:05.678Z");
+        const uuid = new bson.UUID("6c9b54c7-c8d0-48f5-b60d-91e23861f06a");
+        await documents.insertOne({ big: bson.Long.MAX_VALUE, amount: bson.Decimal128.fromString("1.50"), at, uuid });
+        const doc = await documents.findOne({}, { projection: { _id: 0 } });
+        await pg.query("create table documents (doc jsonb, empty jsonb, list document[], at timestamp, old timestamptz, ancient timestamp, id uuid)");
+        await pg.query("insert into documents values ($1, $2, $3, $4, $5, $6, $7)", [doc, [], [[], doc.big, null], at,
+          new Date("1800-01-01T00:00:00Z"), new Date("-000043-03-15T00:00:00Z"), new bson.Binary(uuid.buffer, 4)]);
+        return (await pg.query({ text: "select doc::text, empty::text, list::text, at::text, old::text, ancient::text, id::text from documents", rowMode: "array" })).rows[0];`
+      );
+      const { data: kept, error } = await h.cli(...whole.with(3, "mongo"));
+      assert.deepEqual(
+        kept?.value,
+        [
+          '{"at": "2026-07-02T03:04:05.678Z", "big": 9223372036854775807, "uuid": "6c9b54c7-c8d0-48f5-b60d-91e23861f06a", "amount": 1.50}',
+          ...["[]", "{[],9223372036854775807,NULL}", "2026-07-02 03:04:05.678"],
+          ...["1800-01-01 00:00:00+00", "0044-03-15 00:00:00 BC"],
+          "6c9b54c7-c8d0-48f5-b60d-91e23861f06a",
+        ],
+        error?.message
+      );
     }),
 
     t.test("a cancelled statement writes nothing over a slow network", async (t) => {

@@ -27,6 +27,8 @@ declare module "pg/lib/query.js" {
       types: { getTypeParser(type: number): (text: string) => unknown };
       callback(error: Error | null, results: Result | Result[]): void;
     });
+    readonly text: string;
+    prepare(connection: Connection): void;
     handleCopyInResponse(connection: Connection): void;
     handleCopyData(): void;
   }

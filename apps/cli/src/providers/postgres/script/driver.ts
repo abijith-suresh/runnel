@@ -10,7 +10,15 @@ import { makePool } from "../pool.ts";
 import { writeSession } from "../session.ts";
 import { type Config, readUri } from "../uri.ts";
 import { outcome, scriptError } from "./errors.ts";
-import { type Context, convert, type Input, knownTypes, readInput, send } from "./statement.ts";
+import {
+  type Context,
+  convert,
+  type Input,
+  knownTypes,
+  prepared,
+  readInput,
+  send,
+} from "./statement.ts";
 
 type Run = Parameters<StartScript>[0];
 type State = {
@@ -49,7 +57,7 @@ function handle(
   session: (id: string, ended?: boolean) => void,
   { active, signal }: Run
 ) {
-  const context: Context = { mark, types: knownTypes() };
+  const context: Context = { mark, types: knownTypes(), json: new Map() };
   const states = new Map<Client, State>();
   const pool = makePool(async (signal) => {
     const client = await connect(config, db, signal);
@@ -72,7 +80,9 @@ function handle(
     if (!state) throw new RunnelError("DatabaseUnavailable");
     state.busy = true;
     try {
-      const results = await send(client, input, context);
+      const ready = await prepared(client, input, context);
+      active();
+      const results = await send(client, ready, context);
       active();
       await convert(client, results, context);
       const [first, ...others] = results.map(shown);

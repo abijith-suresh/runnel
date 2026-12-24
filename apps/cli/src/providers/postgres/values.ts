@@ -119,17 +119,22 @@ export const jsonTypes = (types: readonly number[], steps: readonly Step[]) =>
   });
 
 /**
- * What to send for a parameter. An array is one JSON value for a JSON type, and an array with one
+ * An array for a parameter that takes JSON: one JSON value for a JSON type, and an array with one
  * JSON value for each item for an array of JSON. Null is always SQL's.
  */
-export function parameter(value: Json, type: number | undefined) {
-  if (Array.isArray(value)) {
-    if (JSON_TYPES.includes(type)) return JSON.stringify(value);
-    if (JSON_ARRAYS.includes(type))
-      return prepareValue(value.map((item) => (item === null ? null : JSON.stringify(item))));
-  }
-  return prepareValue(value);
+export function jsonParameter(
+  value: readonly unknown[],
+  type: number | undefined,
+  json: (value: unknown) => string
+) {
+  if (JSON_TYPES.includes(type)) return json(value);
+  if (JSON_ARRAYS.includes(type))
+    return prepareValue(value.map((item) => (item === null ? null : json(item))));
 }
+/** What to send for a parameter. */
+export const parameter = (value: Json, type: number | undefined) =>
+  (Array.isArray(value) ? jsonParameter(value, type, JSON.stringify) : undefined) ??
+  prepareValue(value);
 
 function converter<T>([step, ...rest]: readonly Step[], known: Converters<T>): Convert<unknown> {
   if (step?.kind === "domain") return converter(rest, known);
