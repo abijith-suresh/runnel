@@ -23,10 +23,10 @@ only published package, `@abijith-suresh/runnel`. Its internal modules live unde
 
 | Path | What it is |
 | --- | --- |
-| `src/protocol.ts` | The contract between the server and its clients: operations, results, limits and error codes. |
+| `src/protocol.ts` | The contract between the server and its clients: operations, results, limits, error codes and the table of providers. |
 | `src/client/` | The `runnel` executable. It parses arguments, starts the server when needed, prints replies and opens the browser. Biome keeps Effect, providers and server code out, because every import here costs startup time. |
 | `src/server/` | The background server: operations, catalog, credentials, history, database clients, scripts, and the socket and browser endpoints. |
-| `src/providers/` | The provider interface and the MongoDB provider, including the process that runs scripts. |
+| `src/providers/` | The provider interface, the process that runs scripts (`script.ts`) and a folder per provider. |
 | `src/shared/` | Files, framing and paths used on both sides. |
 | `ui/` | The browser UI, built on `@runnel/ui`. |
 | `scripts/build.mjs` | Bundles the client, the server, the script process and the UI into `dist`, and collects third-party licences. |
@@ -55,20 +55,27 @@ loopback HTTP. An operation is named after its command. To add one, declare it i
 `protocol.ts` and implement it in `server/operations.ts`, which also says whether
 the browser may call it.
 
+To add a database type, give it a row in `PROVIDERS` in `protocol.ts`, which the
+server and the browser both read, and its loaders in `providers/index.ts`.
+`provider.ts` has the interfaces: one for the server and one for the script process.
+`test/providers.test.mts` shows the whole of it with a second provider that only
+exists in that test's build.
+
 - **One server per catalog.** The server holds an exclusive SQLite lock in
   `<home>/server/lock` for its lifetime. The operating system frees it on a crash,
   so there are no stale locks. `server.json` holds the endpoint and a token.
 - **Upgrades.** A client that finds a server from another build stops it and starts
   its own. Nothing that was already sent is ever sent again.
-- **Clients.** One MongoDB client per credential, shared by concurrent operations
+- **Clients.** One database client per credential, shared by concurrent operations
   and closed when idle. Replacing a connection string stores a new credential, so
   it gets a new client.
 - **Scripts.** Each run forks one process. It receives a credential reference,
-  never a connection string, and reports its database sessions so the server can
-  end them when the process is gone.
+  never a connection string, and loads a provider when the script reaches for one of
+  its connections. It reports its database sessions so the server can end them
+  through the same provider when the process is gone.
 
 Effect is the server's effect system: model fallible work with typed Effects and
-resource scopes. Use `.ts` import specifiers. The MongoDB driver stays inside its
+resource scopes. Use `.ts` import specifiers. A database driver stays inside its
 provider, and only JSON leaves it. `@napi-rs/keyring` is the only runtime
 dependency because it is native; everything else is bundled.
 
