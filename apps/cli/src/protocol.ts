@@ -109,6 +109,8 @@ export type TableDescription = {
     nullable: boolean;
     /** An SQL expression, or how the database generates the value. */
     default: string | null;
+    /** What an enum allows. */
+    values?: readonly string[];
   }>;
   primaryKey: readonly string[];
   foreignKeys: ReadonlyArray<{
@@ -116,6 +118,7 @@ export type TableDescription = {
     columns: readonly string[];
     references: { table: string; columns: readonly string[] };
   }>;
+  checks: ReadonlyArray<{ name: string; definition: string }>;
   /** Without the primary key's. `where` limits a partial index. */
   indexes: ReadonlyArray<{
     name: string;

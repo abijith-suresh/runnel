@@ -18,6 +18,7 @@ export const second: Provider = {
       columns: [],
       primaryKey: [],
       foreignKeys: [],
+      checks: [],
       indexes: [],
     }),
     query: async () => ({ columns: [], rows: [], truncated: false }),

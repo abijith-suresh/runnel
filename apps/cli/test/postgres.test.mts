@@ -512,6 +512,13 @@ test("each kind of database names the commands of the other", async (t) => {
   );
   assert.match(await h.error("TableNotFound", "describe", "itms", "-c", "app"), /runnel tables/);
   assert.equal(h.pg.asked().length, 0);
+  // Only a name that can't be one is an unknown table. A failure of Runnel's own SQL isn't.
+  const broken = await postgres(t, {
+    describe: (table) => ({ error: { code: table, message: "no" } }),
+  });
+  await h.add(broken.uri(), "broken");
+  await h.error("TableNotFound", "describe", "42601", "-c", "broken");
+  await h.error("QueryInvalid", "describe", "42703", "-c", "broken");
 });
 
 test("no credential in output, files or process arguments", async (t) => {

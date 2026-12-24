@@ -86,8 +86,8 @@ function open(uri: string): SqlClient {
         try {
           return await read<TableDescription>(client, TABLE, [table]);
         } catch (error) {
-          // `to_regclass` fails for a name with too many parts or another database in it.
-          if (/^(0A000|22|42(?!501))/.test((error as { code?: string }).code ?? "")) return null;
+          // `to_regclass` fails for a malformed name, too many parts or another database in it.
+          if (/^(0A000|22|4260)/.test((error as { code?: string }).code ?? "")) return null;
           throw error;
         }
       });
