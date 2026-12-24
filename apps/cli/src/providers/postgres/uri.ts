@@ -5,7 +5,16 @@ import { type Leaks, leaksAny } from "../sql/errors.ts";
 
 const sslModes = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"] as const;
 type SslMode = (typeof sslModes)[number];
-const sslParameters = ["sslmode", "ssl", "sslrootcert", "sslcert", "sslkey", "sslpassword"];
+/** The parameters for a safe connection that Runnel follows. */
+const safety = [
+  ...["sslmode", "ssl", "sslrootcert", "sslcert", "sslkey", "sslpassword"],
+  ...["requiressl", "channel_binding", "gssencmode"],
+];
+/** The ones it can't. A service file can hold any other parameter. */
+const unsupported = [
+  ...["require_auth", "requirepeer", "min_protocol_version"],
+  ...["service", "servicefile"],
+];
 const channelBindings = ["disable", "prefer", "require"] as const;
 
 /** What a connection string says, as `psql` reads it. Nothing else of it goes any further. */
@@ -71,26 +80,31 @@ export function readUri(uri: string): Config {
   const name = directory ? `unix:${host.split("/").findLast(Boolean)}` : host;
   const address = host.includes(":") && !directory ? `[${host}]` : name;
 
-  // A typo here would otherwise allow a connection without encryption.
-  for (const name of query.keys())
-    if (/^ssl/i.test(name) && !sslParameters.includes(name))
+  // To ignore one of these would connect with less protection than the person asked for.
+  let mode = "prefer";
+  for (const [name, value] of query) {
+    if (unsupported.includes(name))
+      throw invalid(`Runnel can't do what ${name} asks for. Remove it from the connection string.`);
+    if (/^(ssl|gssenc|require|channel)/i.test(name) && !safety.includes(name))
       throw invalid(
-        `Of the parameters that start with ssl, Runnel knows ${sslParameters.join(", ")}. Correct or remove any other.`
+        `For a safe connection, Runnel knows ${safety.join(", ")}. Correct or remove any parameter like them.`
       );
-  if (query.has("require_auth"))
-    throw invalid("Runnel can't enforce require_auth. Remove it from the connection string.");
-  const channelBinding = channelBindings.find(
-    (known) => known === (param("channel_binding") ?? "prefer")
-  );
+    if (name === "ssl" && value !== "true")
+      throw invalid("ssl only takes true. Use sslmode instead.");
+    // Three names for one setting, and the last one counts.
+    if (name === "sslmode") mode = value;
+    if (name === "ssl") mode = "require";
+    if (name === "requiressl") mode = value.startsWith("1") ? "require" : "prefer";
+  }
+  const last = (name: string) => query.getAll(name).at(-1) ?? "prefer";
+  if (!["disable", "prefer"].includes(last("gssencmode")))
+    throw invalid("Runnel can't encrypt with GSSAPI. Use sslmode instead of gssencmode.");
+  const channelBinding = channelBindings.find((known) => known === last("channel_binding"));
   if (!channelBinding) throw invalid(`channel_binding takes ${channelBindings.join(", ")}.`);
-
+  const asked = sslModes.find((known) => known === mode);
+  if (!asked) throw invalid(`sslmode takes ${sslModes.join(", ")}.`);
   const sslrootcert = param("sslrootcert");
-  const mode =
-    sslrootcert === "system"
-      ? "verify-full"
-      : (param("sslmode") ?? (param("ssl") === "true" ? "require" : "prefer"));
-  const sslmode = sslModes.find((known) => known === mode);
-  if (!sslmode) throw invalid(`sslmode takes ${sslModes.join(", ")}.`);
+  const sslmode = sslrootcert === "system" ? "verify-full" : asked;
   const files = { sslrootcert, sslcert: param("sslcert"), sslkey: param("sslkey") };
   for (const path of Object.values(files))
     if (path && path !== "system" && !isAbsolute(path))

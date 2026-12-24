@@ -682,10 +682,32 @@ test("a connection string is read as psql reads it, or refused without an echo",
     "postgres://me:hunter2@db/app?host=one,two",
   ])
     refused(uri, /one Postgres host/);
-  for (const typo of ["sslmod=require", "SSLMODE=require", "sslcrl=/x"])
-    refused(`postgres://me@db/app?${typo}`, /start with ssl/);
-  refused("postgres://me@db/app?require_auth=scram-sha-256", /require_auth/);
-  refused("postgres://me@db/app?channel_binding=yes", /channel_binding takes/);
+  const refusedWith = (query: string, message: RegExp) =>
+    refused(`postgres://me@db/app?${query}`, message);
+  for (const typo of [
+    ...["sslmod=require", "SSLMODE=require", "sslcrl=/x", "requires_ssl=1", "REQUIRESSL=1"],
+    ...["gssencmod=require", "channel_bind=require", "channelBinding=require"],
+  ])
+    refusedWith(typo, /safe connection/);
+  for (const name of ["require_auth", "requirepeer", "service", "min_protocol_version"])
+    refusedWith(`${name}=x`, new RegExp(`can't do what ${name} asks for`));
+  for (const value of ["1", "require", "on", "false", ""])
+    refusedWith(`ssl=${value}`, /ssl only takes true/);
+  for (const value of ["", "REQUIRE", "require&sslmode="])
+    refusedWith(`sslmode=${value}`, /sslmode takes/);
+  for (const value of ["yes", "", "require&channel_binding="])
+    refusedWith(`channel_binding=${value}`, /channel_binding takes/);
+  for (const value of ["require", "", "prefer&gssencmode=require"])
+    refusedWith(`gssencmode=${value}`, /GSSAPI/);
+  for (const [query, sslmode] of [
+    ["requiressl=1", "require"],
+    ["sslmode=disable&ssl=true", "require"],
+    ["sslmode=disable&requiressl=1", "require"],
+    ["ssl=true&sslmode=disable", "disable"],
+    ["sslmode=require&requiressl=0", "prefer"],
+    ["gssencmode=disable&schema=app&pgbouncer=true&connection_limit=1", "prefer"],
+  ])
+    assert.equal(read(`postgres://me@db/app?${query}`).sslmode, sslmode, query);
 
   for (const uri of [
     "postgres://me:hunter2/x@db/app",
