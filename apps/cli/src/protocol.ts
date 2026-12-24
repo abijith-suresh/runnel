@@ -33,6 +33,9 @@ export const PROVIDERS: readonly ProviderInfo[] = [
   },
 ];
 export const providerInfo = (provider: string) => PROVIDERS.find(({ id }) => id === provider);
+/** The type of database a connection string is for. */
+export const recognize = (text: string) =>
+  PROVIDERS.find(({ connectionString }) => connectionString.test(text));
 
 /** The databases to choose from when nobody named one. */
 export function databaseChoices(provider: string, databases: readonly string[]) {

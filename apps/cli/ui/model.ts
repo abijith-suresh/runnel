@@ -3,8 +3,8 @@ import {
   databaseChoices,
   ERRORS,
   type Failure,
-  PROVIDERS,
   type Reply,
+  recognize,
   type Settings,
 } from "../src/protocol.ts";
 import { type Connection, call, environments } from "./api";
@@ -90,11 +90,11 @@ const HOST = /^(?:\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::\d{1,5})?$/i;
 export function inspectConnectionString(raw: string): { suggested?: string; error?: string } {
   const value = raw.trim();
   if (!value) return { error: "Paste a connection string." };
-  const known = PROVIDERS.some(({ connectionString }) => connectionString.test(value));
-  const [, hosts, rest] = /^[^:/]+:\/\/(?:[^@/?#]*@)?([^/?#]+)(.*)/.exec(value) ?? [];
+  if (!recognize(value)) return { error: ERRORS.ConnectionInvalid };
+  // Only a string that starts with a scheme has its host here. Others can hold "://" in a password.
+  const [, hosts, rest] = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^/?#]+)(.*)/i.exec(value) ?? [];
   const host = hosts?.split(",")[0];
-  if (!known || !host) return { error: ERRORS.ConnectionInvalid };
-  if (!HOST.test(host) || rest?.includes("@")) return {};
+  if (!host || !HOST.test(host) || rest?.includes("@")) return {};
   const first = host.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
   const label = first.split(".")[0]?.toLowerCase() ?? "";
   const local = label === "localhost" || /^127\b|^::1$|^0\b/.test(first);

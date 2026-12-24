@@ -30,6 +30,7 @@ import {
   get,
   makeEditor,
   name,
+  notConnectionString,
   readCatalog,
   rename,
 } from "./catalog.ts";
@@ -59,7 +60,7 @@ const decodeTarget = (input: unknown) =>
   S.decodeUnknownEffect(S.Struct(target))(input).pipe(
     Effect.mapError(() => new RunnelError("InputInvalid"))
   );
-const collection = S.String.check(S.isPattern(/^(?!.*:\/\/)[^\0]{1,1024}$/s));
+const collection = S.String.check(S.isPattern(/^[^\0]{1,1024}$/), notConnectionString);
 const format = S.optionalKey(S.Literals(["ejson", "json"]));
 const limit = S.optionalKey(integer([1, LIMITS.documents]));
 const text = S.optionalKey(S.String);

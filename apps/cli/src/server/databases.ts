@@ -5,9 +5,9 @@ import * as Semaphore from "effect/Semaphore";
 import {
   type ErrorCode,
   type Databases as Names,
-  PROVIDERS,
   providerInfo,
   RunnelError,
+  recognize,
 } from "../protocol.ts";
 import { providers } from "../providers/index.ts";
 import type { Provider, ProviderClient } from "../providers/provider.ts";
@@ -42,7 +42,7 @@ function load(provider: string) {
 }
 
 function identify(uri: string) {
-  const info = PROVIDERS.find(({ connectionString }) => connectionString.test(uri));
+  const info = recognize(uri);
   if (!info) return Effect.fail(new RunnelError("ConnectionInvalid"));
   return Effect.flatMap(load(info.id), (driver) =>
     Effect.try({ try: () => ({ provider: info.id, host: driver.hosts(uri) }), catch: failure })
