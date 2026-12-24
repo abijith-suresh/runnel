@@ -7,7 +7,11 @@ import type {
   Find,
   Format,
   Json,
+  Query,
+  Rows,
   RunnelError,
+  TableDescription,
+  Tables,
 } from "../protocol.ts";
 
 /** A database type. The server loads one only when a connection needs it. */
@@ -18,21 +22,18 @@ export interface Provider {
    */
   hosts(uri: string): string;
   /** Does no I/O. The first operation connects. */
-  open(uri: string): ProviderClient;
+  open(uri: string): DocumentClient | SqlClient;
 }
 
 /**
  * An open client. Native handles stay inside it. Every method rejects only with a `RunnelError`
- * whose message holds no credential, document or driver text. `db` can be a name this database
- * type doesn't allow, which is `InputInvalid`.
+ * whose message holds no credential and no document. It holds the database's own words only when
+ * the database rejected an agent's SQL, and only after `sql/errors.ts` found no part of the
+ * connection string in them. `db` can be a name this database type doesn't allow, which is
+ * `InputInvalid`.
  */
-export interface ProviderClient extends Partial<DocumentOperations> {
+export interface ProviderClient {
   databases(signal: AbortSignal): Promise<Databases>;
-  describe(
-    db: string,
-    input: { collection: string; format: Format },
-    signal: AbortSignal
-  ): Promise<Description>;
   /** Ends what a killed script left running in the database. */
   endSessions?(ids: readonly string[]): Promise<void>;
   close(): Promise<void>;
@@ -41,6 +42,11 @@ export interface ProviderClient extends Partial<DocumentOperations> {
 /** What every provider of the kind "document" has, and no other. */
 export interface DocumentOperations {
   collections(db: string, signal: AbortSignal): Promise<Collections>;
+  describe(
+    db: string,
+    input: { collection: string; format: Format },
+    signal: AbortSignal
+  ): Promise<Description>;
   find(db: string, input: Find & { format: Format }, signal: AbortSignal): Promise<Documents>;
   count(
     db: string,
@@ -53,6 +59,18 @@ export interface DocumentOperations {
     signal: AbortSignal
   ): Promise<Documents>;
 }
+
+/** What every provider of the kind "sql" has, and no other. */
+export interface SqlOperations {
+  tables(db: string, signal: AbortSignal): Promise<Tables>;
+  /** `table` is written as in SQL. */
+  describe(db: string, table: string, signal: AbortSignal): Promise<TableDescription>;
+  /** Runs exactly one statement, and refuses more before any of them runs. */
+  query(db: string, input: Query, signal: AbortSignal): Promise<Rows>;
+}
+
+export type DocumentClient = ProviderClient & DocumentOperations;
+export type SqlClient = ProviderClient & SqlOperations;
 
 /** A database type inside a script process. It is loaded there and never in the server. */
 export interface ScriptProvider {

@@ -18,6 +18,8 @@ const decode = S.decodeUnknownSync(
       "find",
       "count",
       "aggregate",
+      "tables",
+      "query",
       "run",
     ]),
     env: S.optionalKey(name),

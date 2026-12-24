@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { expect } from "@playwright/test";
 import { mongod } from "../apps/cli/test/mongod.mts";
+import { postgres } from "../apps/cli/test/postgres.mts";
 import { screenshots, uiFixture } from "./ui-fixture.mjs";
 
 const desktop = { width: 1280, height: 800 };
@@ -13,7 +14,7 @@ const themes = ["dark", "light"];
 const results = "test-results";
 const shot = (name) => `${results}/ui-installed-${name}.png`;
 mkdirSync(results, { recursive: true });
-const secretPattern = /browser-value|mongodb:|synthetic:/;
+const secretPattern = /browser-value|mongodb:|postgres:|synthetic:/;
 
 test("setup and browse in Chromium", async (t) => {
   const start = performance.now();
@@ -21,6 +22,7 @@ test("setup and browse in Chromium", async (t) => {
   fixture.many = await mongod(t, {
     databases: ["admin", ...Array.from({ length: 15 }, (_, i) => `tenant-${i + 1}-production`)],
   });
+  fixture.sql = await postgres(t, { password: "sql-browser-value" });
   try {
     await check(fixture, start);
   } catch (error) {
@@ -29,7 +31,7 @@ test("setup and browse in Chromium", async (t) => {
   }
 });
 
-async function check({ h, mongo, many, browser, page, url, link }, start) {
+async function check({ h, mongo, many, sql, browser, page, url, link }, start) {
   const { origin } = new URL(url);
   const context = page.context();
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
@@ -380,6 +382,28 @@ async function check({ h, mongo, many, browser, page, url, link }, start) {
   await noSideScroll();
 
   await navigate("Connections");
+  await add();
+  await secret.fill(sql.uri());
+  await expect(label("Name")).toHaveValue("local");
+  await confirm("Add");
+  await cells(/^local/)
+    .getByText("shop")
+    .last()
+    .waitFor();
+  await action("local", "Replace connection string");
+  await secret.fill(sql.uri("/shop", "other-browser-value"));
+  await click("Replace", dialog);
+  await dialog.getByText(rejected).waitFor();
+  await secret.fill(sql.uri("/shop?sslmode=prefer"));
+  await confirm("Replace");
+  await role("link", "local").click();
+  await heading("Browse");
+  await text("This screen can't show Postgres tables yet. Use runnel query in a terminal.");
+  await expect(page.getByRole("button", { name: "Database" })).toBeDisabled();
+  await capture("browse-sql");
+  await navigate("Connections");
+  await action("local", "Remove");
+  await confirm("Remove");
   await role("link", "denied").click();
   await heading("Browse");
   await page.getByRole("alert").getByText(rejected).waitFor();

@@ -1,7 +1,7 @@
 import { BSON } from "mongodb";
 import { ConnectionString } from "mongodb-connection-string-url";
 import { LIMITS, RunnelError } from "../../protocol.ts";
-import type { DocumentOperations, Provider, ProviderClient } from "../provider.ts";
+import type { DocumentClient, Provider } from "../provider.ts";
 import { database, failure, number, openClient } from "./client.ts";
 import { filter, pipeline, sort } from "./input.ts";
 import { collect, encode } from "./output.ts";
@@ -17,7 +17,7 @@ async function query<A>(run: () => Promise<A>) {
   }
 }
 
-function open(uri: string): ProviderClient & DocumentOperations {
+function open(uri: string): DocumentClient {
   const client = openClient(uri);
   return {
     databases: (signal) =>

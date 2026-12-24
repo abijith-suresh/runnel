@@ -1,6 +1,6 @@
 ---
 name: runnel
-description: Query, export and script against the user's MongoDB databases by name with the runnel CLI. Use it when a task needs data from one of their databases. It never needs a connection string.
+description: Query, export and script against the user's MongoDB and Postgres databases by name with the runnel CLI. Use it when a task needs data from one of their databases. It never needs a connection string.
 ---
 
 # Runnel
@@ -11,8 +11,8 @@ description: Query, export and script against the user's MongoDB databases by na
 operating system's credential storage, and no command shows them. Never ask
 for one, and never put one in a command, a file or a script.
 
-Names form a tree: environment, connection, database, collection. Start every
-session with:
+Names form a tree: environment, connection, database, then a collection or a
+table. Start every session with:
 
 ```sh
 runnel connection list
@@ -22,8 +22,9 @@ runnel connection list
 {"ok":true,"data":{"environments":[{"name":"work","connections":[{"name":"main","provider":"mongodb","databases":["admin","app","config","identity","local"]}]}]}}
 ```
 
-`databases` is `null` when Runnel doesn't have the list yet. Carry on: it loads
-the list itself when a command needs it.
+`provider` decides which commands to use, and `runnel guide query` has them.
+`databases` is `null` when Runnel doesn't have the list yet. Carry on: it loads the
+list itself when a command needs it.
 
 If `environments` is empty, or the connection the user means isn't there, tell
 them you're opening Runnel and run `runnel ui`. It opens in their browser, where
@@ -38,9 +39,9 @@ nor the project settles, ask about that too.
 
 Commands that use a database take `-e <environment>`, `-c <connection>` and
 `-d <database>`. Leave a flag out only when its level has exactly one choice.
-For `-d`, the system databases `admin`, `config` and `local` don't count, but
-you can still name them. When a flag is missing or wrong, the error lists the
-names to choose from:
+For `-d`, MongoDB's `admin`, `config` and `local` don't count, and neither does
+Postgres' `postgres` when there is another database, but you can still name them.
+When a flag is missing or wrong, the error lists the names to choose from:
 
 ```json
 {"ok":false,"error":{"code":"DatabaseRequired","message":"Choose a database with -d or --db. Databases: \"app\", \"identity\"."}}
@@ -56,17 +57,35 @@ the result short. A mistyped command or flag prints one line on stderr instead
 and leaves stdout empty.
 
 The database user's permissions decide what you can read and write. Runnel adds
-no read-only mode and asks for no approval. Scripts, and pipeline stages such as
-`$out` and `$merge`, can write, so know what a command does before you run it.
+no read-only mode and asks for no approval. SQL, scripts, and pipeline stages such
+as `$out` and `$merge` can write, so know what a command does before you run it.
 
 `runnel help <command>` lists exact flags. `runnel guide <topic>` prints one
 section of this guide: `query`, `scripts`, `errors`, `management` or `all`.
 
 ## Query
 
-Look before you query. `collections` names the collections in a database, and
-`describe` returns one collection's options and indexes. Neither lists the
-fields, so read a few documents with `find` first.
+Look before you query, with the commands for the connection's `provider`. One
+that belongs to the other fails and names the command to use.
+
+| To | `mongodb` | `postgres` |
+| --- | --- | --- |
+| see what is there | `collections` | `tables` |
+| see its structure | `describe <collection>` | `describe <table>` |
+| read or change data | `find`, `count`, `aggregate`, `run` | `query` |
+| save a result to a file | `export` | `query --output` |
+
+Results hold 100 documents or rows unless you pass `--limit`, which goes up to
+1000, and stop at 512 KiB. `data.truncated` is `false` when the result is
+complete, or names the limit that cut it short: `"documents"`, `"rows"` or
+`"bytes"`. Return fewer fields when you hit the byte limit. Better still, let the
+database compute the answer. A limit caps what comes back, not what a statement or
+a pipeline writes.
+
+### MongoDB
+
+`describe` returns a collection's options and indexes, but not its fields, so read
+a few documents with `find` first.
 
 ```sh
 runnel collections -d app
@@ -98,16 +117,8 @@ example `{"seq":{"$gte":{"$numberLong":"9007199254740993"}}}`. `--format json`
 gives plainer numbers, but fails with `ResultInexact` rather than round a 64-bit
 integer that JavaScript can't hold.
 
-`find`, `aggregate` and `export` return 100 documents unless you pass `--limit`,
-which goes up to 1000. A result also stops at 512 KiB. `data.truncated` is
-`false` when the result is complete, or `"documents"` or `"bytes"` for the limit
-that cut it short. Project fewer fields when you hit the byte limit. For more
-than 1000 documents, page with a stable `--sort` and `--skip`, or `$sort` and
-`$skip` stages in a pipeline, or let the database compute the answer with
-`count` or an aggregation. A limit caps what comes back, not what a pipeline
-writes.
-
-### Export
+For more than 1000 documents, page with a stable `--sort` and `--skip`, or `$sort`
+and `$skip` stages in a pipeline, or use `count` or an aggregation.
 
 `export` takes the same flags as `find` plus `--output`, and writes the
 documents to a new file as one array instead of printing them:
@@ -126,9 +137,48 @@ default limit of 100 cut the export short: run it again with `--limit 1000` and
 a new file name, and past 1000 documents export in pages with `--skip`. An
 export is not a backup.
 
+### Postgres
+
+```sh
+runnel tables -c billing
+runnel describe '"Order Items"' -c billing
+runnel query 'select status, count(*) from orders group by status' -c billing
+runnel query -c billing --sql-file late.sql --params '["2026-01-01", 50]'
+```
+
+```json
+{"ok":true,"data":{"env":"work","connection":"billing","db":"shop","columns":[{"name":"status","type":"text"},{"name":"count","type":"bigint"}],"rows":[["paid","41"],["open","7"]],"truncated":false}}
+```
+
+`tables` and `describe` give every name as SQL needs it, with its quotes and, if
+it needs one, its schema. Copy names from there into the SQL, and quote the whole
+argument for the shell. `describe` returns a table's columns, primary key, foreign
+keys, checks and indexes, or a view's columns, with the `values` an enum allows.
+Read a few rows before you filter on any other column whose values you don't know.
+
+`query` runs one statement in Postgres' own SQL. Put values in `--params`, a JSON
+array for `$1`, `$2` and so on, not into the SQL. A list in it is JSON for a `json`
+or `jsonb` parameter and an array otherwise, as in `where id = any($1)`. `--sql-file` and `--params-file`
+read files, or stdin for `-`. Prefer a file for SQL with quotes, `$` or a comment
+at the start.
+
+Each row is an array in the order of `columns`. A value that JSON can't hold
+exactly is a string with Postgres' own text, whatever its size: `bigint`,
+`numeric`, dates and times, `bytea` as `\x…`, `NaN`. Times are in UTC. An
+`insert`, `update`, `delete` or `merge` that returns no rows has `affected`, the
+number of rows it changed.
+
+Every query starts in a clean session and commits by itself. `begin`, `set`
+and temporary tables don't carry over, so combine what belongs together in one
+statement, for example with `with`. For more than 1000 rows, page with `order by`
+and a condition on the last key you saw.
+
+`--output <file>` saves the rows to a new file as an array of objects and prints
+only a summary. A repeated column name gets a number, such as `id_2`.
+
 ## Scripts
 
-Use `runnel run` when the built-in commands can't express the work: several
+Scripts work with MongoDB connections only for now. Use `runnel run` when the built-in commands can't express the work: several
 queries that depend on each other, data from two databases at once, sessions
 and transactions, or driver methods with no CLI command.
 
@@ -223,12 +273,19 @@ to do.
 - `InputInvalid`: a name, a value or the JSON is malformed. Check the quoting, or
   move the JSON to a file. `InputTooLarge`: a command takes at most 1 MiB of
   input.
-- `QueryInvalid`: MongoDB rejected an operator or a value.
+- `QueryInvalid`: the database rejected the query. For SQL, the message is the
+  database's own and says where it went wrong. `ConstraintViolated`: a write broke
+  the constraint that the message names.
+- `TableNotFound`: copy the name from `runnel tables`, with its quotes and schema.
+- `OperationUnsupported`: this database type doesn't have that command. Use the
+  one in the message.
 - `ResultInexact`: a number is too large for plain JSON. Leave out `--format json`.
-- `ResultTooLarge`: return less, or project fewer fields.
+- `ResultTooLarge`: return less, or project fewer fields. `ResultInvalid`: return
+  something simpler. With `query`, the statement may still have written.
 - `OutputExists`: choose a new `--output` file name.
 - `ScriptTimedOut`: raise `--timeout`, or do less per run. `DatabaseTimedOut`:
-  other commands stop after 15 seconds, so narrow the query or use a script.
+  other commands stop after 15 seconds, so narrow the query or, on MongoDB, use a
+  script.
 - `ScriptInvalid`: the module didn't load or has no default-exported function.
   `ScriptFailed`: the function threw. Runnel hides the thrown message, so return
   values instead of throwing while you debug.
@@ -243,8 +300,8 @@ to do.
 - `TerminalRequired`: only the user can do this. Ask them to run the command in
   their own terminal.
 
-A timeout, a cancellation, `ScriptFailed`, `OutcomeUnknown` or a lost connection
-doesn't mean a write failed. It may have gone through, and Runnel never repeats
+A timeout, a cancellation, `ScriptFailed`, `OutcomeUnknown`, `ResultTooLarge`,
+`ResultInvalid` or a lost connection doesn't mean a write failed. It may have gone through, and Runnel never repeats
 it. Before you run anything that writes a second time, query the data to see
 what happened. `runnel history` shows recent commands and how they ended, without
 their arguments or results.

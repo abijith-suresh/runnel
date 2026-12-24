@@ -49,17 +49,26 @@ function identify(uri: string) {
   );
 }
 
-function open(driver: Provider, uri: string) {
-  return Effect.acquireRelease(
-    Effect.try({ try: () => driver.open(uri), catch: failure }),
-    (client) => Effect.tryPromise(() => client.close()).pipe(Effect.timeout(1000), Effect.ignore)
-  );
-}
-
 export function makeDatabases(poolIdleTimeoutMs: number): Effect.Effect<Databases, never, Scope> {
   return Effect.gen(function* () {
     const slots = yield* Semaphore.make(16);
     const scope = yield* Effect.scope;
+    // Closing can take a while, so only a server that is stopping waits for it.
+    const close = (client: ProviderClient) => {
+      const closing = Effect.tryPromise(() => client.close()).pipe(
+        Effect.timeout(1000),
+        Effect.ignore
+      );
+      return Effect.suspend(() =>
+        scope.state._tag === "Closed"
+          ? closing
+          : Effect.asVoid(
+              Effect.forkIn(closing, scope, { startImmediately: true, uninterruptible: true })
+            )
+      );
+    };
+    const open = (driver: Provider, uri: string) =>
+      Effect.acquireRelease(Effect.try({ try: () => driver.open(uri), catch: failure }), close);
     const clients = yield* RcMap.make({
       idleTimeToLive: () => poolIdleTimeoutMs || Infinity,
       // Read the credential while the driver loads. A script's connection can be removed any moment.
@@ -77,7 +86,6 @@ export function makeDatabases(poolIdleTimeoutMs: number): Effect.Effect<Database
         duration: 15000,
         orElse: () => Effect.fail(new RunnelError(code)),
       });
-    // Closing can take a while, so no caller waits for it.
     const forget = ({ provider, secretRef }: Connection) =>
       RcMap.invalidate(clients, { provider, secretRef }).pipe(
         Effect.forkIn(scope, { startImmediately: true }),

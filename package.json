@@ -28,6 +28,7 @@
     "install:local": "npm run build && npm install --global ./apps/cli",
     "check:native-credentials": "node scripts/check-native-credentials.mjs",
     "check:mongodb": "npm run build && node scripts/check-mongodb.mjs",
+    "check:postgres": "npm run build && node scripts/check-postgres.mjs",
     "test:e2e": "node scripts/check-lock.mjs npm run test:e2e:steps",
     "test:e2e:steps": "node scripts/ui-browser-check.mjs && npm run build --workspace @runnel/site && npm run page-check --workspace @runnel/site",
     "changeset": "changeset",

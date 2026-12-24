@@ -26,8 +26,9 @@ const collectPackages = {
         chunk.type === "asset"
           ? chunk.originalFileNames.map((file) => resolve(root, "ui", file))
           : chunk.moduleIds;
+      // A null byte marks a module that a build plugin made up.
       for (const id of ids) {
-        const directory = /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/.exec(id)?.[0];
+        const directory = /^[^\0]*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/.exec(id)?.[0];
         if (directory) packages.add(directory);
       }
     }
@@ -39,6 +40,8 @@ async function bundle(input) {
     input,
     platform: "node",
     external: [...Object.keys(dependencies), ...optional],
+    // Reads ~/.pgpass, which Runnel never does.
+    resolve: { alias: { pgpass: false } },
     transform: {
       define: { RUNNEL_VERSION: JSON.stringify(version), RUNNEL_BUILD: JSON.stringify(buildId) },
     },
@@ -61,21 +64,21 @@ await buildUi({
   logLevel: "warn",
 });
 
+/** `pg-types` has its license, copyright line included, only in the README. */
+function licenseText(directory, name) {
+  const file = ["LICENSE", "LICENSE.md", "LICENSE.txt", "license", "LICENSE-MIT", "LICENSE-MIT.txt"]
+    .map((candidate) => join(directory, candidate))
+    .find(existsSync);
+  if (file) return readFileSync(file, "utf8").trim();
+  const readme = readFileSync(join(directory, "README.md"), "utf8");
+  const text = /^## license\s+([\s\S]*?copyright \(c\)[\s\S]*)/im.exec(readme)?.[1];
+  if (!text) throw new Error(`${name} ships no license text.`);
+  return text.trim();
+}
 const licenses = [...packages]
   .map((directory) => {
     const { name, version } = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
-    const file = [
-      "LICENSE",
-      "LICENSE.md",
-      "LICENSE.txt",
-      "license",
-      "LICENSE-MIT",
-      "LICENSE-MIT.txt",
-    ]
-      .map((candidate) => join(directory, candidate))
-      .find(existsSync);
-    if (!file) throw new Error(`${name} ships no license file.`);
-    return `${name} ${version}\n\n${readFileSync(file, "utf8").trim()}\n`;
+    return `${name} ${version}\n\n${licenseText(directory, name)}\n`;
   })
   .sort();
 writeFileSync(join(dist, "THIRD-PARTY-LICENSES.txt"), licenses.join("\n---\n\n"));
