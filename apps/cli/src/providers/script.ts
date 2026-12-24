@@ -4,26 +4,60 @@ import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { types } from "node:util";
 import { Worker } from "node:worker_threads";
-import { BSON } from "mongodb";
-import { ERRORS, RunnelError, type Target } from "../../../protocol.ts";
-import type { FromScript, ScriptTarget, ToScript } from "../../../server/scripts.ts";
-import { failure } from "../client.ts";
-import { scriptDriver } from "./driver.ts";
-import { result } from "./result.ts";
+import { ERRORS, providerInfo, RunnelError, type Target } from "../protocol.ts";
+import { readCredential } from "../server/credentials.ts";
+import type { FromScript, ScriptTarget, ToScript } from "../server/scripts.ts";
+import { providers, unsupported } from "./index.ts";
+import type { ScriptProvider } from "./provider.ts";
 
 if (!process.send) throw new RunnelError("ScriptFailed");
 const send = process.send.bind(process);
 delete process.send;
 const controller = new AbortController();
 const pending = new Map<number, PromiseWithResolvers<ScriptTarget>>();
+/** The script's own provider comes first. The others load when `connect` reaches for one. */
+const loaded = new Map<string, ScriptProvider>();
 let nextId = 0;
 
 async function run({ input, deadline }: Extract<ToScript, { type: "run" }>) {
   const { path, args, format, target } = input;
   const { signal } = controller;
-  const { database, active } = scriptDriver(signal, deadline, (secretRef, id) =>
-    send({ type: "session", secretRef, id } satisfies FromScript)
-  );
+  const clients = new Map<string, Promise<ReturnType<ScriptProvider["open"]>>>();
+  function active() {
+    if (signal.aborted) throw new RunnelError("ScriptEnded");
+    if (deadline !== null && Date.now() >= deadline) throw new RunnelError("ScriptTimedOut");
+  }
+  async function load(id: string) {
+    const info = providerInfo(id);
+    if (!info) throw new RunnelError("ProviderUnsupported");
+    const { script } = providers[info.id];
+    if (!script) throw unsupported(info, "run");
+    const start = await script();
+    const provider = loaded.get(id) ?? start({ active, deadline });
+    loaded.set(id, provider);
+    return provider;
+  }
+  async function open(provider: ScriptProvider, { provider: name, secretRef }: ScriptTarget) {
+    const uri = await readCredential(secretRef);
+    active();
+    return provider.open(uri, (id) =>
+      send({ type: "session", provider: name, secretRef, id } satisfies FromScript)
+    );
+  }
+  async function database(target: ScriptTarget) {
+    active();
+    const provider = await load(target.provider);
+    try {
+      const client = clients.get(target.secretRef) ?? open(provider, target);
+      clients.set(target.secretRef, client);
+      const handle = await client;
+      active();
+      return await handle(target.db);
+    } catch (error) {
+      // A driver's own error can hold the connection string, and the script sees what this throws.
+      throw error instanceof RunnelError ? error : new RunnelError("ConnectionInvalid");
+    }
+  }
   if (!isAbsolute(path) || !/\.(?:mjs|js)$/.test(path)) throw new RunnelError("ScriptUnavailable");
   active();
   let entry: string;
@@ -34,6 +68,7 @@ async function run({ input, deadline }: Extract<ToScript, { type: "run" }>) {
   } catch {
     throw new RunnelError("ScriptUnavailable");
   }
+  const { context, encode } = await load(target.provider);
   const db = await database(target);
   const script = await import(pathToFileURL(entry).href).catch(() => {
     throw new RunnelError("ScriptInvalid");
@@ -62,11 +97,11 @@ async function run({ input, deadline }: Extract<ToScript, { type: "run" }>) {
   }
 
   active();
-  const returned: unknown = script.default({ db, args, bson: BSON, signal, connect });
+  const returned: unknown = script.default({ ...context, db, args, signal, connect });
   const value = types.isPromise(returned) ? await returned : returned;
   active();
   controller.abort();
-  return result(value, format);
+  return encode(value, format);
 }
 
 process.once("disconnect", () => process.exit(1));
@@ -92,7 +127,9 @@ process.on("message", async (message: ToScript) => {
     reply = { type: "result", value: await run(message) };
   } catch (error) {
     controller.abort();
-    const { code } = failure(error, "ScriptFailed");
+    let known = error instanceof RunnelError ? error : undefined;
+    for (const provider of loaded.values()) known ??= provider.failure(error);
+    const code = known?.code;
     reply = {
       type: "error",
       code: typeof code === "string" && Object.hasOwn(ERRORS, code) ? code : "ScriptFailed",

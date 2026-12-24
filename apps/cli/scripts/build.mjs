@@ -52,7 +52,7 @@ rmSync(dist, { recursive: true, force: true });
 await bundle({ cli: join(root, "src/client/cli.ts") });
 await bundle({
   server: join(root, "src/server/main.ts"),
-  "mongodb-script": join(root, "src/providers/mongodb/script/main.ts"),
+  script: join(root, "src/providers/script.ts"),
 });
 chmodSync(join(dist, "cli.js"), 0o755);
 await buildUi({

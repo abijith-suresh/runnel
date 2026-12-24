@@ -9,6 +9,7 @@ import {
   type Failure,
   LIMITS,
   RunnelError,
+  recognize,
   type Settings,
 } from "../protocol.ts";
 import { missing, readText, replace } from "../shared/files.ts";
@@ -19,9 +20,15 @@ import { defaults, fields } from "./settings.ts";
 export const name = S.String.check(
   S.isPattern(/^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_-]{1,64}$/)
 );
+/** Refuses a connection string pasted in place of a name, so it never comes back in a result. */
+export const notConnectionString = S.makeFilter(
+  (s: string) => !s.includes("://") && !recognize(s.trim())
+);
+/** What any database type allows. The provider refuses more. */
 export const database = S.String.check(
-  S.isPattern(/^[^\s/\\."$*<>:|?\0]{1,63}$/),
-  S.makeFilter((s) => Buffer.byteLength(s) <= 63)
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: \p{Cc} loads 2 MB of Unicode tables.
+  S.isPattern(/^[^\0-\x1f\x7f-\x9f]{1,128}$/),
+  notConnectionString
 );
 export const timestamp = S.String.check(S.isPattern(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/));
 const connection = S.Struct({

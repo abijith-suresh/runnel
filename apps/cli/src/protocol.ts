@@ -10,6 +10,39 @@ export type Document = { readonly [key: string]: Json };
 /** Canonical EJSON keeps every BSON type. Relaxed JSON refuses integers it cannot hold exactly. */
 export type Format = "ejson" | "json";
 
+export type ProviderId = "mongodb";
+export type ProviderInfo = {
+  id: ProviderId;
+  /** What people call it. */
+  name: string;
+  /** Decides which commands go with it. */
+  kind: "document" | "sql";
+  /** Recognizes its connection strings, and nothing more. The provider checks them. */
+  connectionString: RegExp;
+  /** Databases that are only used when someone names them. */
+  system: readonly string[];
+};
+/** What the server, the terminal and the browser know about a database type without its provider. */
+export const PROVIDERS: readonly ProviderInfo[] = [
+  {
+    id: "mongodb",
+    name: "MongoDB",
+    kind: "document",
+    connectionString: /^mongodb(?:\+srv)?:\/\//,
+    system: ["admin", "config", "local"],
+  },
+];
+export const providerInfo = (provider: string) => PROVIDERS.find(({ id }) => id === provider);
+/** The type of database a connection string is for. */
+export const recognize = (text: string) =>
+  PROVIDERS.find(({ connectionString }) => connectionString.test(text));
+
+/** The databases to choose from when nobody named one. */
+export function databaseChoices(provider: string, databases: readonly string[]) {
+  const { system = [] } = providerInfo(provider) ?? {};
+  return databases.filter((name) => !system.includes(name));
+}
+
 /** A level may be left out when there is exactly one choice for it. */
 export type Target = { env?: string; connection?: string; db?: string };
 export type ConnectionName = { env: string; connection: string };

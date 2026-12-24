@@ -1,5 +1,5 @@
 import { BSON, MongoClient } from "mongodb";
-import { type ErrorCode, RunnelError } from "../../protocol.ts";
+import { RunnelError } from "../../protocol.ts";
 
 export function openClient(uri: string) {
   try {
@@ -15,6 +15,13 @@ export function openClient(uri: string) {
   }
 }
 
+/** The driver only refuses a dot, and the server answers the rest with a generic failure. */
+export function database(client: MongoClient, name: string) {
+  if (!/^[^ /\\."$]+$/.test(name) || Buffer.byteLength(name) > 63)
+    throw new RunnelError("InputInvalid");
+  return client.db(name);
+}
+
 // promoteValues:false also preserves the numeric type of a server error code.
 export function number(value: unknown) {
   if (value instanceof BSON.Long) return value.toNumber();
@@ -22,7 +29,7 @@ export function number(value: unknown) {
   return typeof value === "number" ? value : NaN;
 }
 
-export function failure(error: unknown, fallback: ErrorCode = "DatabaseFailed"): RunnelError {
+export function failure(error: unknown): RunnelError | undefined {
   if (error instanceof RunnelError) return error;
   const code = error && typeof error === "object" && "code" in error ? number(error.code) : NaN;
   if (code === 13) return new RunnelError("PermissionDenied");
@@ -36,5 +43,4 @@ export function failure(error: unknown, fallback: ErrorCode = "DatabaseFailed"):
     if (error.name === "MongoParseError") return new RunnelError("ConnectionInvalid");
     if (/Network|ServerSelection/.test(error.name)) return new RunnelError("DatabaseUnavailable");
   }
-  return new RunnelError(fallback);
 }

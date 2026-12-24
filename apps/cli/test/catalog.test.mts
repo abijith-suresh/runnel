@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { ERRORS } from "../src/protocol.ts";
 import { harness, until } from "./harness.mts";
 import { mongod } from "./mongod.mts";
 
@@ -154,6 +155,12 @@ test("catalog edits are observed, invalid catalogs stay intact, and selection er
   save(data);
   assert.match(await h.error("DatabaseRequired", "collections"), /Databases: "another", "db"\.$/);
   assert.equal(h.record().pid, pid);
+  // Written by a later version of Runnel. No choice of database would help.
+  connection.provider = "future";
+  save(data);
+  await h.error("ProviderUnsupported", "collections");
+  await h.error("ProviderUnsupported", "collections", "-d", "db");
+  assert.equal((await h.ok("history")).entries[0].connection, "primary");
   save({ ...data, environments: { ["__proto__"]: data.environments.work } });
   await h.error("CatalogInvalid", "connection", "list");
   save({ ...data, uri });
@@ -250,6 +257,9 @@ test("an address that cannot be saved is refused before anything is stored", asy
   const { api } = await h.pair();
   const reply = await api("connection add", { ...input, uri: "mongodb://localhost " });
   assert.equal(reply.error.code, "ConnectionInvalid");
+  const unknown = await api("connection add", { ...input, uri: `other://user:${secret}@host` });
+  const { ConnectionInvalid: message } = ERRORS;
+  assert.deepEqual(unknown, { ok: false, error: { code: "ConnectionInvalid", message } });
   assert(!existsSync(h.file("keyring.json")));
   assert.deepEqual(await h.ok("connection", "list"), { environments: [] });
   // A pasted connection string must not come back as a collection name.

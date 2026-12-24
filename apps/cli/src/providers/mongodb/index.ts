@@ -1,8 +1,8 @@
 import { BSON } from "mongodb";
 import { ConnectionString } from "mongodb-connection-string-url";
 import { LIMITS, RunnelError } from "../../protocol.ts";
-import type { Provider, ProviderClient } from "../provider.ts";
-import { failure, number, openClient } from "./client.ts";
+import type { DocumentOperations, Provider, ProviderClient } from "../provider.ts";
+import { database, failure, number, openClient } from "./client.ts";
 import { filter, pipeline, sort } from "./input.ts";
 import { collect, encode } from "./output.ts";
 
@@ -13,11 +13,11 @@ async function query<A>(run: () => Promise<A>) {
   try {
     return await run();
   } catch (error) {
-    throw failure(error);
+    throw failure(error) ?? new RunnelError("DatabaseFailed");
   }
 }
 
-function open(uri: string): ProviderClient {
+function open(uri: string): ProviderClient & DocumentOperations {
   const client = openClient(uri);
   return {
     databases: (signal) =>
@@ -29,9 +29,8 @@ function open(uri: string): ProviderClient {
       }),
     collections: (db, signal) =>
       query(async () => {
-        const cursor = client
-          .db(db)
-          .listCollections({}, { signal, nameOnly: true, authorizedCollections: true });
+        const options = { signal, nameOnly: true, authorizedCollections: true };
+        const cursor = database(client, db).listCollections({}, options);
         const collections = [];
         for await (const { name, type } of cursor) {
           if (collections.length === LIMITS.names) return { collections, truncated: true };
@@ -41,14 +40,14 @@ function open(uri: string): ProviderClient {
       }),
     describe: (db, { collection, format }, signal) =>
       query(async () => {
-        const database = client.db(db);
+        const source = database(client, db);
         const options = { signal, ...exact };
-        for await (const item of database.listCollections({ name: collection }, options)) {
+        for await (const item of source.listCollections({ name: collection }, options)) {
           const metadata = encode(item, format);
           const bytes = Buffer.byteLength(JSON.stringify(metadata));
           if (bytes + 2 > LIMITS.resultBytes) throw new RunnelError("ResultTooLarge");
           if (item.type === "view") return { metadata, indexes: [], truncated: false as const };
-          const cursor = database.collection(collection).listIndexes(options);
+          const cursor = source.collection(collection).listIndexes(options);
           const { documents, truncated } = await collect(cursor, format, LIMITS.documents, bytes);
           return { metadata, indexes: documents, truncated };
         }
@@ -57,8 +56,7 @@ function open(uri: string): ProviderClient {
     find: (db, input, signal) =>
       query(async () => {
         const limit = input.limit ?? LIMITS.defaultDocuments;
-        const cursor = client
-          .db(db)
+        const cursor = database(client, db)
           .collection(input.collection)
           .find(filter(input.filter), {
             signal,
@@ -73,8 +71,7 @@ function open(uri: string): ProviderClient {
       }),
     count: (db, input, signal) =>
       query(async () => {
-        const cursor = client
-          .db(db)
+        const cursor = database(client, db)
           .collection(input.collection)
           .aggregate([{ $match: filter(input.filter) }, { $count: "count" }], {
             signal,
@@ -91,8 +88,7 @@ function open(uri: string): ProviderClient {
     aggregate: (db, input, signal) =>
       query(async () => {
         const limit = input.limit ?? LIMITS.defaultDocuments;
-        const cursor = client
-          .db(db)
+        const cursor = database(client, db)
           .collection(input.collection)
           .aggregate(pipeline(input.pipeline), {
             signal,
@@ -114,10 +110,7 @@ function open(uri: string): ProviderClient {
   };
 }
 
-export const mongodb: Provider = {
-  name: "mongodb",
-  schemes: ["mongodb", "mongodb+srv"],
-  script: new URL("./mongodb-script.js", import.meta.url),
+export const mongodb = {
   hosts(uri) {
     openClient(uri);
     const { hosts } = new ConnectionString(uri);
@@ -127,4 +120,4 @@ export const mongodb: Provider = {
     return hosts.join(",");
   },
   open,
-};
+} satisfies Provider;

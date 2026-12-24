@@ -1,11 +1,12 @@
 import {
+  databaseChoices,
   ERRORS,
   type ErrorCode,
   type Databases as Names,
   RunnelError,
   type Target,
 } from "../protocol.ts";
-import { type Catalog, get } from "./catalog.ts";
+import { type Catalog, type Connection, get } from "./catalog.ts";
 
 function fail(code: ErrorCode, hint: string): never {
   const text = `${ERRORS[code]} ${hint}`;
@@ -37,23 +38,27 @@ export function chooseConnection(catalog: Catalog, target: Target) {
   return { env, connection, item };
 }
 
-const system = new Set(["admin", "config", "local"]);
-const candidates = (names: readonly string[], requested: string | undefined) =>
-  requested === undefined ? names.filter((name) => !system.has(name)) : names;
-
 /** Decides from the stored names alone. Undefined means the connection has to be asked. */
-export function storedDatabase(names: readonly string[], requested: string | undefined) {
-  const choices = candidates(names, requested);
-  if (requested !== undefined) return choices.includes(requested) ? requested : undefined;
-  return choices.length
-    ? chooseDatabase({ databases: names, truncated: false }, requested)
-    : undefined;
+export function storedDatabase(
+  { provider, knownDatabases: databases }: Connection,
+  requested: string | undefined
+) {
+  const known =
+    requested === undefined
+      ? databaseChoices(provider, databases).length
+      : databases.includes(requested);
+  return known ? chooseDatabase(provider, { databases, truncated: false }, requested) : undefined;
 }
 
 /** Decides from what the connection just answered. Null means its user may not list databases. */
-export function chooseDatabase(names: Names | null, requested: string | undefined) {
+export function chooseDatabase(
+  provider: string,
+  names: Names | null,
+  requested: string | undefined
+) {
   if (requested !== undefined && (!names || names.truncated)) return requested;
-  const choices = candidates(names?.databases ?? [], requested);
+  const all = names?.databases ?? [];
+  const choices = requested === undefined ? databaseChoices(provider, all) : all;
   const only = requested ?? (choices.length === 1 ? choices[0] : undefined);
   if (only !== undefined && choices.includes(only)) return only;
   fail(

@@ -6,44 +6,68 @@ import type {
   Documents,
   Find,
   Format,
+  Json,
+  RunnelError,
 } from "../protocol.ts";
 
 /** A database type. The server loads one only when a connection needs it. */
 export interface Provider {
-  readonly name: string;
-  readonly schemes: readonly string[];
-  /** Checks the syntax offline and returns the host list, never a user, password or option. */
+  /**
+   * Checks the syntax offline and returns the host list, never a user, password or option. The
+   * catalog refuses `@`, `/`, `?` and whitespace in it, so that no credential can land there.
+   */
   hosts(uri: string): string;
   /** Does no I/O. The first operation connects. */
   open(uri: string): ProviderClient;
-  /** The entry point of a script process for this provider, when it supports scripts. */
-  readonly script?: URL;
 }
 
 /**
  * An open client. Native handles stay inside it. Every method rejects only with a `RunnelError`
- * whose message holds no credential, document or driver text.
+ * whose message holds no credential, document or driver text. `db` can be a name this database
+ * type doesn't allow, which is `InputInvalid`.
  */
-export interface ProviderClient {
+export interface ProviderClient extends Partial<DocumentOperations> {
   databases(signal: AbortSignal): Promise<Databases>;
-  collections(db: string, signal: AbortSignal): Promise<Collections>;
   describe(
     db: string,
     input: { collection: string; format: Format },
     signal: AbortSignal
   ): Promise<Description>;
+  /** Ends what a killed script left running in the database. */
+  endSessions?(ids: readonly string[]): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** What every provider of the kind "document" has, and no other. */
+export interface DocumentOperations {
+  collections(db: string, signal: AbortSignal): Promise<Collections>;
   find(db: string, input: Find & { format: Format }, signal: AbortSignal): Promise<Documents>;
   count(
     db: string,
     input: { collection: string; filter?: string },
     signal: AbortSignal
   ): Promise<number>;
-  aggregate?(
+  aggregate(
     db: string,
     input: Aggregate & { format: Format },
     signal: AbortSignal
   ): Promise<Documents>;
-  /** Ends what a killed script left running in the database. */
-  endSessions?(ids: readonly string[]): Promise<void>;
-  close(): Promise<void>;
 }
+
+/** A database type inside a script process. It is loaded there and never in the server. */
+export interface ScriptProvider {
+  /**
+   * Opens a client and returns what gives the script a handle on one of its databases. Nothing
+   * reachable from a handle may lead to the connection string. `session` reports what the server
+   * has to end when the process is gone, before the database starts work for it.
+   */
+  open(uri: string, session: (id: string) => void): (db: string) => unknown;
+  /** Given to a script whose own database is of this type, next to `db`, `connect` and so on. */
+  readonly context?: Readonly<Record<string, unknown>>;
+  /** Encodes what such a script returned, or rejects what it can't encode exactly. */
+  encode(value: unknown, format: Format): Json;
+  /** Undefined when the error isn't from this provider's driver. */
+  failure(error: unknown): RunnelError | undefined;
+}
+/** `active` throws once the script has ended or is out of time. */
+export type StartScript = (run: { active: () => void; deadline: number | null }) => ScriptProvider;

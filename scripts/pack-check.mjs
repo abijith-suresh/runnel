@@ -24,7 +24,7 @@ const required = [
   "dist/THIRD-PARTY-LICENSES.txt",
   "dist/cli.js",
   "dist/server.js",
-  "dist/mongodb-script.js",
+  "dist/script.js",
   "dist/ui/index.html",
   "dist/ui/third-party-notices.txt",
 ];

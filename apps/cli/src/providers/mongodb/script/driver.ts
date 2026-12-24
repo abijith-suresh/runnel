@@ -16,25 +16,15 @@ import {
 import { Connection } from "mongodb/lib/cmap/connection.js";
 import { ChangeStreamCursor } from "mongodb/lib/cursor/change_stream_cursor.js";
 import { RunCommandCursor } from "mongodb/lib/cursor/run_command_cursor.js";
-import { RunnelError } from "../../../protocol.ts";
-import { readCredential } from "../../../server/credentials.ts";
-import type { ScriptTarget } from "../../../server/scripts.ts";
-import { openClient } from "../client.ts";
+import type { StartScript } from "../../provider.ts";
+import { database, failure, openClient } from "../client.ts";
 import { protectScriptHandles } from "./membrane.ts";
+import { encode } from "./result.ts";
 
-export function scriptDriver(
-  signal: AbortSignal,
-  deadline: number | null,
-  report: (secretRef: string, id: string) => void
-) {
-  const clients = new Map<string, Promise<MongoClient>>();
-  const references = new WeakMap<MongoClient, string>();
+export const startScript: StartScript = ({ active, deadline }) => {
+  const sessions = new WeakMap<MongoClient, (id: string) => void>();
   const ids = new Set<string>();
   const { wrap } = protectScriptHandles();
-  function active() {
-    if (signal.aborted) throw new RunnelError("ScriptEnded");
-    if (deadline !== null && Date.now() >= deadline) throw new RunnelError("ScriptTimedOut");
-  }
 
   // mongodb 7.10 ignores timeoutMS. Drop the deadline override when the driver
   // sends maxTimeMS bounded by the remaining script time, even after selection.
@@ -63,12 +53,12 @@ export function scriptDriver(
     }
     const message = prepare.call(this, db, command, options);
     const { lsid } = message.command;
-    const reference = options.session && references.get(options.session.client);
-    if (reference && lsid?.id instanceof BSON.Binary) {
+    const report = options.session && sessions.get(options.session.client);
+    if (report && lsid?.id instanceof BSON.Binary) {
       const id = lsid.id.toUUID().toHexString();
       if (!ids.has(id)) {
         ids.add(id);
-        report(reference, id);
+        report(id);
       }
     }
     return message;
@@ -92,24 +82,14 @@ export function scriptDriver(
   ])
     Object.freeze(driver.prototype);
 
-  async function open(reference: string) {
-    const uri = await readCredential(reference);
-    active();
-    const client = openClient(uri);
-    references.set(client, reference);
-    return client;
-  }
-  async function database({ provider, secretRef, db }: ScriptTarget) {
-    active();
-    if (provider !== "mongodb") throw new RunnelError("ProviderUnsupported");
-    let pending = clients.get(secretRef);
-    if (!pending) {
-      pending = open(secretRef);
-      clients.set(secretRef, pending);
-    }
-    const client = await pending;
-    active();
-    return wrap(client.db(db));
-  }
-  return { database, active };
-}
+  return {
+    context: { bson: BSON },
+    encode,
+    failure,
+    open(uri, session) {
+      const client = openClient(uri);
+      sessions.set(client, session);
+      return (db) => wrap(database(client, db));
+    },
+  };
+};

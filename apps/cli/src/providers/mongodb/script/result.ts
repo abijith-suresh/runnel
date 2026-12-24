@@ -1,7 +1,7 @@
 import { types } from "node:util";
 import { BSON } from "mongodb";
 import { type Format, type Json, LIMITS, RunnelError } from "../../../protocol.ts";
-import { encode } from "../output.ts";
+import { encode as encodeDocument } from "../output.ts";
 
 function invalid(): never {
   throw new RunnelError("ResultInvalid");
@@ -33,9 +33,9 @@ function snapshot(value: unknown, seen: Set<object>): unknown {
   return copy;
 }
 
-export function result(value: unknown, format: Format): Json {
+export function encode(value: unknown, format: Format): Json {
   try {
-    const { result } = encode({ result: snapshot(value ?? null, new Set()) }, format);
+    const { result } = encodeDocument({ result: snapshot(value ?? null, new Set()) }, format);
     if (result === undefined) invalid();
     if (Buffer.byteLength(JSON.stringify(result)) > LIMITS.resultBytes)
       throw new RunnelError("ResultTooLarge");
