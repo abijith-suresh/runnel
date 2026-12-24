@@ -47,11 +47,16 @@ async function run({ input, deadline }: Extract<ToScript, { type: "run" }>) {
   async function database(target: ScriptTarget) {
     active();
     const provider = await load(target.provider);
-    const client = clients.get(target.secretRef) ?? open(provider, target);
-    clients.set(target.secretRef, client);
-    const handle = await client;
-    active();
-    return handle(target.db);
+    try {
+      const client = clients.get(target.secretRef) ?? open(provider, target);
+      clients.set(target.secretRef, client);
+      const handle = await client;
+      active();
+      return await handle(target.db);
+    } catch (error) {
+      // A driver's own error can hold the connection string, and the script sees what this throws.
+      throw error instanceof RunnelError ? error : new RunnelError("ConnectionInvalid");
+    }
   }
   if (!isAbsolute(path) || !/\.(?:mjs|js)$/.test(path)) throw new RunnelError("ScriptUnavailable");
   active();

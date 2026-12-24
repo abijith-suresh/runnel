@@ -18,15 +18,23 @@ export const second: Provider = {
 };
 
 export const startScript: StartScript = ({ active }) => ({
-  open: (_uri, session) => (db) => ({
-    db,
-    query(sql: string) {
-      active();
-      session(sql);
-      if (sql === "bad") throw new SecondError();
-      return [db, sql];
-    },
-  }),
+  open(uri, session) {
+    // Its error has the whole string in `input`, as a careless driver's would.
+    if (uri.includes("Broken=open")) new URL(uri);
+    return (db) => {
+      if (uri.includes("Broken=handle")) throw new SecondError(uri, { cause: { uri } });
+      if (uri.includes("Broken=later")) return Promise.reject(new SecondError(uri));
+      return {
+        db,
+        query(sql: string) {
+          active();
+          session(sql);
+          if (sql === "bad") throw new SecondError();
+          return [db, sql];
+        },
+      };
+    };
+  },
   context: { second: true },
   encode: (value) => ({ second: JSON.parse(JSON.stringify(value)) }),
   failure: (error) =>
