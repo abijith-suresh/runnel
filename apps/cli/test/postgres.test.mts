@@ -115,6 +115,7 @@ test("parameters reach the database as they were written", async (t) => {
   await h.ok("query", "--sql-file", "q.sql", "--params-file", "p.json");
   assert.deepEqual(h.pg.asked().at(-1), {
     client: h.pg.asked().at(-1)?.client,
+    mark: "",
     sql: "-- a comment\nselect $1",
     params: ["9007199254740993", "1.50", null, "true", "x", '{"a":1.10}', '{"a,b",NULL}'],
   });

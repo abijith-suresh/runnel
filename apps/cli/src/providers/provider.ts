@@ -34,6 +34,11 @@ export interface Provider {
  */
 export interface ProviderClient {
   databases(signal: AbortSignal): Promise<Databases>;
+  /**
+   * Asks the database to stop what a blocked script is running, while its process still lives.
+   * Gives up when `signal` aborts.
+   */
+  cancelSessions?(ids: readonly string[], signal: AbortSignal): Promise<void>;
   /** Ends what a killed script left running in the database. */
   endSessions?(ids: readonly string[]): Promise<void>;
   close(): Promise<void>;

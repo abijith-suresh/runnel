@@ -21,25 +21,20 @@ where datallowconn and not datistemplate
   and pg_catalog.has_database_privilege(datname, 'CONNECT')`;
 
 /**
- * The server's process behind this connection. No row when a pooler such as PgBouncer is in
- * between, because then the process belongs to others too. $1 is the process ID from the login.
- */
-export const BACKEND = `
-select pid || ' ' || backend_start
-from pg_catalog.pg_stat_activity
-where pid = pg_catalog.pg_backend_pid() and pid::text = $1`;
-
-/**
- * Ends what a script left running. $1 has the names of its clients, to which PgBouncer can add
- * something, and $2 what BACKEND said, because SQL can change the name. PgBouncer keeps an idle
- * connection under the last name for its next client.
+ * Ends what a script left running. $1 has the marks of its runs. Postgres replaces a session's
+ * statement and its state together, so a session with the mark is at work for that run, or in a
+ * transaction whose last statement was the run's. Nothing else is certain behind a pooler: a session
+ * keeps its process ID, its name and, while idle or in a fast-path call, even its last statement for
+ * the pooler's next client. The mark comes first, except for a hint, so other statements can quote it.
  */
 export const END_SESSIONS = `
 select json_agg(pg_catalog.pg_terminate_backend(pid))
 from pg_catalog.pg_stat_activity
-where pid || ' ' || backend_start = any($2::text[])
-  or state <> 'idle' and exists (
-    select from unnest($1::text[]) as name where pg_catalog.strpos(application_name, name) = 1)`;
+where state in ('active', 'idle in transaction', 'idle in transaction (aborted)')
+  and exists (
+    select from unnest($1::text[]) as mark
+    where pg_catalog.strpos(pg_catalog.regexp_replace(query, '^\\s*?/\\*\\+.*?\\*/', ''), mark) = 1
+  )`;
 
 /**
  * What the user may use, without partitions, which their table stands for. CockroachDB has null

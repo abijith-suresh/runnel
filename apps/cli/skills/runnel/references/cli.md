@@ -225,9 +225,11 @@ Ctrl+C exits 130 and SIGTERM exits 143. When a run ends for any reason, Runnel
 aborts its `signal`, stops its process and ends what it left running in its
 databases, even if the script is blocked in a loop or its connection was removed.
 In MongoDB these are the sessions it opened. In Postgres they are the statement that
-is running and any open transaction. To find them, Runnel gives a script's clients an
-`application_name` that starts with `runnel-`, and sets it again if a script changes
-it. Behind PgBouncer, a statement that changes the name while it runs can go on.
+is running and any open transaction. To find them, Runnel puts a comment such as
+`/*runnel-6c9b54c7-c8d0-48f5-b60d-91e23861f06a*/` in front of each statement of a
+script, which you also see in the database's logs. If a script crashes, rather than
+being cancelled or out of time, while the database has no free connection for its
+user, a running statement can still finish.
 
 What a script receives and may return is in the
 [skill's Scripts section](../SKILL.md#scripts), or run `runnel guide scripts`.

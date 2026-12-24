@@ -11,12 +11,13 @@ import {
 import type { Provider, SqlClient } from "../provider.ts";
 import { unusable } from "../sql/errors.ts";
 import { fit, parameters } from "../sql/rows.ts";
-import { connect } from "./client.ts";
+import { cancel, connect } from "./client.ts";
 import { failure } from "./errors.ts";
 import { makePool } from "./pool.ts";
 import { DATABASES, END_SESSIONS, TABLE, TABLES } from "./schema.ts";
 import { readSession } from "./session.ts";
 import { execute } from "./statement.ts";
+import { attempts } from "./tls.ts";
 import { readUri } from "./uri.ts";
 import { columns, exact, type Step, TYPE_STEPS, typeParameters } from "./values.ts";
 
@@ -140,20 +141,29 @@ function open(uri: string): SqlClient {
         throw failure(error, sql, config.leaks);
       }
     },
+    async cancelSessions(ids, signal) {
+      const options = attempts(config);
+      await Promise.all(
+        ids.map(async (id) => {
+          const { processID, secretKey, tls } = readSession(id).key;
+          const ssl = options.find((ssl) => !!ssl === tls);
+          const { host, port } = config;
+          if (ssl !== undefined) await cancel({ host, port, ssl, processID, secretKey }, signal);
+        })
+      );
+    },
     async endSessions(ids) {
       const sessions = Map.groupBy(ids.map(readSession), ({ db }) => db);
       const signal = AbortSignal.timeout(10000);
       await Promise.all(
         Array.from(sessions, async ([db, ended]) => {
-          const values = [
-            ended.map(({ application }) => application),
-            ended.map(({ backend }) => backend),
-          ];
-          // A statement can still be on its way when its client is gone.
-          for (let i = 0; i < 2; i++) {
-            if (i) await delay(250);
-            await ask(db, signal, (client) => read(client, END_SESSIONS, values));
-          }
+          const marks = [...new Set(ended.map(({ mark }) => mark))];
+          const end = () => ask(db, signal, (client) => read(client, END_SESSIONS, [marks]));
+          // A statement can still be on its way when its client is gone, and the clients that are
+          // gone can have left no free connection yet.
+          await end().catch(() => {});
+          await delay(250);
+          await end();
         })
       );
     },

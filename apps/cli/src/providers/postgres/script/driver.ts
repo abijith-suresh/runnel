@@ -7,19 +7,16 @@ import type { StartScript } from "../../provider.ts";
 import { encoded, snapshot } from "../../result.ts";
 import { connect } from "../client.ts";
 import { makePool } from "../pool.ts";
-import { BACKEND } from "../schema.ts";
 import { writeSession } from "../session.ts";
 import { type Config, readUri } from "../uri.ts";
 import { outcome, scriptError } from "./errors.ts";
-import { convert, type Input, knownTypes, readInput, send } from "./statement.ts";
+import { type Context, convert, type Input, knownTypes, readInput, send } from "./statement.ts";
 
 type Run = Parameters<StartScript>[0];
 type State = {
   id: string;
   /** The database is working for the client. It undoes an open transaction by itself. */
   busy: boolean;
-  /** The database no longer knows the client by its name. */
-  renamed: boolean;
 };
 
 /** Values a script's result can hold besides JSON's own, in the same text as `query` has. */
@@ -48,25 +45,18 @@ const shown = ({ command, rowCount, rows, fields }: Result) => ({
 function handle(
   config: Config,
   db: string,
-  application: string,
+  mark: string,
   session: (id: string, ended?: boolean) => void,
   { active, signal }: Run
 ) {
-  const types = knownTypes();
+  const context: Context = { mark, types: knownTypes() };
   const states = new Map<Client, State>();
   const pool = makePool(async (signal) => {
-    const client = await connect(config, db, signal, application);
-    const values = [String(client.processID)];
-    const [found] = await send(client, { text: BACKEND, values, rowMode: "array" }, types).catch(
-      () => []
-    );
+    const client = await connect(config, db, signal);
     active();
-    const backend = String(found?.rows[0]?.[0] ?? "");
-    const state = { id: writeSession({ db, application, backend }), busy: false, renamed: false };
-    client.connection.on("parameterStatus", ({ parameterName, parameterValue }) => {
-      if (parameterName === "application_name")
-        state.renamed = !String(parameterValue).startsWith(application);
-    });
+    const { processID, secretKey, ssl } = client;
+    const key = { processID, secretKey, tls: !!ssl };
+    const state = { id: writeSession({ db, mark, key }), busy: false };
     client.once("end", () => states.delete(client));
     states.set(client, state);
     session(state.id);
@@ -82,13 +72,9 @@ function handle(
     if (!state) throw new RunnelError("DatabaseUnavailable");
     state.busy = true;
     try {
-      if (state.renamed && client.getTransactionStatus() !== "E") {
-        await send(client, { text: `set application_name = '${application}'`, values: [] }, types);
-        active();
-      }
-      const results = await send(client, input, types);
+      const results = await send(client, input, context);
       active();
-      await convert(client, results, types);
+      await convert(client, results, context);
       const [first, ...others] = results.map(shown);
       return others.length ? [first, ...others] : first;
     } finally {
@@ -180,11 +166,11 @@ export const startScript: StartScript = (run) => ({
   failure: outcome,
   open(uri, session) {
     const config = readUri(uri);
-    // The server finds what a killed script left running by this name.
-    const application = `runnel-${randomUUID()}`;
+    // The server finds what a killed script left running by this comment.
+    const mark = `/*runnel-${randomUUID()}*/`;
     const handles = new Map<string, ReturnType<typeof handle>>();
     return (db) => {
-      const found = handles.get(db) ?? handle(config, db, application, session, run);
+      const found = handles.get(db) ?? handle(config, db, mark, session, run);
       handles.set(db, found);
       return found;
     };

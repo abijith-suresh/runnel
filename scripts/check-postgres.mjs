@@ -9,7 +9,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { BSON } from "mongodb";
-import { Pool } from "pg";
+import { Client, Pool } from "pg";
 import { harness, until } from "../apps/cli/test/harness.mts";
 import { mongodb } from "./mongodb-server.mjs";
 import { servers } from "./postgres-servers.mjs";
@@ -245,7 +245,8 @@ async function explore({ on, run, file, check }) {
 }
 
 /** Counts statements the database is running now, seen from beside it. */
-async function active(text, server = "plain") {
+async function active(text, through = "plain") {
+  const server = through.endsWith("bouncer") ? "plain" : through;
   const watcher =
     server === "cockroach"
       ? { user: "owner", database: "shop" }
@@ -317,6 +318,17 @@ function script(h, name, body, ...more) {
   );
   return ["run", h.file(name), "-c", "owner", "-d", "shop", ...more];
 }
+
+const endings = ["blocked", "crashed", "late", "renamed", "midway"];
+/** How a script leaves something running. "full" also leaves its user no connection to log in with. */
+const ENDINGS = {
+  plain: [...endings, "full"],
+  tls: ["full"],
+  bouncer: [...endings, "full"],
+  old_bouncer: [...endings, "full"],
+  // It has no limit for a user's connections.
+  cockroach: endings,
+};
 
 test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => {
   await Promise.all([
@@ -439,12 +451,12 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       }
     }),
 
-    ...["plain", "bouncer", "cockroach"].map((server) =>
+    ...["plain", "bouncer", "old_bouncer", "cockroach"].map((server) =>
       t.test(`Ctrl+C and the time limit end a statement on ${server}`, async (t) => {
         const h = await setup(t);
         await h.add("owner", h.uri("owner", server));
         const mark = `sleep ${server}`;
-        const running = () => active(mark, server === "bouncer" ? "plain" : server);
+        const running = () => active(mark, server);
         const sleep = (seconds) => `select pg_sleep(${seconds}), '${mark}'`;
         await interrupted(
           h,
@@ -472,10 +484,11 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       })
     ),
 
-    ...["plain", "old", "bouncer", "cockroach"].map((server) =>
+    ...["plain", "old", "bouncer", "old_bouncer", "cockroach"].map((server) =>
       t.test(`a script's transactions and values on ${server}`, async (t) => {
         const h = await setup(t);
-        const target = server === "bouncer" ? "scripts" : "shop";
+        const pooled = server.endsWith("bouncer");
+        const target = pooled ? "scripts" : "shop";
         await h.add("owner", h.uri("owner", server, `/${target}`));
         const table = `kept_${server}`;
         const run = async (name, body) => {
@@ -507,7 +520,7 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
             const typo = await db.query("select id, nmae from ${table}").catch((error) => error);
             await db.query(insert, [4, null, null, null]);
             // PgBouncer itself lets a setting reach its other clients.
-            ${server === "bouncer" ? "" : 'await client.query("set search_path to pg_catalog");'}
+            ${pooled ? "" : 'await client.query("set search_path to pg_catalog");'}
             await client.query("begin");
             await client.query(insert.replace("${table}", "public.${table}"), [5, null, null, null]);
             client.release();
@@ -538,53 +551,54 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       })
     ),
 
-    ...["plain", "bouncer", "cockroach"].flatMap((server) =>
-      ["blocked", "crashed", "late", "renamed", "midway"].map((how) =>
+    ...Object.entries(ENDINGS).flatMap(([server, all]) =>
+      all.map((how) =>
         t.test(`what a script left running on ${server} ends: ${how}`, async (t) => {
           const h = await setup(t);
-          const db = server === "bouncer" ? how : "shop";
-          const add = () => h.add("owner", h.uri("owner", server, `/${db}`));
-          await add();
-          const query = async (sql) => {
-            const { ok, data, error } = await h.cli("query", sql, "-c", "owner", "-d", db);
-            assert(ok, JSON.stringify(error));
-            return data.rows;
-          };
+          const db = server.endsWith("bouncer") ? how : "shop";
+          const user = how === "full" ? `limited_${server}` : "owner";
+          await h.add("owner", h.uri(user, server, `/${db}`));
+          await h.add("beside", h.uri("owner", server.endsWith("bouncer") ? "plain" : server));
+          const query = async (sql) => (await h.on("beside").ok("query", sql)).rows;
           const table = `left_${server}_${how}`;
           await query(`create table ${table} (id int4)`);
+          const clients = how === "full" ? 3 : 1;
           const args = script(
             h,
             "left.mjs",
-            `const client = await db.connect();
-            ${how === "renamed" ? `await client.query("set application_name = 'mine'");` : ""}
+            `const clients = await Promise.all(Array.from({ length: ${clients} }, () => db.connect()));
             if (${how === "midway"}) {
-              await client.query("begin");
-              await client.query("insert into ${table} values (2)");
+              await clients[0].query("begin");
+              await clients[0].query("insert into ${table} values (2)");
             }
+            const name = ${how === "renamed"} ? "set_config('application_name', 'mine', false)," : "";
             // It commits by itself, whether or not its client is still there.
-            client.query(\`with slept as materialized (select pg_sleep(8))
-              insert into ${table} select 1 from slept\`).catch(() => {});
+            for (const client of clients)
+              client.query(\`with slept as materialized (select \${name} pg_sleep(8))
+                insert into ${table} select 1 from slept\`).catch(() => {});
             setTimeout(() => {
               writeFileSync(${JSON.stringify(h.file("ready"))}, "");
               ${how === "crashed" ? "process.exit(1)" : "while (true) {}"}
             }, 1000);
             await new Promise(() => {});`,
-            ...["--timeout", how === "late" ? "5s" : "0"]
+            ...["--timeout", how === "late" || how === "full" ? "5s" : "0"]
           );
           const { child, done } = h.start(args.with(5, db), "");
-          const running = () =>
-            active(`insert into ${table} select`, server === "bouncer" ? "plain" : server);
+          const running = () => active(`insert into ${table} select`, server);
           await until(() => existsSync(h.file("ready")));
           const started = Date.now();
-          if (how !== "crashed") assert.equal(await running(), 1);
+          if (how !== "crashed") assert.equal(await running(), clients);
+          if (how === "full" && !server.endsWith("bouncer")) {
+            const another = await h.cli("query", "select 1", "-c", "owner", "-d", db);
+            assert.match(another.error.message, /no free connection/);
+          }
           if (how === "blocked") await h.cli("connection", "remove", "owner", "-e", "work");
-          const alone = how === "crashed" || how === "late";
+          const alone = how === "crashed" || how === "late" || how === "full";
           if (!alone) child.kill("SIGINT");
           assert.equal((await done).code, alone ? 1 : 130);
           await until(async () => (await running()) === 0);
           // Long enough for it to have finished, had it not ended.
           await delay(started + 9000 - Date.now());
-          if (how === "blocked") await add();
           assert.deepEqual(await query(`select id from ${table}`), []);
           // Nothing holds a lock on it.
           await query(`drop table ${table}`);
@@ -592,24 +606,43 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       )
     ),
 
-    t.test("a name that SQL changes meanwhile doesn't hide a script", async (t) => {
-      const h = await setup(t);
-      await h.add("owner", h.uri("owner", "plain"));
-      const mark = "renamed inside";
-      const args = script(
-        h,
-        "inside.mjs",
-        `void db.query("select set_config('application_name', 'mine', false), pg_sleep(60), '${mark}'");
-        setTimeout(() => {
+    ...["bouncer", "old_bouncer"].map((server) =>
+      t.test(`the end of a script leaves other clients of ${server} alone`, async (t) => {
+        const h = await setup(t);
+        await h.add("owner", h.uri("owner", server, "/shared"));
+        const mark = `long on ${server}`;
+        const args = script(
+          h,
+          "shared.mjs",
+          // Each gets one of the two connections. The first one leaves its connection to others.
+          `void db.query("select pg_sleep(60), '${mark}'");
+          const client = await db.connect();
+          await client.query("select pg_sleep(0.5)");
           writeFileSync(${JSON.stringify(h.file("ready"))}, "");
-          while (true) {}
-        }, 1000);
-        await new Promise(() => {});`
-      );
-      const blocked = async () => existsSync(h.file("ready")) && (await active(mark)) === 1;
-      await interrupted(h, () => until(blocked), ...args);
-      await until(async () => (await active(mark)) === 0);
-    }),
+          while (true) {}`
+        );
+        const other = new Client(h.uri("owner", server, "/shared"));
+        t.after(() => other.end());
+        other.on("error", () => {});
+        const table = `kept_beside_${server}`;
+        await interrupted(
+          h,
+          async () => {
+            await until(() => existsSync(h.file("ready")));
+            assert.equal(await active(mark), 1);
+            // Like any client that doesn't set a name.
+            await other.connect();
+            await other.query("begin");
+            await other.query(`create table ${table} as select 1 as id`);
+          },
+          ...args.with(5, "shared")
+        );
+        await until(async () => (await active(mark)) === 0);
+        await delay(1000);
+        await other.query("commit");
+        assert.equal((await other.query(`select id from ${table}`)).rows.length, 1);
+      })
+    ),
 
     t.test("one script copies from MongoDB to Postgres", async (t) => {
       const { address, admin, password } = await mongodb(t);

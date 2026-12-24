@@ -9,15 +9,20 @@ const IMAGES = {
   postgres: "docker.io/library/postgres:17.12-alpine",
   old: "docker.io/library/postgres:11.22-alpine",
   pgbouncer: "docker.io/edoburu/pgbouncer:v1.26.2-p0",
+  // Before 1.22, a client that sets no name works under the one of the client before it.
+  oldPgbouncer: "docker.io/edoburu/pgbouncer:1.21.0-p2",
   cockroach: "docker.io/cockroachdb/cockroach:v25.4.24",
 };
-const PORTS = { plain: 5432, tls: 5433, old: 5434, bouncer: 6432, cockroach: 26257 };
+const BOUNCERS = { bouncer: 6432, old_bouncer: 6433 };
+const PORTS = { plain: 5432, tls: 5433, old: 5434, ...BOUNCERS, cockroach: 26257 };
 
-/** Names that PgBouncer has for the database "shop". Each has one connection to Postgres. */
-const ALIASES = [
-  ...["shop", "alias", "queue", "scripts"],
-  ...["blocked", "crashed", "late", "renamed", "midway"],
-];
+const LIMITED = ["plain", "tls", ...Object.keys(BOUNCERS)].map((name) => `limited_${name}`);
+
+/** Names that PgBouncer has for the database "shop", and how many connections to Postgres each has. */
+const ALIASES = {
+  ...{ shop: 1, alias: 1, queue: 1, scripts: 1, shared: 2 },
+  ...{ blocked: 1, crashed: 1, late: 1, renamed: 1, midway: 1, full: 3 },
+};
 
 const run = promisify(execFile);
 const podman = async (...args) => (await run("podman", args)).stdout.trim();
@@ -109,9 +114,10 @@ function certificates(dir) {
 }
 
 /**
- * Starts Postgres with and without TLS, an old Postgres, PgBouncer in transaction mode and
- * CockroachDB in one pod of their own, bound to 127.0.0.1. The SQL runs in the database `shop` as its owner. `files` is a
- * new directory, which the containers see under the same path. All of them are gone when this process
+ * Starts Postgres with and without TLS, an old Postgres, two versions of PgBouncer in transaction
+ * mode and CockroachDB in one pod of their own, bound to 127.0.0.1. The SQL runs in the database
+ * `shop` as its owner. The users `limited_...`, one for each way in, can
+ * do the same with 3 connections. `files` is a new directory, which the containers see under the same path. All of them are gone when this process
  * ends.
  */
 export async function servers(files, { postgres, old, cockroach }) {
@@ -128,6 +134,7 @@ export async function servers(files, { postgres, old, cockroach }) {
     create role reader login password '${password}';
     create role outsider login password '${password}';
     create role certuser login;
+    ${LIMITED.map((name) => `create role ${name} login password '${password}' connection limit 3 in role owner;`).join("\n")}
     create database shop owner owner;
     create database locked;
     revoke connect on database locked from public;
@@ -139,22 +146,28 @@ export async function servers(files, { postgres, old, cockroach }) {
     write(`${name}.sql`, `${roles}\\connect shop\nset role owner;\n${sql}`);
   write(
     "hba.conf",
-    "local all all trust\nhostssl all certuser all cert\nhostssl all owner all scram-sha-256\nhost all reader,postgres all scram-sha-256\n"
+    "local all all trust\nhostssl all certuser all cert\nhostssl all owner,limited_tls all scram-sha-256\nhost all reader,postgres all scram-sha-256\n"
   );
-  write(
-    "pgbouncer.ini",
-    `[databases]
-${ALIASES.map((name) => `${name} = host=127.0.0.1 port=${PORTS.plain} dbname=shop`).join("\n")}
+  const aliases = Object.entries(ALIASES).map(
+    ([name, size]) => `${name} = host=127.0.0.1 port=${PORTS.plain} dbname=shop pool_size=${size}`
+  );
+  for (const [name, port] of Object.entries(BOUNCERS))
+    write(
+      `${name}.ini`,
+      `[databases]
+${aliases.join("\n")}
 [pgbouncer]
 listen_addr = 0.0.0.0
-listen_port = ${PORTS.bouncer}
+listen_port = ${port}
 auth_type = scram-sha-256
 auth_file = ${inside}/users.txt
 pool_mode = transaction
-default_pool_size = 1
 `
+    );
+  write(
+    "users.txt",
+    ["owner", "reader", ...LIMITED].map((name) => `"${name}" "${password}"\n`).join("")
   );
-  write("users.txt", `"owner" "${password}"\n"reader" "${password}"\n`);
   write(
     "cockroach.sql",
     `create user owner with password '${password}';
@@ -224,12 +237,15 @@ default_pool_size = 1
       `ssl_ca_file=${inside}/certs/ca.crt`,
       `hba_file=${inside}/hba.conf`
     ),
-    start(
-      "bouncer",
-      IMAGES.pgbouncer,
-      ["--user", "root", "--entrypoint", "sh"],
-      "-ec",
-      `${copy} exec pgbouncer -u postgres ${inside}/pgbouncer.ini`
+    ...Object.entries({ bouncer: IMAGES.pgbouncer, old_bouncer: IMAGES.oldPgbouncer }).map(
+      ([name, image]) =>
+        start(
+          name,
+          image,
+          ["--user", "root", "--entrypoint", "sh"],
+          "-ec",
+          `${copy} exec pgbouncer -u postgres ${inside}/${name}.ini`
+        )
     ),
     start(
       "cockroach",

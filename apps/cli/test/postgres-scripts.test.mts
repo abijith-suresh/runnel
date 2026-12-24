@@ -5,7 +5,7 @@ import test, { type TestContext } from "node:test";
 import { ERRORS } from "../src/protocol.ts";
 import { harness, lifeline, until } from "./harness.mts";
 import { mongod } from "./mongod.mts";
-import { type Answer, postgres } from "./postgres.mts";
+import { type Answer, cancelKey, postgres } from "./postgres.mts";
 
 const column = (name: string, type: number) => ({ name, type });
 const failing = (code: string, message: string, fields = {}): Answer => ({
@@ -411,7 +411,6 @@ for (const mode of ["cancel", "deadline", "crash", "removed"])
     });
     const life = await lifeline(t);
     h.write(`const client = await db.connect();
-      await client.query("set application_name = 'mine'");
       await client.query("begin");
       void client.query("long").catch(() => {});
       setTimeout(async () => {
@@ -435,6 +434,8 @@ for (const mode of ["cancel", "deadline", "crash", "removed"])
       welcome(undefined);
     }
     await until(life.held);
+    const cancelled: unknown[] = [];
+    h.pg.events.on("cancel", (client) => cancelled.push({ client, alive: !life.ended() }));
     if (mode === "cancel" || mode === "removed") child.kill("SIGTERM");
     const { stdout } = await done;
     if (mode === "deadline" || mode === "crash")
@@ -444,27 +445,53 @@ for (const mode of ["cancel", "deadline", "crash", "removed"])
       );
     await until(() => h.pg.ended.length === 2);
     assert(life.ended(), "the script's process is still there");
-    const { client } = h.pg.asked().find(({ sql }) => sql === "long") ?? {};
-    const startup = h.pg.startups.findLast(({ application_name: name }) => name !== "runnel");
-    const { application_name: known } = startup ?? {};
-    assert.match(String(known), /^runnel-[\da-f-]{36}$/);
-    for (const { params } of h.pg.ended)
-      assert.deepEqual(params, [`{"${known}"}`, `{"${client} started"}`]);
+    const { client, mark } = h.pg.asked().find(({ sql }) => sql === "long") ?? {};
+    assert.match(String(mark), /^\/\*runnel-[\da-f-]{36}\*\/$/);
+    for (const { params } of h.pg.ended) assert.deepEqual(params, [`{"${mark}"}`]);
+    // A request to cancel needs no login, but nobody else has the script's connections only while
+    // its process lives.
+    assert.deepEqual(cancelled, mode === "crash" ? [] : [{ client, alive: true }]);
+    const kept = readdirSync(h.home, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => readFileSync(join(entry.parentPath, entry.name), "latin1"));
+    const key = String(cancelKey(Number(client)));
+    assert(!`${stdout}${kept}`.includes(key), "The cancel key was kept");
   });
 
-test("a script can't lose the name that Runnel ends it by", async (t) => {
-  const h = await fixture(t, { pooler: true });
-  await h.script(`await db.query("select 1");
+test("every statement of a script has the run's mark, which nothing else shows", async (t) => {
+  const h = await fixture(t, {
+    query: (sql) =>
+      sql.includes("nmae")
+        ? failing("42703", "no such column", { P: String(sql.indexOf("nmae") + 1) })
+        : { columns: [column("mood", 20004)], rows: [["ok"]] },
+  });
+  const statements = ["select 1", "/*+ SeqScan(a) */ select $1", "/* mine */ select 2", ""];
+  const positions = await h.script(
+    `const positions = [];
+    for (const sql of ${JSON.stringify(statements)}) await db.query(sql, sql.includes("$1") ? [1] : []);
     const client = await db.connect();
-    await client.query("set application_name = 'mine'");
-    await client.query("select 2");
-    await client.query("select 3");
-    client.release();`);
-  const { sql } =
-    h.pg.statements.find(({ sql }) => sql.startsWith("set application_name = 'r")) ?? {};
-  assert.match(String(sql), /^set application_name = 'runnel-[\da-f-]{36}'$/);
-  const asked = h.pg.asked().map(({ sql }) => sql);
-  assert.deepEqual(asked.slice(-4), ["set application_name = 'mine'", sql, "select 2", "select 3"]);
+    await client.query("begin");
+    client.release();
+    for (const [sql, values] of [["select nmae"], ["/*+ a */ select nmae, $1", [1]]])
+      await db.query(sql, values).catch(({ position }) => positions.push(position));
+    return positions;`
+  );
+  assert.deepEqual(positions, ["8", "17"]);
+  const asked = h.pg.statements.filter(({ sql }) =>
+    [...statements, "begin"].some((text) => text === sql)
+  );
+  assert.deepEqual(
+    asked.map(({ sql }) => sql),
+    [...statements, "begin"]
+  );
+  const marks = new Set(asked.map(({ mark }) => mark));
+  assert.equal(marks.size, 1);
+  assert.match(String([...marks]), /^\/\*runnel-[\da-f-]{36}\*\/$/);
+  // Runnel's own question about a type is a part of the run, and other commands are not.
+  const { mark } = h.pg.statements.find(({ sql }) => sql.includes("typbasetype")) ?? {};
+  assert(marks.has(String(mark)));
+  await h.ok("query", "select 1", "-c", "app");
+  assert.equal(h.pg.asked().at(-1)?.mark, "");
 });
 
 test("after the end of a script nothing more reaches the database", async (t) => {

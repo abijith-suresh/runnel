@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import type { ConnectionOptions } from "node:tls";
 import Client from "pg/lib/client.js";
 import Connection from "pg/lib/connection.js";
 import { RunnelError } from "../../protocol.ts";
@@ -10,14 +11,12 @@ import type { Config } from "./uri.ts";
 /**
  * A user or a database can have other defaults, and the same value would then read differently.
  * Sets only what differs, because behind PgBouncer a setting can reach someone else's session.
- * PgBouncer also forgets the name of a client that was reset.
  */
-const settings = (application: string) => `
+const TEXT_FORMS = `
 select pg_catalog.set_config(name, value, false)
 from (values ('DateStyle', 'ISO', '^ISO'), ('IntervalStyle', 'postgres', '^postgres$'),
   ('TimeZone', 'UTC', '^((Etc/)?UTC|GMT)$'), ('bytea_output', 'hex', '^hex$'),
-  ('extra_float_digits', '3', '^[123]$'),
-  ('application_name', '${application}', '^${application}')) as wanted(name, value, same)
+  ('extra_float_digits', '3', '^[123]$')) as wanted(name, value, same)
 where pg_catalog.current_setting(name) !~ same`;
 
 /**
@@ -50,13 +49,7 @@ function final(error: { code?: string; syscall?: string; message?: string }) {
   );
 }
 
-/** `application` is the name the database knows the client by. It goes into SQL as it is. */
-export async function connect(
-  config: Config,
-  database: string,
-  signal: AbortSignal,
-  application = "runnel"
-) {
+export async function connect(config: Config, database: string, signal: AbortSignal) {
   // The server cuts a longer name short and would open another database.
   if (database.includes("\0") || Buffer.byteLength(database) > 63)
     throw new RunnelError("InputInvalid");
@@ -72,7 +65,7 @@ export async function connect(
       options: config.options,
       ssl,
       enableChannelBinding: !!ssl && config.channelBinding !== "disable",
-      application_name: application,
+      application_name: "runnel",
       connectionTimeoutMillis: 10000,
       keepAlive: true,
     });
@@ -88,7 +81,7 @@ export async function connect(
       signal.throwIfAborted();
       await client.connect();
       if (login.refused) throw login.refused;
-      await client.query(settings(application));
+      await client.query(TEXT_FORMS);
       return client;
     } catch (error) {
       destroy();
@@ -111,7 +104,7 @@ export async function reset(client: Client) {
   try {
     if (client.getTransactionStatus() !== "I") await client.query("rollback");
     await client.query("discard all");
-    await client.query(settings(client.connectionParameters.application_name));
+    await client.query(TEXT_FORMS);
     return true;
   } catch {
     return false;
@@ -125,8 +118,17 @@ export async function end(client: Client) {
   client.connection.stream.destroy();
 }
 
-/** Asks the server to stop what the client is running, over a connection of its own. */
-function cancel({ host, port, ssl, processID, secretKey }: Client) {
+type Cancellable = Pick<Client, "host" | "port" | "processID" | "secretKey"> & {
+  ssl: boolean | ConnectionOptions;
+};
+/**
+ * Asks the server to stop what a client is running, over a connection of its own. That one needs no
+ * login, so it also works when the database has no connection left.
+ */
+export function cancel(
+  { host, port, ssl, processID, secretKey }: Cancellable,
+  signal?: AbortSignal
+) {
   const connection = new Connection({ ssl });
   contain(connection);
   const send = () => connection.cancel(processID, secretKey);
@@ -135,10 +137,15 @@ function cancel({ host, port, ssl, processID, secretKey }: Client) {
   connection.once("sslconnect", send);
   if (host.startsWith("/")) connection.connect(`${host}/.s.PGSQL.${port}`);
   else connection.connect(port, host);
-  const timer = setTimeout(() => connection.stream.destroy(), 2000);
+  const destroy = () => {
+    connection.stream.destroy();
+  };
+  const timer = setTimeout(destroy, 2000);
+  signal?.addEventListener("abort", destroy, { once: true });
   return new Promise<void>((resolve) =>
     connection.once("end", () => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", destroy);
       resolve();
     })
   );

@@ -86,9 +86,11 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
       if (child.connected) child.send(message);
     };
     const finished = new AbortController();
+    const gone = new AbortController();
     child.on("error", () => child.kill("SIGKILL"));
     child.once("close", (code) => {
       finished.abort();
+      gone.abort();
       exited.resolve(code);
     });
     child.on("message", (message: FromScript) => {
@@ -123,17 +125,32 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
           break;
       }
     });
+    const held = () => [...sessions.values()].filter(({ ids }) => ids.size);
+    /**
+     * Ends a blocked script. While it lives, its database connections are surely its own, and a
+     * request to cancel is all that works when the database has no connection left to log in with.
+     */
+    async function kill() {
+      const signal = AbortSignal.any([gone.signal, AbortSignal.timeout(1000)]);
+      const { promise: over, resolve } = Promise.withResolvers<void>();
+      signal.addEventListener("abort", () => resolve());
+      const cancelled = held().map(async ({ client, ids }) =>
+        (await client).cancelSessions?.([...ids], signal)
+      );
+      await Promise.race([Promise.allSettled(cancelled), over]);
+      child.kill("SIGKILL");
+    }
     const stop = Effect.gen(function* () {
       if (!finished.signal.aborted) {
         finished.abort();
         send({ type: "stop" });
-        const kill = setTimeout(() => child.kill("SIGKILL"), 200);
+        const timer = setTimeout(kill, 200);
         yield* Effect.promise(() => exited.promise);
-        clearTimeout(kill);
+        clearTimeout(timer);
       }
       // Even after a crash or a blocked event loop, the server has the session IDs.
       yield* Effect.forEach(
-        [...sessions.values()].filter(({ ids }) => ids.size),
+        held(),
         ({ client, ids }) =>
           Effect.tryPromise(async () => (await client).endSessions?.([...ids])).pipe(Effect.ignore),
         { concurrency: "unbounded", discard: true }

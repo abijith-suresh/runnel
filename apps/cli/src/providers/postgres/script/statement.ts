@@ -8,7 +8,9 @@ import { columns, native, type Step, TEXT_TYPES, TYPE_STEPS, typeParameters } fr
 export type Input = { text: string; values: unknown[]; rowMode?: "array" | undefined };
 type Convert = (text: string) => unknown;
 /** How to read each type, by object ID. */
-export type Types = Map<number, Convert>;
+type Types = Map<number, Convert>;
+/** What the statements of one database have in common. */
+export type Context = { mark: string; types: Types };
 
 const asText: Convert = (text) => text;
 
@@ -54,19 +56,31 @@ class Statement extends Query {
   }
 }
 
+/**
+ * Puts the mark in front, since Postgres only keeps the start of a long statement. A hint for the
+ * planner stays before it, because pg_hint_plan only reads the first comment.
+ */
+const marked = (sql: string, mark: string) =>
+  sql.replace(/^(?:\s*\/\*\+[\s\S]*?\*\/)?/, (hint) => hint + mark);
+
 /** Runs what `pg` would run, and settles when the client is ready for the next one. */
-export function send(client: Client, input: Input, types: Types): Promise<Result[]> {
+export function send(client: Client, input: Input, context: Context): Promise<Result[]> {
   const { connection } = client;
+  const { mark, types } = context;
   return new Promise((resolve, reject) => {
     const refused = () =>
       new RunnelError("QueryInvalid", "COPY to or from stdin can't run in a script.");
     const statement: Statement = new Statement({
       ...input,
+      text: marked(input.text, mark),
       types: { getTypeParser: (type) => types.get(type) ?? asText },
       callback(error, results) {
         if (!error) return statement.copies ? reject(refused()) : resolve([results].flat());
         // Only the server's own errors come before it is ready. It hangs up after some of them.
         if (!("severity" in error)) return reject(error);
+        // As in the script's own SQL.
+        if ("position" in error && error.position)
+          error.position = String(Number(error.position) - mark.length);
         const settle = () => {
           connection.off("readyForQuery", settle).off("end", settle);
           reject(statement.copies ? refused() : error);
@@ -96,7 +110,8 @@ export const knownTypes = (): Types =>
   ]);
 
 /** Learns the types in these results that nobody asked about yet, and converts their values. */
-export async function convert(client: Client, results: readonly Result[], types: Types) {
+export async function convert(client: Client, results: readonly Result[], context: Context) {
+  const { types } = context;
   const found = results.flatMap(({ fields }) => fields).map(({ dataTypeID }) => dataTypeID);
   const unknown = [...new Set(found)].filter((type) => !types.has(type));
   if (!unknown.length) return;
@@ -108,7 +123,7 @@ export async function convert(client: Client, results: readonly Result[], types:
     columnID: 0,
   }));
   const question = { text: TYPE_STEPS, values: typeParameters(fields), rowMode: "array" as const };
-  const [answer] = await send(client, question, types);
+  const [answer] = await send(client, question, context);
   const steps = (answer?.rows[0]?.[0] ?? []) as Step[];
   for (const [index, { convert }] of columns(fields, steps, native).entries())
     types.set(unknown[index] as number, careful(convert));

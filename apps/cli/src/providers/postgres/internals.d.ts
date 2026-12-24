@@ -6,7 +6,6 @@ declare module "pg/lib/client.js" {
     readonly connection: Connection;
     readonly processID: number;
     readonly secretKey: number;
-    readonly connectionParameters: { application_name: string };
     enableChannelBinding: boolean;
     readonly saslSession: { mechanism: string } | null | undefined;
   }
