@@ -30,5 +30,5 @@ export function fit(
     if (bytes > LIMITS.resultBytes) return { rows: kept, truncated: "bytes" };
     kept.push(row);
   }
-  return { rows: kept, truncated: cut && "bytes" };
+  return { rows: kept, truncated: cut && (kept.length === limit ? "rows" : "bytes") };
 }

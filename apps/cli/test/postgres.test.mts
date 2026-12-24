@@ -163,20 +163,40 @@ test("a result has limits, and the database is never asked for much more", async
   assert.deepEqual([large.rows.length, large.truncated], [5, "bytes"]);
   assert.equal(large.fetches.length, 1);
   rows = [["x".repeat(17 * 1024 * 1024)]];
-  await h.error("ResultTooLarge", "query", "x");
+  assert.match(await h.error("ResultTooLarge", "query", "x"), /write may already have happened/);
+
+  columns = [column("doc", 3802)];
+  rows = [["[".repeat(5000) + "]".repeat(5000)]];
+  assert.match(await h.error("ResultInvalid", "query", "x"), /write may already have happened/);
+  // It isn't JSON, so this only works while nobody tries to read it.
+  const giant = ["[".repeat(14 * 1024 * 1024)];
+  for (const [before, limit, truncated] of [
+    [0, "100", "bytes"],
+    [2, "100", "bytes"],
+    [2, "2", "rows"],
+  ] as const) {
+    rows = [...Array.from({ length: before }, () => ["1"]), giant, ["1"]];
+    const cut = await h.ok("query", "x", "--limit", limit);
+    assert.deepEqual([cut.rows.length, cut.truncated], [before, truncated]);
+  }
+  columns = [column("n", 25)];
   rows = numbered(1);
   await h.ok("query", "x");
 });
 
 test("statements without rows say how many they changed, if the database does", async (t) => {
   const h = await fixture(t, {
-    query: (sql) => ({ tag: sql === "update" ? "UPDATE 2" : "CREATE TABLE" }),
+    query: (sql) => ({ tag: sql, notices: sql === "DO" ? 2000 : 0 }),
   });
   await h.add(h.pg.uri());
-  const { env, connection, db, ...changed } = await h.ok("query", "update");
+  const { env, connection, db, ...changed } = await h.ok("query", "UPDATE 2");
   assert.deepEqual([env, connection, db], ["work", "app", "shop"]);
   assert.deepEqual(changed, { columns: [], rows: [], truncated: false, affected: 2 });
-  assert(!("affected" in (await h.ok("query", "create"))));
+  assert.equal((await h.ok("query", "INSERT 0 12")).affected, 12);
+  for (const tag of ["CREATE TABLE", "SELECT 2", "FETCH 1"])
+    assert(!("affected" in (await h.ok("query", tag))));
+  // 20 MB of notices are no part of the result.
+  assert.deepEqual((await h.ok("query", "DO")).rows, []);
 });
 
 test("the database explains rejected SQL, and never with a part of the connection string", async (t) => {

@@ -1,4 +1,4 @@
-import { RunnelError } from "../../protocol.ts";
+import { ERRORS, RunnelError } from "../../protocol.ts";
 
 export type Leaks = (text: string) => boolean;
 
@@ -16,6 +16,10 @@ export function leaksAny(...secrets: (string | undefined)[]): Leaks {
     return [...forms].some((form) => lower.includes(form));
   };
 }
+
+/** By the time a result turns out to be unusable, its statement may have written something. */
+export const unusable = (code: "ResultTooLarge" | "ResultInvalid") =>
+  new RunnelError(code, `${ERRORS[code]} A write may already have happened.`);
 
 type Said = {
   message: string;

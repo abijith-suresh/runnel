@@ -137,7 +137,7 @@ export type Rows = {
   rows: ReadonlyArray<readonly Json[]>;
   /** The limit that cut the result short, or false when it is complete. */
   truncated: false | "rows" | "bytes";
-  /** How many rows a statement changed. Absent when it returns rows or the database doesn't say. */
+  /** How many rows an insert, update, delete or merge changed. Absent when it returns rows. */
   affected?: number;
 };
 

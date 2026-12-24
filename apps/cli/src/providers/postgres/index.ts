@@ -8,6 +8,7 @@ import {
   type Tables,
 } from "../../protocol.ts";
 import type { Provider, SqlClient } from "../provider.ts";
+import { unusable } from "../sql/errors.ts";
 import { fit, parameters } from "../sql/rows.ts";
 import { connect } from "./client.ts";
 import { failure } from "./errors.ts";
@@ -128,7 +129,7 @@ function open(uri: string): SqlClient {
               ...fit(converted, limit, cut),
             };
           } catch {
-            throw new RunnelError("ResultInvalid");
+            throw unusable("ResultInvalid");
           }
         });
       } catch (error) {

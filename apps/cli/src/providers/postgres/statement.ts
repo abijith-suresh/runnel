@@ -1,16 +1,22 @@
 import type { Connection, FieldDef, Submittable } from "pg";
 import type Client from "pg/lib/client.js";
 import { LIMITS, RunnelError } from "../../protocol.ts";
+import { unusable } from "../sql/errors.ts";
 
 /** Rows to ask for at a time. One more than the default limit needs a single round trip. */
 const BATCH = LIMITS.defaultDocuments + 1;
-/** Enough to fill a result, whatever the text shrinks to once it is converted. */
+/**
+ * Enough to fill a result, whatever the text shrinks to once it is converted. No row above it is
+ * converted either, because a large one takes seconds in which the server does nothing else.
+ */
 const KEPT_BYTES = 2 * LIMITS.resultBytes;
 /** As large as a MongoDB document gets. The driver holds a whole row before it hands it over. */
 const ROW_BYTES = 16 * 1024 * 1024;
 
 export type Row = readonly (string | null)[];
 type Values = (string | null)[];
+/** The tag of a statement that changes rows. Others count the rows they read. */
+const CHANGED = /^(?:INSERT \d+|UPDATE|DELETE|MERGE) (\d+)$/;
 
 /**
  * One statement for `client.query`, whose own promise and `pg-cursor` both lose something: this one
@@ -22,7 +28,7 @@ class Statement implements Submittable {
   fields: FieldDef[] = [];
   readonly rows: Row[] = [];
   affected: number | undefined;
-  /** Rows were left out because the ones before them already fill a result. */
+  /** Rows were left out, because one is too large or the ones before it already fill a result. */
   cut = false;
   readonly #settled = Promise.withResolvers<void>();
   readonly done = this.#settled.promise;
@@ -54,12 +60,17 @@ class Statement implements Submittable {
       refuse(new RunnelError("QueryInvalid", "COPY to or from stdin can't run here."));
     const count = (chunk: Buffer) => {
       this.#waiting += chunk.length;
-      if (this.#waiting > ROW_BYTES) refuse(new RunnelError("ResultTooLarge"));
+      if (this.#waiting > ROW_BYTES) refuse(unusable("ResultTooLarge"));
+    };
+    const notice = () => {
+      this.#waiting = 0;
     };
     connection.once("copyInResponse", copy).once("copyOutResponse", copy);
+    connection.on("notice", notice);
     stream.on("data", count);
     this.#release = () => {
       connection.off("copyInResponse", copy).off("copyOutResponse", copy);
+      connection.off("notice", notice);
       stream.off("data", count);
     };
     connection.parse({ name: "", text: this.#sql, types: [] }, true);
@@ -90,12 +101,11 @@ class Statement implements Submittable {
   handleDataRow({ fields }: { fields: Row }) {
     this.#seen++;
     this.#waiting = 0;
-    if (this.#bytes > KEPT_BYTES) {
-      this.cut = true;
-      return;
-    }
-    this.rows.push(fields);
-    for (const text of fields) this.#bytes += text === null ? 4 : Buffer.byteLength(text);
+    let bytes = 0;
+    for (const text of fields) bytes += text === null ? 4 : Buffer.byteLength(text);
+    this.cut ||= this.#bytes > KEPT_BYTES || bytes > KEPT_BYTES;
+    if (!this.cut) this.rows.push(fields);
+    this.#bytes += bytes;
   }
   handlePortalSuspended(connection: Connection) {
     if (this.#synced) return;
@@ -104,7 +114,7 @@ class Statement implements Submittable {
     this.#sync(connection);
   }
   handleCommandComplete({ text }: { text: string }, connection: Connection) {
-    const count = /\d+$/.exec(text)?.[0];
+    const count = CHANGED.exec(text)?.[1];
     if (count !== undefined) this.affected = Number(count);
     this.#sync(connection);
   }
