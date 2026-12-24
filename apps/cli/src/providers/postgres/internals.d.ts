@@ -14,9 +14,11 @@ declare module "pg/lib/crypto/cert-signatures.js" {
   export function signatureAlgorithmHashFromCertificate(certificate: Buffer): string;
 }
 declare module "pg/lib/connection.js" {
+  import type { Duplex } from "node:stream";
   import { Connection as Base } from "pg";
   export default class Connection extends Base {
     connect(port: number | string, host?: string): void;
+    attachListeners(stream: Duplex): void;
     requestSsl(): void;
     cancel(processID: number, secretKey: number): void;
   }

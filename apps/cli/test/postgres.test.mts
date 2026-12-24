@@ -556,6 +556,16 @@ test("a login isn't started over, even without channel_binding=require", async (
   }
 });
 
+test("a login that Runnel doesn't know ends nothing but itself", async (t) => {
+  const h = await fixture(t);
+  const { pid } = await h.ok("server", "status");
+  const pg = await postgres(t, { login: asking([7]) });
+  const { error } = await h.add(pg.uri());
+  assert.equal(error.code, "AuthenticationFailed");
+  assert.match(error.message, /Kerberos/);
+  assert.equal((await h.ok("server", "status")).pid, pid);
+});
+
 test("a certificate that can't be bound to costs neither the login nor TLS", async (t) => {
   const h = await fixture(t);
   for (const algorithm of ["RSA with SHA-256", "RSA-PSS", "Ed25519"] as const) {

@@ -17,6 +17,27 @@ from (values ('DateStyle', 'ISO', '^ISO'), ('IntervalStyle', 'postgres', '^postg
   ('extra_float_digits', '3', '^[123]$')) as wanted(name, value, same)
 where pg_catalog.current_setting(name) !~ same`;
 
+/**
+ * The driver throws at a message that it doesn't know, such as a request for a Kerberos login. That
+ * happens while a socket delivers data, where nobody else could catch it, and would end this process.
+ */
+function contain(connection: Connection) {
+  const attach = connection.attachListeners;
+  connection.attachListeners = (stream) => {
+    attach.call(connection, stream);
+    const [read] = stream.listeners("data").slice(-1);
+    if (!read) return;
+    stream.off("data", read as () => void);
+    stream.on("data", (chunk) => {
+      try {
+        read(chunk);
+      } catch (error) {
+        stream.destroy(error as Error);
+      }
+    });
+  };
+}
+
 /** Another try with or without TLS can't help when the server is sure, or when there is none. */
 function final(error: { code?: string; syscall?: string; message?: string }) {
   return (
@@ -43,6 +64,7 @@ export async function connect(config: Config, database: string, signal: AbortSig
       connectionTimeoutMillis: 10000,
       keepAlive: true,
     });
+    contain(client.connection);
     // Without a listener, a lost connection would end this process.
     client.on("error", () => {});
     const login = watchLogin(client, config.channelBinding === "require");
@@ -92,6 +114,7 @@ export async function end(client: Client) {
 /** Asks the server to stop what the client is running, over a connection of its own. */
 function cancel({ host, port, ssl, processID, secretKey }: Client) {
   const connection = new Connection({ ssl });
+  contain(connection);
   const send = () => connection.cancel(processID, secretKey);
   connection.on("error", () => {});
   connection.once("connect", () => (ssl ? connection.requestSsl() : send()));

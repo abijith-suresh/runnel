@@ -39,6 +39,11 @@ export function connectFailure(
   if (code === "28P01" || /^SASL|authentication failed/.test(message))
     return new RunnelError("AuthenticationFailed");
   if (code.startsWith("53")) return full();
+  if (/authenticationOk message type/.test(message))
+    return new RunnelError(
+      "AuthenticationFailed",
+      "The database asks for a kind of login that Runnel doesn't have, such as Kerberos."
+    );
   if (/support SSL/.test(message))
     return new RunnelError(
       "DatabaseUnavailable",
