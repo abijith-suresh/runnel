@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -274,6 +274,50 @@ for (const runs of [true, "queued"] as const)
     await closed;
     await until(async () => (await h.ok("history")).entries[0].error === "Cancelled");
   });
+
+test("nobody waits for a client that a cancelled command left behind", async (t) => {
+  const release = Promise.withResolvers<void>();
+  const h = await fixture(t, {
+    query: (sql) => (sql === "long" ? { until: release.promise } : { runs: "queued" }),
+  });
+  await h.add(h.pg.uri());
+  let running = once(h.pg.events, "running");
+  const long = h.start(["query", "long"], "");
+  await running;
+  running = once(h.pg.events, "running");
+  const cancelled = once(h.pg.events, "cancel");
+  const order: string[] = [];
+  const { child, done } = h.start(["query", "queued"], "");
+  const [client] = await running;
+  h.pg.events.on("close", (id) => id === client && order.push("closed"));
+  child.kill("SIGINT");
+  await cancelled;
+  release.resolve();
+  await long.done;
+  order.push("answered");
+  await done;
+  // The cancelled one gets half a second to stop before its connection closes.
+  await until(() => order.length === 2);
+  assert.deepEqual(order, ["answered", "closed"]);
+});
+
+test("stopping waits until a running statement has ended in the database", async (t) => {
+  const h = await fixture(t, { query: () => ({ runs: "queued" }) });
+  await h.add(h.pg.uri());
+  const running = once(h.pg.events, "running");
+  const { done } = h.start(["query", "x"], "");
+  const [client] = await running;
+  const cancelled = once(h.pg.events, "cancel");
+  const closed = new Promise<number>((resolve) =>
+    h.pg.events.on("close", (id) => id === client && resolve(Date.now()))
+  );
+  await h.ok("server", "stop");
+  assert.deepEqual(await cancelled, [client]);
+  // A process that just exits drops the connection at once.
+  const { mtimeMs } = statSync(h.file("history.jsonl"));
+  assert((await closed) - mtimeMs > 300);
+  await done;
+});
 
 test("without a database in the string, the user's own is found, and postgres is the last choice", async (t) => {
   const own = await fixture(t, { databases: ["agent", "postgres"], closed: ["postgres"] });
