@@ -125,10 +125,16 @@ function cancel({ host, port, ssl, processID, secretKey }: Client) {
 }
 
 /**
- * Ends a client and what it is running. A PgBouncer that has no server free yet ignores the cancel
- * request and would run the statement later, unless the client is gone by then.
+ * Ends a client and what it is running. A request that overtakes its statement has no effect, so
+ * there is a second one. A PgBouncer that has no server free yet ignores both and would run the
+ * statement later, unless the client is gone by then.
  */
 export async function stop(client: Client, settled: Promise<unknown>) {
-  await Promise.race([settled, cancel(client).then(() => delay(500))]);
+  let running = true;
+  const ended = settled.then(() => {
+    running = false;
+  });
+  for (let i = 0; i < 2 && running; i++)
+    await Promise.race([ended, cancel(client).then(() => delay(250))]);
   await end(client);
 }

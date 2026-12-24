@@ -102,7 +102,7 @@ function open(uri: string): SqlClient {
       const values = parameters(params);
       try {
         return await pool(db).use(signal, true, async (client) => {
-          const { fields, rows, affected, cut } = await execute(client, sql, values, limit);
+          const { fields, rows, affected, cut } = await execute(client, sql, values, limit, signal);
           if (client.getTransactionStatus() !== "I")
             throw new RunnelError(
               "QueryInvalid",

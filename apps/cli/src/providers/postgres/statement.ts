@@ -42,6 +42,7 @@ class Statement implements Submittable {
   readonly #sql: string;
   readonly #values: readonly Json[];
   readonly #limit: number;
+  readonly #signal: AbortSignal | undefined;
   #seen = 0;
   #bytes = 0;
   /** Since the last row. */
@@ -52,10 +53,11 @@ class Statement implements Submittable {
   #steps: Step[] = [];
   #release = () => {};
 
-  constructor(sql: string, values: readonly Json[], limit: number) {
+  constructor(sql: string, values: readonly Json[], limit: number, signal?: AbortSignal) {
     this.#sql = sql;
     this.#values = values;
     this.#limit = limit;
+    this.#signal = signal;
     this.done.catch(() => {});
   }
 
@@ -92,7 +94,18 @@ class Statement implements Submittable {
     connection.describe({ type: "S" }, true);
     connection.flush();
   }
+  /**
+   * Between two round trips the database has nothing to cancel. Without the rest it undoes what the
+   * statement did so far.
+   */
+  #aborted({ stream }: Connection) {
+    if (!this.#signal?.aborted) return false;
+    this.#fail(this.#signal.reason);
+    stream.destroy();
+    return true;
+  }
   #described(connection: Connection, types: number[]) {
+    if (this.#aborted(connection)) return;
     if (!types.some(isOwnType)) return this.#run(connection, types);
     this.#asking = types;
     connection.parse({ name: "", text: TYPE_STEPS, types: [] }, true);
@@ -145,12 +158,13 @@ class Statement implements Submittable {
     this.#bytes += bytes;
   }
   handlePortalSuspended(connection: Connection) {
-    if (this.#synced) return;
+    if (this.#synced || this.#aborted(connection)) return;
     if (this.#bytes <= KEPT_BYTES) return this.#fetch(connection);
     this.cut = true;
     this.#sync(connection);
   }
   handleCommandComplete({ text }: { text: string }, connection: Connection) {
+    if (!this.#synced && this.#aborted(connection)) return;
     if (this.#asking) {
       const types = jsonTypes(this.#asking, this.#steps);
       this.#asking = undefined;
@@ -179,8 +193,14 @@ class Statement implements Submittable {
 }
 
 /** Runs one statement and returns up to one row more than `limit`, all as the database's text. */
-export async function execute(client: Client, sql: string, values: readonly Json[], limit: number) {
-  const statement = client.query(new Statement(sql, values, limit));
+export async function execute(
+  client: Client,
+  sql: string,
+  values: readonly Json[],
+  limit: number,
+  signal?: AbortSignal
+) {
+  const statement = client.query(new Statement(sql, values, limit, signal));
   await statement.done;
   return statement;
 }

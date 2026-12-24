@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ERRORS, type RunnelError } from "../src/protocol.ts";
 import { readUri } from "../src/providers/postgres/uri.ts";
+import { TYPE_STEPS } from "../src/providers/postgres/values.ts";
 import { parseExact } from "../src/shared/json.ts";
 import { harness, until } from "./harness.mts";
 import { mongod } from "./mongod.mts";
@@ -327,6 +328,58 @@ for (const runs of [true, "queued"] as const)
     await closed;
     await until(async () => (await h.ok("history")).entries[0].error === "Cancelled");
   });
+
+for (const [when, type, thinks, batches] of [
+  ["Runnel asks for a parameter's type", 1016, "insert", 0],
+  ["Runnel asks what is behind the type", 20003, TYPE_STEPS, 0],
+  ["Runnel fetches the rows", 0, undefined, 1],
+] as const)
+  test(`Ctrl+C while ${when} keeps the statement from going on`, async (t) => {
+    const release = Promise.withResolvers<void>();
+    const rows = Array.from({ length: 500 }, () => ["1"]);
+    const h = await fixture(t, {
+      types: () => [type],
+      thinks: (sql) => (sql === thinks ? release.promise : undefined),
+      query: () => ({
+        columns: [column("n", 25)],
+        rows,
+        ...(batches ? { until: release.promise } : {}),
+      }),
+    });
+    await h.add(h.pg.uri());
+    const running = once(h.pg.events, "running");
+    const cancelled = once(h.pg.events, "cancel");
+    const params = batches ? "[]" : '[["ok"]]';
+    const { child, done } = h.start(["query", "insert", "--params", params, "--limit", "500"], "");
+    const [client] = await running;
+    const closed = new Promise<void>((resolve) =>
+      h.pg.events.on("close", (id) => id === client && resolve())
+    );
+    child.kill("SIGINT");
+    await Promise.all([done, cancelled]);
+    // The answer was on its way when the request to cancel came, so nothing was cancelled.
+    release.resolve();
+    await closed;
+    // Without the rest of the messages, the database undoes what it did.
+    assert.equal(h.pg.fetches.filter((limit) => limit > 2).length, batches);
+    assert.equal(h.pg.asked().length, batches);
+  });
+
+test("a request to cancel that comes before its statement is repeated", async (t) => {
+  const h = await fixture(t, { query: () => ({ runs: true, deaf: 1 }) });
+  await h.add(h.pg.uri());
+  const running = once(h.pg.events, "running");
+  const { child, done } = h.start(["query", "x"], "");
+  const [client] = await running;
+  const closed = new Promise<void>((resolve) =>
+    h.pg.events.on("close", (id) => id === client && resolve())
+  );
+  let requests = 0;
+  h.pg.events.on("cancel", () => requests++);
+  child.kill("SIGINT");
+  await Promise.all([done, closed]);
+  assert.equal(requests, 2);
+});
 
 test("nobody waits for a client that a cancelled command left behind", async (t) => {
   const release = Promise.withResolvers<void>();

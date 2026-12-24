@@ -1,6 +1,7 @@
 import { EventEmitter, once } from "node:events";
 import { createServer, type Socket } from "node:net";
 import type { TestContext } from "node:test";
+import { TLSSocket } from "node:tls";
 import { DATABASES, TABLE, TABLES } from "../src/providers/postgres/schema.ts";
 import { type Step, TYPE_STEPS } from "../src/providers/postgres/values.ts";
 
@@ -18,8 +19,19 @@ export type Answer = {
   runs?: true | "queued";
   /** Runs until this settles. */
   until?: Promise<unknown> | undefined;
+  /** How many cancel requests come too early to have an effect. */
+  deaf?: number;
   /** How many notices of 10 kB come first. */
   notices?: number;
+};
+type Login = {
+  /** Sends authentication requests at once, each with its code and what follows. */
+  ask(...requests: [code: number, text?: string][]): void;
+  /** What the client answers next. Never settles when it says nothing more. */
+  heard(): Promise<string>;
+  /** Lets the client in. */
+  welcome(): void;
+  fail(error: Failure): void;
 };
 type Options = {
   databases?: string[];
@@ -28,6 +40,12 @@ type Options = {
   password?: string;
   /** What it says to anyone who connects. */
   refuses?: Failure;
+  /** Makes it offer TLS. */
+  tls?: { key: string; cert: string };
+  /** Replaces the login, for a server that has its own idea of one. */
+  login?: (server: Login) => Promise<void>;
+  /** Delays an answer about types, of a statement's parameters or with Runnel's own SQL. */
+  thinks?: (sql: string) => Promise<unknown> | undefined;
   tables?: unknown;
   describe?: (table: string) => unknown;
   /** The types of a statement's parameters. */
@@ -101,6 +119,7 @@ export async function postgres(t: TestContext, options: Options = {}) {
   const running = new Map<number, () => void>();
   let clients = 0;
   let encryptionRequests = 0;
+  let encrypted = 0;
   let passwords = 0;
   let described = 0;
 
@@ -113,11 +132,13 @@ export async function postgres(t: TestContext, options: Options = {}) {
         ? (found as Answer)
         : json(found);
     }
-    if (sql === TYPE_STEPS) return json(steps(String(params[0])));
+    if (sql === TYPE_STEPS)
+      return { ...json(steps(String(params[0]))), until: options.thinks?.(sql) };
     return options.query?.(sql, params) ?? { columns: [{ name: "n", type: 23 }], rows: [["1"]] };
   }
 
-  function serve(socket: Socket) {
+  function serve(raw: Socket) {
+    let socket = raw;
     const client = ++clients;
     let db = "";
     let input = Buffer.alloc(0);
@@ -130,6 +151,7 @@ export async function postgres(t: TestContext, options: Options = {}) {
     let sent = 0;
     /** Like the real one, it reads nothing more while a statement runs. */
     let busy = false;
+    let listening = (_said: string) => {};
     const ready = () => frame("Z", Buffer.from(transaction));
     const fail = (error: Failure) => {
       failed = true;
@@ -140,7 +162,12 @@ export async function postgres(t: TestContext, options: Options = {}) {
       const code = body.readInt32BE(0);
       if (code === 80877103) {
         encryptionRequests++;
-        return socket.write("N");
+        if (!options.tls) return raw.write("N");
+        raw.write("S");
+        raw.off("data", receive);
+        socket = new TLSSocket(raw, { isServer: true, ...options.tls });
+        socket.on("error", () => raw.destroy());
+        return socket.on("data", receive);
       }
       if (code === 80877102) {
         const pid = body.readInt32BE(4);
@@ -152,9 +179,22 @@ export async function postgres(t: TestContext, options: Options = {}) {
       const settings: Record<string, string> = {};
       for (let i = 0; words[i]; i += 2) settings[words[i] ?? ""] = words[i + 1] ?? "";
       startups.push(settings);
+      if (socket !== raw) encrypted++;
       ({ database: db = "" } = settings);
       started = true;
       if (options.refuses) return socket.end(errorFrame(options.refuses));
+      if (options.login)
+        return void options.login({
+          ask: (...requests) =>
+            socket.write(
+              Buffer.concat(
+                requests.map(([code, said = ""]) => frame("R", int32(code), Buffer.from(said)))
+              )
+            ),
+          heard: () => new Promise((resolve) => (listening = resolve)),
+          welcome: enter,
+          fail: (error) => socket.end(errorFrame(error)),
+        });
       if (options.password === undefined) enter();
       else socket.write(frame("R", int32(3)));
     }
@@ -173,16 +213,19 @@ export async function postgres(t: TestContext, options: Options = {}) {
         ])
       );
     }
-    function execute(limit: number) {
+    function hold(wait: Promise<unknown>, then: () => unknown) {
+      busy = true;
+      events.emit("running", client);
+      void wait.then(() => {
+        then();
+        proceed();
+      });
+    }
+    function execute(limit: number): unknown {
       const { columns, rows = [], tag, error, copy, runs, until, notices = 0 } = current;
       if (until) {
         current = { ...current, until: undefined };
-        busy = true;
-        events.emit("running", client);
-        return void until.then(() => {
-          execute(limit);
-          proceed();
-        });
+        return hold(until, () => execute(limit));
       }
       fetches.push(limit);
       for (let i = 0; i < notices; i++) socket.write(notice);
@@ -191,8 +234,10 @@ export async function postgres(t: TestContext, options: Options = {}) {
       if (runs) {
         busy = true;
         events.emit("running", client);
+        let { deaf = 0 } = current;
         if (runs === true)
           running.set(client, () => {
+            if (deaf-- > 0) return;
             fail({ code: "57014", message: "canceling statement" });
             proceed();
           });
@@ -229,6 +274,7 @@ export async function postgres(t: TestContext, options: Options = {}) {
       if (failed) return;
       if (type === "p") {
         passwords++;
+        if (options.login) return listening(body.toString("latin1"));
         return enter(body.toString("utf8", 0, body.length - 1));
       }
       if (type === "P") {
@@ -260,9 +306,12 @@ export async function postgres(t: TestContext, options: Options = {}) {
         if (body.toString("latin1", 0, 1) === "S") {
           described++;
           const types = options.types?.(sql) ?? [];
-          return socket.write(
-            Buffer.concat([frame("t", int16(types.length), ...types.map(int32)), frame("n")])
-          );
+          const said = Buffer.concat([
+            frame("t", int16(types.length), ...types.map(int32)),
+            frame("n"),
+          ]);
+          const thought = options.thinks?.(sql);
+          return thought ? hold(thought, () => socket.write(said)) : socket.write(said);
         }
         const { columns } = current;
         if (!columns) return socket.write(frame("n"));
@@ -299,11 +348,12 @@ export async function postgres(t: TestContext, options: Options = {}) {
         else startup(body);
       }
     }
-    socket.on("data", (chunk) => {
+    function receive(chunk: Buffer) {
       input = Buffer.concat([input, chunk]);
       if (!busy) proceed();
-    });
-    socket.once("close", () => {
+    }
+    raw.on("data", receive);
+    raw.once("close", () => {
       running.delete(client);
       events.emit("close", client);
     });
@@ -336,7 +386,9 @@ export async function postgres(t: TestContext, options: Options = {}) {
     fetches,
     events,
     encryptionRequests: () => encryptionRequests,
-    /** How often a client sent a password. */
+    /** How many startups came over TLS. */
+    encrypted: () => encrypted,
+    /** How often a client answered a login. */
     passwords: () => passwords,
     /** How often a client asked for a statement's parameters. */
     described: () => described,
