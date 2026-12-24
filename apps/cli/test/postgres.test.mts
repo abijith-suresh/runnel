@@ -52,6 +52,8 @@ test("names from tables go into describe and query, and every value arrives exac
         column("texts", 1009),
         column("at", 1184),
         column("other", 99999),
+        column("null", 3802),
+        column("word", 3802),
       ],
       rows: [
         [
@@ -66,6 +68,8 @@ test("names from tables go into describe and query, and every value arrives exac
           '{"a, \\"b\\"",NULL,"NULL"}',
           "2026-01-02 03:04:05.123456+00",
           "(1,2)",
+          "null",
+          '"null"',
         ],
       ],
     }),
@@ -82,11 +86,11 @@ test("names from tables go into describe and query, and every value arrives exac
     '"9007199254740993","1.50",0.1,1e+300,"NaN",true',
     '{"n":12345678901234567890,"p":1.50,"s":"é"}',
     '["9007199254740993",null],["a, \\"b\\"",null,"NULL"]',
-    '"2026-01-02 03:04:05.123456+00","(1,2)"',
+    '"2026-01-02 03:04:05.123456+00","(1,2)",null,"null"',
   ];
   const { stdout } = await h.run("query", `select * from ${name}`);
   assert(stdout.includes(`"rows":[[${values.join(",")}]],"truncated":false`), stdout);
-  assert.deepEqual(JSON.parse(stdout).data.columns.at(-2), {
+  assert.deepEqual(JSON.parse(stdout).data.columns.at(-4), {
     name: "at",
     type: "timestamp with time zone",
   });
@@ -97,6 +101,7 @@ test("names from tables go into describe and query, and every value arrives exac
   const saved = readFileSync(output, "utf8");
   assert.deepEqual([rows, bytes], [1, Buffer.byteLength(saved)]);
   assert(saved.includes('"doc":{"n":12345678901234567890,"p":1.50,"s":"é"}'));
+  assert(saved.includes('"null":null,"word":"null"}'));
 });
 
 test("parameters reach the database as they were written", async (t) => {
@@ -118,6 +123,34 @@ test("parameters reach the database as they were written", async (t) => {
     assert.deepEqual([code, stdout], [1, ""]);
     assert.match(stderr, /sql|Unknown option/);
   }
+});
+
+test("an array is written for the type of its parameter", async (t) => {
+  const h = await fixture(t, {
+    types: (sql) => (sql.match(/\d+/g) ?? []).map(Number),
+    query: () => ({ tag: "INSERT 0 1" }),
+  });
+  await h.add(h.pg.uri());
+  const sent = async (type: number, value: string) => {
+    const { affected } = await h.ok("query", `insert ${type}`, "--params", `[${value}]`);
+    assert.equal(affected, 1);
+    const [last] = h.pg.asked().slice(-1);
+    assert.equal(last?.sql, `insert ${type}`);
+    return last.params[0];
+  };
+  const nested = '[[1.50,"a"],{"b":[]},null]';
+  for (const json of [114, 3802, 20001])
+    for (const value of ["[]", nested]) assert.equal(await sent(json, value), value);
+  for (const array of [3807, 20002]) {
+    assert.equal(await sent(array, "[]"), "{}");
+    assert.equal(await sent(array, nested), '{"[1.50,\\"a\\"]","{\\"b\\":[]}",NULL}');
+  }
+  for (const array of [1009, 1016, 20003])
+    assert.equal(await sent(array, '["1",null]'), '{"1",NULL}');
+  // Asking for the type takes a round trip, so only an array may cost one.
+  const before = h.pg.described();
+  await h.ok("query", "insert 3802", "--params", '[{"a":[]}]');
+  assert.equal(h.pg.described(), before);
 });
 
 test("a result has limits, and the database is never asked for much more", async (t) => {

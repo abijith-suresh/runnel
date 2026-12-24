@@ -99,7 +99,7 @@ function open(uri: string): SqlClient {
       );
     },
     async query(db, { sql, params, limit = LIMITS.defaultDocuments }, signal) {
-      const values = parameters(params).map(prepareValue);
+      const values = parameters(params);
       try {
         return await pool(db).use(signal, true, async (client) => {
           const { fields, rows, affected, cut } = await execute(client, sql, values, limit);
@@ -119,9 +119,10 @@ function open(uri: string): SqlClient {
           const typed = columns(fields, steps ?? []);
           const converted = (function* () {
             for (const row of rows)
-              yield row.map(
-                (text, i): Json => (text === null ? null : (typed[i]?.convert(text) ?? text))
-              );
+              yield typed.map(({ convert }, i): Json => {
+                const text = row[i] ?? null;
+                return text === null ? null : convert(text);
+              });
           })();
           try {
             return {

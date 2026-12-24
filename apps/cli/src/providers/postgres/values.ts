@@ -1,4 +1,5 @@
 import type { FieldDef } from "pg";
+import { prepareValue } from "pg/lib/utils.js";
 import { parse as parseArray } from "postgres-array";
 import type { Json } from "../../protocol.ts";
 import { parseExact } from "../../shared/json.ts";
@@ -64,12 +65,41 @@ join walk w on w.root = c.sent
 join pg_catalog.pg_type t on t.oid = w.oid
 left join pg_catalog.pg_type e on e.oid = t.typelem`;
 
-export const typeParameters = (fields: readonly FieldDef[]) => [
-  fields.map((field) => field.dataTypeID),
-  fields.map((field) => field.dataTypeModifier),
-  fields.map((field) => field.tableID),
-  fields.map((field) => field.columnID),
-];
+export const typeParameters = (
+  fields: readonly Pick<FieldDef, "dataTypeID" | "dataTypeModifier" | "tableID" | "columnID">[]
+) =>
+  [
+    fields.map((field) => field.dataTypeID),
+    fields.map((field) => field.dataTypeModifier),
+    fields.map((field) => field.tableID),
+    fields.map((field) => field.columnID),
+  ].map(prepareValue);
+
+const JSON_TYPES: unknown[] = [114, 3802];
+const JSON_ARRAYS: unknown[] = [199, 3807];
+/** Postgres numbers its own types below this, and none of those hides JSON behind another name. */
+export const isOwnType = (type: number) => type >= 16384;
+/** Replaces the types that are JSON, or an array of it, under a name of the user's own. */
+export const jsonTypes = (types: readonly number[], steps: readonly Step[]) =>
+  types.map((type, index) => {
+    const [first, element] = steps
+      .filter(({ column, kind }) => column === index + 1 && kind !== "domain")
+      .map(({ oid }) => oid);
+    return JSON_TYPES.includes(element) ? 3807 : (first ?? type);
+  });
+
+/**
+ * What to send for a parameter. An array is one JSON value for a JSON type, and an array with one
+ * JSON value for each item for an array of JSON. Null is always SQL's.
+ */
+export function parameter(value: Json, type: number | undefined) {
+  if (Array.isArray(value)) {
+    if (JSON_TYPES.includes(type)) return JSON.stringify(value);
+    if (JSON_ARRAYS.includes(type))
+      return prepareValue(value.map((item) => (item === null ? null : JSON.stringify(item))));
+  }
+  return prepareValue(value);
+}
 
 function converter([step, ...rest]: readonly Step[]): Convert {
   if (step?.kind === "domain") return converter(rest);
