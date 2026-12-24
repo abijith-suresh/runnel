@@ -12,7 +12,10 @@ import type {
 
 /** A database type. The server loads one only when a connection needs it. */
 export interface Provider {
-  /** Checks the syntax offline and returns the host list, never a user, password or option. */
+  /**
+   * Checks the syntax offline and returns the host list, never a user, password or option. The
+   * catalog refuses `@`, `/`, `?` and whitespace in it, so that no credential can land there.
+   */
   hosts(uri: string): string;
   /** Does no I/O. The first operation connects. */
   open(uri: string): ProviderClient;
