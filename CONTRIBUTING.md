@@ -63,7 +63,9 @@ limits, parameters, and the check that keeps the connection string out of the
 database's own messages. Everything a driver or a dialect needs stays in the
 provider's folder.
 `test/providers.test.mts` shows the whole of it with a second provider that only
-exists in that test's build.
+exists in that test's build. Then check it against the real database: add a
+`check:<name>` script, which uses `scripts/containers.mjs` for its images and
+cleanup, and add the name to the `database` matrix in `ci.yml`.
 
 - **One server per catalog.** The server holds an exclusive SQLite lock in
   `<home>/server/lock` for its lifetime. The operating system frees it on a crash,
@@ -103,11 +105,12 @@ dependency because it is native; everything else is bundled.
 | `npm run page-check -w @runnel/site` | After a site build: loads it in Chromium, fails on off-site requests, overflow or clipped commands, writes screenshots |
 | `npm run screenshots -w @runnel/site` | Drives the built UI with synthetic data and refreshes the site's UI screenshots (WebP) |
 | `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry. Stopping it midway can leave that entry in your keyring |
-| `npm run check:mongodb` | Optional check against an authenticated MongoDB in rootless Podman |
-| `npm run check:postgres` | Optional check against Postgres, PgBouncer and CockroachDB in rootless Podman. Takes about half a minute and needs `openssl` |
+| `npm run check:mongodb` | Check against an authenticated MongoDB in rootless Podman. CI runs it on every PR |
+| `npm run check:postgres` | Check against Postgres, PgBouncer and CockroachDB in rootless Podman. CI runs it on every PR. Takes about half a minute once the images are here, and needs `openssl` |
 
 Before opening a PR, run `verify` and `pack:check`, and `test:e2e` when the UI or
-the site changes. `verify` needs no database or credentials and never publishes or
+the site changes. CI also checks every database for real, so run its `check:` script
+when you change a provider. `verify` needs no database or credentials and never publishes or
 installs anything globally. Locally, `verify`, `test`, `pack:check` and `test:e2e` take
 turns across worktrees; set `RUNNEL_NO_TEST_LOCK=1` to skip that. Keep
 credentials, real URIs, returned documents, catalogs and histories out of the
@@ -145,6 +148,8 @@ release commit. It runs this repository's root scripts on every PR:
   and the npm that ships with it.
 - `ci / changeset` fails a PR that changes the published CLI without a changeset.
 - `ci / dependency-review` checks dependency changes.
+- `database (mongodb)` and `database (postgres)` are this repository's own jobs. Each
+  runs its `check:` script with the runner's rootless Podman.
 
 `gate` fails unless all of them succeeded. Add a check to one of these scripts. A
 job that belongs only to this repository goes in `ci.yml` and in the gate's `needs`.
@@ -270,15 +275,19 @@ Adding a connection needs native credential storage (see the
 Set an absolute `RUNNEL_HOME` for an isolated catalog; each one gets its own
 server.
 
-`npm run check:mongodb` starts its own MongoDB in rootless Podman
-(`docker.io/mongodb/mongodb-community-server:8.0-ubuntu2204`) and checks permitted
+`npm run check:mongodb` starts its own MongoDB in rootless Podman and checks permitted
 and denied access, exact integers, a replaced connection string, a transaction and
 a cancelled query. It uses the stand-in credential store and removes its container.
 
 `npm run check:postgres` does the same for Postgres 17 with and without TLS,
 Postgres 11, PgBouncer in transaction mode and CockroachDB, in one pod. It covers
 exploring, exact values, permissions, cancelling, and `sslmode` and `channel_binding`
-against `psql` itself. The image versions are in `scripts/postgres-servers.mjs`.
+against `psql` itself, which runs in one of the containers.
+
+The image versions are pinned in `scripts/check-mongodb.mjs` and
+`scripts/postgres-servers.mjs`. The first run downloads them from Docker Hub, trying
+each download up to three times; checks are never retried. Containers are removed
+also when a check fails or you stop it, and the images stay for the next run.
 
 ## Documentation
 
