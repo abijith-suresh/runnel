@@ -12,10 +12,13 @@ import {
   LIMITS,
   type Databases as Names,
   type OperationName,
+  providerInfo,
   RunnelError,
   type Settings,
   type Target,
 } from "../protocol.ts";
+import { unsupported } from "../providers/index.ts";
+import type { DocumentOperations, ProviderClient } from "../providers/provider.ts";
 import { version } from "../shared/runtime.ts";
 import {
   asRunnelError,
@@ -141,12 +144,13 @@ export function makeOperations(
   function resolve(
     catalog: Catalog,
     input: Target,
-    named?: (names: ConnectionName) => void
+    accept?: (chosen: ReturnType<typeof chooseConnection>) => void
   ): Effect.Effect<ScriptTarget, RunnelError> {
     return Effect.gen(function* () {
-      const { env, connection, item } = yield* attempt(() => chooseConnection(catalog, input));
-      named?.({ env, connection });
-      let db = yield* attempt(() => storedDatabase(item.knownDatabases, input.db));
+      const chosen = yield* attempt(() => chooseConnection(catalog, input));
+      yield* attempt(() => accept?.(chosen));
+      const { env, connection, item } = chosen;
+      let db = yield* attempt(() => storedDatabase(item, input.db));
       if (db === undefined) {
         const names = yield* load({ env, connection }, item).pipe(
           Effect.map((reply) => reply.data),
@@ -156,7 +160,7 @@ export function makeOperations(
           )
         );
         if (names) Object.assign(item, seen(names));
-        db = yield* attempt(() => chooseDatabase(names, input.db));
+        db = yield* attempt(() => chooseDatabase(item.provider, names, input.db));
       }
       return { env, connection, db, provider: item.provider, secretRef: item.secretRef };
     });
@@ -209,15 +213,43 @@ export function makeOperations(
     operation: OperationName,
     terminal: boolean,
     input: Target,
-    run: (target: ScriptTarget, catalog: Catalog) => Effect.Effect<T, RunnelError>
+    run: (target: ScriptTarget, catalog: Catalog) => Effect.Effect<T, RunnelError>,
+    kind?: "document"
   ) {
     return record(operation, terminal, (catalog, named) =>
       Effect.gen(function* () {
-        const target = yield* resolve(catalog, input, named);
+        const target = yield* resolve(catalog, input, ({ env, connection, item }) => {
+          named({ env, connection });
+          // Say so before asking for a database that would not help.
+          const info = providerInfo(item.provider);
+          if (kind && info && info.kind !== kind) throw unsupported(info, operation);
+        });
         const { env, connection, db } = target;
         const result = yield* run(target, catalog).pipe(interruptOnStop);
         return data({ env, connection, db, ...result });
       })
+    );
+  }
+  function documents<T>(
+    operation: OperationName,
+    terminal: boolean,
+    input: Target,
+    run: (
+      client: ProviderClient & DocumentOperations,
+      db: string,
+      signal: AbortSignal
+    ) => Promise<T>
+  ) {
+    return query(
+      operation,
+      terminal,
+      input,
+      (t) =>
+        // The provider's kind promises these.
+        db.use(t, (client, signal) =>
+          run(client as ProviderClient & DocumentOperations, t.db, signal)
+        ),
+      "document"
     );
   }
 
@@ -360,8 +392,8 @@ export function makeOperations(
       input: S.Struct(target),
       browser: true,
       run: (input, terminal) =>
-        query("collections", terminal, input, (t) =>
-          db.use(t, (client, signal) => client.collections(t.db, signal))
+        documents("collections", terminal, input, (client, db, signal) =>
+          client.collections(db, signal)
         ),
     },
     describe: {
@@ -383,12 +415,10 @@ export function makeOperations(
       input: S.Struct({ ...target, collection, filter: text }),
       browser: true,
       run: (input, terminal) =>
-        query("count", terminal, input, (t) =>
-          db.use(t, async (client, signal) => ({
-            collection: input.collection,
-            count: await client.count(t.db, input, signal),
-          }))
-        ),
+        documents("count", terminal, input, async (client, db, signal) => ({
+          collection: input.collection,
+          count: await client.count(db, input, signal),
+        })),
     },
     find: {
       input: S.Struct({
@@ -403,32 +433,20 @@ export function makeOperations(
       }),
       browser: true,
       run: (input, terminal) =>
-        query("find", terminal, input, (t) =>
-          db.use(t, async (client, signal) => {
-            const { collection, format = "ejson" } = input;
-            return {
-              collection,
-              format,
-              ...(await client.find(t.db, { ...input, format }, signal)),
-            };
-          })
-        ),
+        documents("find", terminal, input, async (client, db, signal) => {
+          const { collection, format = "ejson" } = input;
+          return { collection, format, ...(await client.find(db, { ...input, format }, signal)) };
+        }),
     },
     aggregate: {
       input: S.Struct({ ...target, collection, format, limit, pipeline: S.String }),
       browser: false,
       run: (input, terminal) =>
-        query("aggregate", terminal, input, (t) =>
-          db.use(t, async (client, signal) => {
-            if (!client.aggregate) throw new RunnelError("OperationUnsupported");
-            const { collection, format = "ejson" } = input;
-            return {
-              collection,
-              format,
-              ...(await client.aggregate(t.db, { ...input, format }, signal)),
-            };
-          })
-        ),
+        documents("aggregate", terminal, input, async (client, db, signal) => {
+          const { collection, format = "ejson" } = input;
+          const found = await client.aggregate(db, { ...input, format }, signal);
+          return { collection, format, ...found };
+        }),
     },
     run: {
       input: S.Struct({

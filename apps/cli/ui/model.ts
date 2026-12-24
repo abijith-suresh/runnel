@@ -1,5 +1,12 @@
 import { createSignal, onCleanup } from "solid-js";
-import { ERRORS, type Failure, type Reply, type Settings } from "../src/protocol.ts";
+import {
+  databaseChoices,
+  ERRORS,
+  type Failure,
+  PROVIDERS,
+  type Reply,
+  type Settings,
+} from "../src/protocol.ts";
 import { type Connection, call, environments } from "./api";
 
 export function findConnection(env?: string, conn?: string) {
@@ -60,9 +67,8 @@ export async function check(env: string, connection: Connection, which: "new" | 
   setFailures(({ [id]: _, ...others }) => (reply.ok ? others : { ...others, [id]: reply.error }));
 }
 
-const systemDatabases = new Set(["admin", "config", "local"]);
 export const userDatabases = (connection?: Connection) =>
-  (connection?.databases ?? []).filter((name) => !systemDatabases.has(name));
+  connection ? databaseChoices(connection.provider, connection.databases ?? []) : [];
 
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const reserved = new Set(["__proto__", "constructor", "prototype"]);
@@ -84,9 +90,10 @@ const HOST = /^(?:\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::\d{1,5})?$/i;
 export function inspectConnectionString(raw: string): { suggested?: string; error?: string } {
   const value = raw.trim();
   if (!value) return { error: "Paste a connection string." };
-  const [, hosts, rest] = /^mongodb(?:\+srv)?:\/\/(?:[^@/?#]*@)?([^/?#]+)(.*)/i.exec(value) ?? [];
+  const known = PROVIDERS.some(({ connectionString }) => connectionString.test(value));
+  const [, hosts, rest] = /^[^:/]+:\/\/(?:[^@/?#]*@)?([^/?#]+)(.*)/.exec(value) ?? [];
   const host = hosts?.split(",")[0];
-  if (!host) return { error: ERRORS.ConnectionInvalid };
+  if (!known || !host) return { error: ERRORS.ConnectionInvalid };
   if (!HOST.test(host) || rest?.includes("@")) return {};
   const first = host.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
   const label = first.split(".")[0]?.toLowerCase() ?? "";

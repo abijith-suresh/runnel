@@ -216,7 +216,7 @@ test("handles, driver errors, process arguments, environment and IPC contain no 
   const key = Object.keys(JSON.parse(readFileSync(vault, "utf8")))[0] as string;
   const credential = f.uri.replace("://", "://fixture-user:fixture-password@");
   writeFileSync(vault, JSON.stringify({ [key]: credential }));
-  const entry = join(f.pkg, "dist", "mongodb-script.js");
+  const entry = join(f.pkg, "dist", "script.js");
   const traffic = f.file("ipc");
   writeFileSync(
     entry,

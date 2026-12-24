@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { ERRORS } from "../src/protocol.ts";
 import { harness, until } from "./harness.mts";
 import { mongod } from "./mongod.mts";
 
@@ -250,6 +251,9 @@ test("an address that cannot be saved is refused before anything is stored", asy
   const { api } = await h.pair();
   const reply = await api("connection add", { ...input, uri: "mongodb://localhost " });
   assert.equal(reply.error.code, "ConnectionInvalid");
+  const unknown = await api("connection add", { ...input, uri: `other://user:${secret}@host` });
+  const { ConnectionInvalid: message } = ERRORS;
+  assert.deepEqual(unknown, { ok: false, error: { code: "ConnectionInvalid", message } });
   assert(!existsSync(h.file("keyring.json")));
   assert.deepEqual(await h.ok("connection", "list"), { environments: [] });
   // A pasted connection string must not come back as a collection name.

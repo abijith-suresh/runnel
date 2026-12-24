@@ -7,12 +7,14 @@ import {
   type ErrorCode,
   type Format,
   type Json,
+  providerInfo,
   type Resolved,
   RunnelError,
   type Target,
 } from "../protocol.ts";
+import { providers, unsupported } from "../providers/index.ts";
 import type { ProviderClient } from "../providers/provider.ts";
-import { type Databases, provider } from "./databases.ts";
+import type { Databases } from "./databases.ts";
 
 export type ScriptTarget = Resolved & { provider: string; secretRef: string };
 type Input = {
@@ -35,15 +37,15 @@ export type ToScript =
   | { type: "stop" };
 export type FromScript =
   | { type: "connect"; id: number; target: Target }
-  | { type: "session"; secretRef: string; id: string }
+  | { type: "session"; provider: string; secretRef: string; id: string }
   | { type: "result"; value: Json }
   | { type: "error"; code: ErrorCode };
 
 function execute(databases: Databases, input: Input, resolve: Resolve, deadline: number | null) {
   return Effect.gen(function* () {
-    const driver = yield* provider(input.target.provider);
-    const entry = driver.script;
-    if (!entry) return yield* Effect.fail(new RunnelError("OperationUnsupported"));
+    const info = providerInfo(input.target.provider);
+    if (!info) return yield* Effect.fail(new RunnelError("ProviderUnsupported"));
+    if (!providers[info.id].script) return yield* Effect.fail(unsupported(info, "run"));
 
     const scope = yield* Effect.scope;
     const sessions = new Map<string, { client: Promise<ProviderClient>; ids: string[] }>();
@@ -51,7 +53,7 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
     let result: Effect.Effect<Json, RunnelError> = Effect.fail(new RunnelError("ScriptFailed"));
     const child = yield* Effect.try({
       try: () =>
-        fork(entry, [String(process.pid)], {
+        fork(new URL("./script.js", import.meta.url), [String(process.pid)], {
           cwd: input.cwd,
           stdio: ["ignore", "ignore", "ignore", "ipc"],
           execArgv: [],
@@ -71,13 +73,13 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
     child.on("message", (message: FromScript) => {
       switch (message.type) {
         case "session": {
-          const { secretRef, id } = message;
+          const { provider, secretRef, id } = message;
           let held = sessions.get(secretRef);
           if (!held) {
             // Borrow now. The connection may be removed before the script ends.
             const client = Effect.runPromise(
               databases
-                .borrow({ provider: driver.name, secretRef })
+                .borrow({ provider, secretRef })
                 .pipe(Effect.provideService(Scope.Scope, scope))
             );
             client.catch(() => {});
