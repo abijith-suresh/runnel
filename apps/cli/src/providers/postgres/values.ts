@@ -1,0 +1,90 @@
+import type { FieldDef } from "pg";
+import { parse as parseArray } from "postgres-array";
+import type { Json } from "../../protocol.ts";
+import { parseExact } from "../../shared/json.ts";
+
+type Convert = (text: string) => Json;
+
+// An integer this small is exact, and so is an object ID.
+const integer: Convert = Number;
+// NaN and the infinities stay text, because JSON has none.
+const float: Convert = (text) => (/^-?\d/.test(text) ? parseExact(text) : text);
+/** By the type's object ID. Any other type keeps the database's text. */
+const converters: Record<number, Convert> = {
+  16: (text) => text === "t",
+  21: integer,
+  23: integer,
+  26: integer,
+  700: float,
+  701: float,
+  114: parseExact,
+  3802: parseExact,
+};
+
+/**
+ * One step from a column's type down to the type its text is converted by: a domain leads to its
+ * base type and an array to its element.
+ */
+export type Step = {
+  /** Counts from 1. */
+  column: number;
+  /** As the schema declares it. */
+  name: string;
+  oid: number;
+  kind: "domain" | "array" | "plain";
+  delimiter: string;
+};
+/**
+ * The steps for every column, in order. The server only reports a domain's base type, so its name
+ * comes from the table. A type such as `point` has elements without being an array.
+ */
+export const TYPE_STEPS = `
+with recursive columns as (
+  select f.n, coalesce(a.atttypid, f.type) as declared, coalesce(a.atttypmod, f.mod) as mod,
+    f.type as sent
+  from unnest($1::oid[], $2::int4[], $3::oid[], $4::int2[])
+    with ordinality as f(type, mod, relation, number, n)
+  left join pg_catalog.pg_attribute a on a.attrelid = f.relation and a.attnum = f.number
+), walk(root, oid, depth) as (
+  select distinct sent, sent, 0 from columns
+  union all
+  select w.root, case when t.typtype = 'd' then t.typbasetype else t.typelem end, w.depth + 1
+  from walk w
+  join pg_catalog.pg_type t on t.oid = w.oid
+  left join pg_catalog.pg_type e on e.oid = t.typelem
+  where w.depth < 32 and (t.typtype = 'd' or e.typarray = t.oid)
+)
+select json_agg(json_build_object(
+  'column', c.n, 'name', pg_catalog.format_type(c.declared, c.mod), 'oid', w.oid::int8,
+  'delimiter', t.typdelim::text,
+  'kind', case when t.typtype = 'd' then 'domain' when e.typarray = t.oid then 'array' else 'plain' end
+) order by c.n, w.depth)
+from columns c
+join walk w on w.root = c.sent
+join pg_catalog.pg_type t on t.oid = w.oid
+left join pg_catalog.pg_type e on e.oid = t.typelem`;
+
+export const typeParameters = (fields: readonly FieldDef[]) => [
+  fields.map((field) => field.dataTypeID),
+  fields.map((field) => field.dataTypeModifier),
+  fields.map((field) => field.tableID),
+  fields.map((field) => field.columnID),
+];
+
+function converter([step, ...rest]: readonly Step[]): Convert {
+  if (step?.kind === "domain") return converter(rest);
+  // Only `box` separates its elements with something else, and the parser doesn't know it.
+  if (step?.kind === "array" && rest.at(-1)?.delimiter === ",") {
+    const element = converter(rest);
+    return (text) => parseArray(text, element);
+  }
+  return (step && converters[step.oid]) ?? ((text) => text);
+}
+
+/** A name, a type and a conversion for each column. */
+export function columns(fields: readonly FieldDef[], steps: readonly Step[]) {
+  return fields.map(({ name }, index) => {
+    const own = steps.filter(({ column }) => column === index + 1);
+    return { name, type: own[0]?.name ?? "unknown", convert: converter(own) };
+  });
+}

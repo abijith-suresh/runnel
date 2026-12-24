@@ -11,7 +11,16 @@ export const second: Provider = {
   hosts: (uri) => /Server=([^;]+)/.exec(uri)?.[1] ?? "",
   open: () => ({
     databases: async () => ({ databases, truncated: false }),
-    describe: async (db) => ({ metadata: { db }, indexes: [], truncated: false }),
+    tables: async () => ({ tables: [], truncated: false }),
+    describe: async (db: string) => ({
+      table: db,
+      type: "table",
+      columns: [],
+      primaryKey: [],
+      foreignKeys: [],
+      indexes: [],
+    }),
+    query: async () => ({ columns: [], rows: [], truncated: false }),
     endSessions: async (ids) => appendFileSync(join(RUNNEL_HOME, "ended"), `${ids.join()}\n`),
     close: async () => {},
   }),

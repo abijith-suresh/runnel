@@ -6,6 +6,7 @@ import * as S from "effect/Schema";
 import {
   type ConnectionName,
   type Data,
+  type Described,
   type Failure,
   type Input,
   type Json,
@@ -19,7 +20,7 @@ import {
   type Target,
 } from "../protocol.ts";
 import { unsupported } from "../providers/index.ts";
-import type { DocumentOperations, ProviderClient } from "../providers/provider.ts";
+import type { DocumentClient, SqlClient } from "../providers/provider.ts";
 import { version } from "../shared/runtime.ts";
 import {
   asRunnelError,
@@ -61,7 +62,8 @@ const decodeTarget = (input: unknown) =>
   S.decodeUnknownEffect(S.Struct(target))(input).pipe(
     Effect.mapError(() => new RunnelError("InputInvalid"))
   );
-const collection = S.String.check(S.isPattern(/^[^\0]{1,1024}$/), notConnectionString);
+/** Of a collection or a table. */
+const source = S.String.check(S.isPattern(/^[^\0]{1,1024}$/), notConnectionString);
 const format = S.optionalKey(S.Literals(["ejson", "json"]));
 const limit = S.optionalKey(integer([1, LIMITS.documents]));
 const text = S.optionalKey(S.String);
@@ -222,41 +224,37 @@ export function makeOperations(
     terminal: boolean,
     input: Target,
     run: (target: ScriptTarget, catalog: Catalog) => Effect.Effect<T, RunnelError>,
-    kind?: "document"
+    accept?: (provider: ProviderInfo) => void
   ) {
     return record(operation, terminal, (catalog, named) =>
       Effect.gen(function* () {
-        const target = yield* resolve(catalog, input, named, (provider) => {
-          if (kind && provider.kind !== kind) throw unsupported(provider, operation);
-        });
+        const target = yield* resolve(catalog, input, named, accept);
         const { env, connection, db } = target;
         const result = yield* run(target, catalog).pipe(interruptOnStop);
         return data({ env, connection, db, ...result });
       })
     );
   }
-  function documents<T>(
-    operation: OperationName,
-    terminal: boolean,
-    input: Target,
-    run: (
-      client: ProviderClient & DocumentOperations,
-      db: string,
-      signal: AbortSignal
-    ) => Promise<T>
-  ) {
-    return query(
-      operation,
-      terminal,
-      input,
-      (t) =>
-        // The provider's kind promises these.
-        db.use(t, (client, signal) =>
-          run(client as ProviderClient & DocumentOperations, t.db, signal)
-        ),
-      "document"
-    );
+  /** A command that only one kind of provider has. The kind promises what its client can do. */
+  function only<Client extends DocumentClient | SqlClient>(kind: ProviderInfo["kind"]) {
+    return <T>(
+      operation: OperationName,
+      terminal: boolean,
+      input: Target,
+      run: (client: Client, db: string, signal: AbortSignal) => Promise<T>
+    ) =>
+      query(
+        operation,
+        terminal,
+        input,
+        (t) => db.use(t, (client, signal) => run(client as Client, t.db, signal)),
+        (provider) => {
+          if (provider.kind !== kind) throw unsupported(provider, operation);
+        }
+      );
   }
+  const documents = only<DocumentClient>("document");
+  const tables = only<SqlClient>("sql");
 
   const operations: { [K in OperationName]: Operation<K> } = {
     "connection list": {
@@ -401,23 +399,47 @@ export function makeOperations(
           client.collections(db, signal)
         ),
     },
-    describe: {
-      input: S.Struct({ ...target, collection, format }),
+    tables: {
+      input: S.Struct(target),
       browser: false,
       run: (input, terminal) =>
-        query("describe", terminal, input, (t) =>
-          db.use(t, async (client, signal) => {
-            const { collection, format = "ejson" } = input;
-            return {
-              collection,
-              format,
-              ...(await client.describe(t.db, { collection, format }, signal)),
-            };
-          })
-        ),
+        tables("tables", terminal, input, (client, db, signal) => client.tables(db, signal)),
+    },
+    describe: {
+      input: S.Struct({ ...target, name: source, format }),
+      browser: false,
+      run: (input, terminal) => {
+        const { name, format } = input;
+        return query(
+          "describe",
+          terminal,
+          input,
+          (t) =>
+            db.use<Described>(t, async (client, signal) => {
+              if (providerInfo(t.provider)?.kind === "sql")
+                return (client as SqlClient).describe(t.db, name, signal);
+              const collection = { collection: name, format: format ?? "ejson" };
+              const found = await (client as DocumentClient).describe(t.db, collection, signal);
+              return { ...collection, ...found };
+            }),
+          (provider) => {
+            if (format && provider.kind === "sql")
+              throw new RunnelError(
+                "InputInvalid",
+                `--format is for document databases. Leave it out for ${provider.name}.`
+              );
+          }
+        );
+      },
+    },
+    query: {
+      input: S.Struct({ ...target, sql: S.String.check(S.isNonEmpty()), params: text, limit }),
+      browser: false,
+      run: (input, terminal) =>
+        tables("query", terminal, input, (client, db, signal) => client.query(db, input, signal)),
     },
     count: {
-      input: S.Struct({ ...target, collection, filter: text }),
+      input: S.Struct({ ...target, collection: source, filter: text }),
       browser: true,
       run: (input, terminal) =>
         documents("count", terminal, input, async (client, db, signal) => ({
@@ -428,7 +450,7 @@ export function makeOperations(
     find: {
       input: S.Struct({
         ...target,
-        collection,
+        collection: source,
         format,
         limit,
         skip: S.optionalKey(integer([0, LIMITS.skip])),
@@ -444,7 +466,7 @@ export function makeOperations(
         }),
     },
     aggregate: {
-      input: S.Struct({ ...target, collection, format, limit, pipeline: S.String }),
+      input: S.Struct({ ...target, collection: source, format, limit, pipeline: S.String }),
       browser: false,
       run: (input, terminal) =>
         documents("aggregate", terminal, input, async (client, db, signal) => {

@@ -1,0 +1,75 @@
+import type { DatabaseError } from "pg";
+import { RunnelError } from "../../protocol.ts";
+import { type Leaks, rejected } from "../sql/errors.ts";
+
+/** A `DatabaseError` is what the server says. Everything else comes from the driver or the socket. */
+type Failure = Partial<DatabaseError> & Error;
+
+const full = () =>
+  new RunnelError("DatabaseUnavailable", "The database has no free connection. Try again shortly.");
+
+/** What kept us from connecting. None of it is the database's own text, which can name the user. */
+export function connectFailure(error: unknown): RunnelError {
+  if (error instanceof RunnelError) return error;
+  const { code = "", message = "" } = error as Failure;
+  if (code === "3D000" || /no such database/.test(message))
+    return new RunnelError("DatabaseNotFound");
+  if (code === "42501")
+    return new RunnelError(
+      "PermissionDenied",
+      "The database user does not have permission to connect to this database."
+    );
+  if (code === "28000")
+    return new RunnelError(
+      "AuthenticationFailed",
+      "The database refused this login. It can limit which users, addresses and encryption it accepts."
+    );
+  // PgBouncer says 08P01 for a wrong password, and the driver has no code for a missing one.
+  if (code === "28P01" || /^SASL|authentication failed/.test(message))
+    return new RunnelError("AuthenticationFailed");
+  if (code.startsWith("53")) return full();
+  if (/support SSL/.test(message))
+    return new RunnelError(
+      "DatabaseUnavailable",
+      "The database doesn't offer the encrypted connection that sslmode asks for."
+    );
+  if (/CERT|UNABLE_TO/.test(code))
+    return new RunnelError(
+      "DatabaseUnavailable",
+      "The database's certificate doesn't pass the check that sslmode asks for."
+    );
+  return new RunnelError("DatabaseUnavailable");
+}
+
+/** What went wrong with a statement. */
+export function failure(error: unknown, sql: string, leaks: Leaks): RunnelError {
+  if (error instanceof RunnelError) return error;
+  const { code = "", severity, message, detail, hint, position } = error as Failure;
+  if (!severity || /^(08(?!P01)|57P)/.test(code)) return new RunnelError("DatabaseUnavailable");
+  if (code === "42501") return new RunnelError("PermissionDenied");
+  if (code === "25006")
+    return new RunnelError("PermissionDenied", "The database only allows reading here.");
+  if (code === "57014") return new RunnelError("DatabaseTimedOut");
+  if (code === "3D000") return new RunnelError("DatabaseNotFound");
+  if (code.startsWith("40"))
+    return new RunnelError(
+      "DatabaseFailed",
+      "The statement clashed with someone else's and was undone. Run it again."
+    );
+  if (code === "53300") return full();
+  // XXUUU is how CockroachDB says that it doesn't have something.
+  if (/^(53|58|XX(?!UUU))/.test(code)) return new RunnelError("DatabaseFailed");
+  const constraint = code.startsWith("23");
+  return rejected(
+    constraint ? "ConstraintViolated" : "QueryInvalid",
+    {
+      message,
+      hint,
+      position: Number(position) || undefined,
+      sql,
+      // Elsewhere the detail can hold a whole row. For these it is about the SQL and the schema.
+      detail: /^(0A|2B|42)/.test(code) ? detail : undefined,
+    },
+    leaks
+  );
+}

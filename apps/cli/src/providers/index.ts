@@ -15,19 +15,22 @@ export const providers: Record<
     client: async () => (await import("./mongodb/index.ts")).mongodb,
     script: async () => (await import("./mongodb/script/driver.ts")).startScript,
   },
+  postgres: { client: async () => (await import("./postgres/index.ts")).postgres },
 };
 
-/** The SQL command for what only document databases have. */
-const sqlCommands: Partial<Record<OperationName, string>> = {
+/** What the other kind of database has instead. */
+const counterparts: Partial<Record<OperationName, string>> = {
   collections: "tables",
   find: "query",
   count: "query",
   aggregate: "query",
+  tables: "collections",
+  query: "find",
 };
 
 /** Doesn't say which command it was, because `export` arrives as `find`. */
 export function unsupported({ name }: ProviderInfo, operation: OperationName) {
-  const other = sqlCommands[operation];
+  const other = counterparts[operation];
   return new RunnelError(
     "OperationUnsupported",
     `${name} does not support this command.${other ? ` Use runnel ${other} instead.` : ""}`

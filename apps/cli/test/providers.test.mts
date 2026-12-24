@@ -58,7 +58,7 @@ test("a provider brings its connection strings, system databases and database na
   const { databases } = await h.ok("databases", "-c", "sql");
   assert.equal(databases.length, 4);
   for (const db of databases)
-    assert.equal((await h.ok("describe", "x", "-c", "sql", "-d", db)).metadata.db, db);
+    assert.equal((await h.ok("describe", "x", "-c", "sql", "-d", db)).table, db);
   const choices = await h.error("DatabaseRequired", "describe", "x", "-c", "sql");
   assert.match(choices, /Databases: "Order Items", "a\.b\$c", "é+"\.$/);
   // A pasted connection string must not come back as a name.

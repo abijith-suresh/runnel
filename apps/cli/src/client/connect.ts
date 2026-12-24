@@ -13,6 +13,7 @@ import {
 } from "../protocol.ts";
 import { readText } from "../shared/files.ts";
 import { readFrame } from "../shared/frame.ts";
+import { parseExact } from "../shared/json.ts";
 import { build, readRecord, runtime, serverFile } from "../shared/runtime.ts";
 
 const windows = process.platform === "win32";
@@ -112,7 +113,7 @@ async function exchange(state: ServerRecord, operation: OperationName, input: un
     socket.write(`${frame}\n`);
   });
   try {
-    return await readFrame<Reply<unknown>>(socket);
+    return await readFrame<Reply<unknown>>(socket, operation === "query" ? parseExact : undefined);
   } catch {
     // A write may already have happened, even if no reply bytes came back.
     if (sent) throw new RunnelError("OutcomeUnknown");

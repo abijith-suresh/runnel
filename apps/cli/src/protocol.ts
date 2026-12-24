@@ -10,7 +10,7 @@ export type Document = { readonly [key: string]: Json };
 /** Canonical EJSON keeps every BSON type. Relaxed JSON refuses integers it cannot hold exactly. */
 export type Format = "ejson" | "json";
 
-export type ProviderId = "mongodb";
+export type ProviderId = "mongodb" | "postgres";
 export type ProviderInfo = {
   id: ProviderId;
   /** What people call it. */
@@ -21,6 +21,8 @@ export type ProviderInfo = {
   connectionString: RegExp;
   /** Databases that are only used when someone names them. */
   system: readonly string[];
+  /** The database every server starts with. It is a choice only when there is no other. */
+  initial?: string;
 };
 /** What the server, the terminal and the browser know about a database type without its provider. */
 export const PROVIDERS: readonly ProviderInfo[] = [
@@ -31,6 +33,15 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     connectionString: /^mongodb(?:\+srv)?:\/\//,
     system: ["admin", "config", "local"],
   },
+  {
+    id: "postgres",
+    name: "Postgres",
+    kind: "sql",
+    connectionString: /^postgres(?:ql)?:\/\//,
+    // Amazon RDS, Google Cloud SQL and Azure keep one of their own on every server.
+    system: ["rdsadmin", "cloudsqladmin", "azure_maintenance", "azure_sys"],
+    initial: "postgres",
+  },
 ];
 export const providerInfo = (provider: string) => PROVIDERS.find(({ id }) => id === provider);
 /** The type of database a connection string is for. */
@@ -39,8 +50,10 @@ export const recognize = (text: string) =>
 
 /** The databases to choose from when nobody named one. */
 export function databaseChoices(provider: string, databases: readonly string[]) {
-  const { system = [] } = providerInfo(provider) ?? {};
-  return databases.filter((name) => !system.includes(name));
+  const { system = [], initial } = providerInfo(provider) ?? {};
+  const own = databases.filter((name) => !system.includes(name));
+  const others = own.filter((name) => name !== initial);
+  return others.length ? others : own;
 }
 
 /** A level may be left out when there is exactly one choice for it. */
@@ -80,6 +93,49 @@ export type Description = {
   metadata: Document;
   indexes: readonly Document[];
   truncated: Truncated;
+};
+
+/** Names are written as SQL needs them, so they can go into a query or `describe` as they are. */
+export type Tables = {
+  tables: ReadonlyArray<{ name: string; type: string }>;
+  truncated: boolean;
+};
+export type TableDescription = {
+  table: string;
+  type: string;
+  columns: ReadonlyArray<{
+    name: string;
+    type: string;
+    nullable: boolean;
+    /** An SQL expression, or how the database generates the value. */
+    default: string | null;
+  }>;
+  primaryKey: readonly string[];
+  foreignKeys: ReadonlyArray<{
+    name: string;
+    columns: readonly string[];
+    references: { table: string; columns: readonly string[] };
+  }>;
+  /** Without the primary key's. `where` limits a partial index. */
+  indexes: ReadonlyArray<{
+    name: string;
+    columns: readonly string[];
+    unique: boolean;
+    where?: string;
+    method?: string;
+  }>;
+};
+export type Described = ({ collection: string; format: Format } & Description) | TableDescription;
+/** One statement. `params` is the text of a JSON array. */
+export type Query = { sql: string; params?: string; limit?: number };
+export type Rows = {
+  columns: ReadonlyArray<{ name: string; type: string }>;
+  /** Values JSON can't hold exactly are the database's own text. The column's type decides. */
+  rows: ReadonlyArray<readonly Json[]>;
+  /** The limit that cut the result short, or false when it is complete. */
+  truncated: false | "rows" | "bytes";
+  /** How many rows a statement changed. Absent when it returns rows or the database doesn't say. */
+  affected?: number;
 };
 
 export type Settings = {
@@ -144,9 +200,11 @@ export type Operations = {
   /** Asks the connection and updates its stored list. */
   databases: { input: Omit<Target, "db">; data: ConnectionName & Databases };
   collections: { input: Target; data: Resolved & Collections };
+  tables: { input: Target; data: Resolved & Tables };
+  /** A collection or a table. `format` is for collections. */
   describe: {
-    input: Target & { collection: string; format?: Format };
-    data: Resolved & { collection: string; format: Format } & Description;
+    input: Target & { name: string; format?: Format };
+    data: Resolved & Described;
   };
   find: {
     input: Target & Find;
@@ -160,6 +218,8 @@ export type Operations = {
     input: Target & Aggregate;
     data: Resolved & { collection: string; format: Format } & Documents;
   };
+  /** The reply can hold numbers with more digits than JavaScript keeps. Read it with `parseExact`. */
+  query: { input: Target & Query; data: Resolved & Rows };
   run: {
     /**
      * `path` and `cwd`, the caller's directory, are absolute. `timeoutMs` defaults to the
@@ -204,6 +264,7 @@ export const LIMITS = {
   /** One request or reply on the terminal connection. */
   messageBytes: 1024 * 1024,
   uriBytes: 16 * 1024,
+  /** Documents or rows in one result. */
   documents: 1000,
   defaultDocuments: 100,
   resultBytes: 512 * 1024,
@@ -238,6 +299,7 @@ export const ERRORS = {
   DatabaseRequired: "Choose a database with -d or --db.",
   DatabaseNotFound: "There is no database with that name on this connection.",
   CollectionNotFound: "The collection does not exist.",
+  TableNotFound: "There is no table or view with that name.",
   NameTaken: "That name is already in use.",
 
   CatalogInvalid: "Runnel's catalog.json is damaged or was written by another version of Runnel.",
@@ -261,6 +323,7 @@ export const ERRORS = {
   DatabaseTimedOut: "The database did not answer in time. A write may already have happened.",
   DatabaseFailed: "The database could not complete the operation.",
   QueryInvalid: "The database rejected the query or pipeline. Check its operators and values.",
+  ConstraintViolated: "A constraint in the database refused the write.",
   ResultTooLarge: "The result is larger than 512 KiB. Return less data.",
   ResultInvalid: "The result can't be encoded as JSON or EJSON.",
   ResultInexact: "Use --format ejson to keep this 64-bit integer exact.",

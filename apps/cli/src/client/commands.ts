@@ -12,7 +12,7 @@ import {
 import { version } from "../shared/runtime.ts";
 import { openUi } from "./browser.ts";
 import { call } from "./connect.ts";
-import { exportDocuments } from "./export.ts";
+import { exportDocuments, exportRows } from "./export.ts";
 import { prompt, readInput } from "./input.ts";
 
 export class Usage extends Error {}
@@ -114,11 +114,32 @@ const groups: Record<string, Command[]> = {
       example: "-e work -d sales",
     },
     {
+      name: "tables",
+      options: target,
+      help: "List the tables and views in a database.",
+      example: "-e work -d sales",
+    },
+    {
       name: "describe",
-      operands: collection,
-      options: { ...target, ...format },
-      help: "Show a collection's options and indexes.",
+      operands: { name: "name" },
+      options: { ...target, format: `${format.format}, for a collection` },
+      help: "Show a table's columns and keys, or a collection's indexes.",
       example: "orders",
+    },
+    {
+      name: "query",
+      operands: { sql: "sql" },
+      options: {
+        ...target,
+        "sql-file": "Read the SQL from a file, which may start with a comment",
+        params: "JSON array with a value for $1, $2 and so on",
+        limit: "Row limit (default 100, maximum 1000)",
+        output: "Save the rows to this new file",
+      },
+      help: "Run one SQL statement. It may write data.",
+      example: "'select * from orders where id = $1' --params '[7]'",
+      run: ({ output, ...input }) =>
+        output === undefined ? call("query", input) : exportRows(output, input),
     },
     {
       name: "find",
@@ -321,7 +342,7 @@ function durationText(ms: number) {
 }
 
 const shorts: Record<string, string> = { env: "e", connection: "c", db: "d" };
-const files = new Set(["filter", "projection", "sort", "pipeline", "args"]);
+const files = new Set(["filter", "projection", "sort", "pipeline", "args", "params"]);
 const flags = new Set(["print", "offline"]);
 function help(command: string) {
   const lines: string[] = [];
@@ -350,7 +371,9 @@ function help(command: string) {
           ? ""
           : files.has(key)
             ? ` <json> | --${key}-file <file>`
-            : " <value>";
+            : key.endsWith("-file")
+              ? " <file>"
+              : " <value>";
         row(`  ${short}--${key}${value}`, description);
       }
       if ("topic" in operands) row("  [topic]", topics.join(", "));
@@ -418,11 +441,8 @@ async function parse(command: Command, args: string[], trailing?: string[]) {
   const input: Values = {};
   const { operands = {}, required } = command;
   if (positionals.length > Object.keys(operands).length) throw new Usage("Unexpected argument.");
-  for (const [index, [field, name]] of Object.entries(operands).entries()) {
-    const arg = positionals[index];
-    if (!arg && field !== "topic") throw new Usage(`Missing <${name}> argument.`);
-    if (arg) input[field] = arg;
-  }
+  for (const [index, field] of Object.keys(operands).entries())
+    if (positionals[index]) input[field] = positionals[index];
   const sources = new Map<string, string>();
   for (const token of tokens) {
     if (token.kind !== "option") continue;
@@ -432,7 +452,9 @@ async function parse(command: Command, args: string[], trailing?: string[]) {
     const stem = key.replace(/-file$/, "");
     const field = stem === "timeout" ? "timeoutMs" : stem;
     if (field in input || sources.has(field))
-      throw new Usage(`Supply --${stem} only once, inline or from a file where supported.`);
+      throw new Usage(
+        `Supply ${field in operands ? `<${stem}>` : `--${stem}`} only once, inline or from a file where supported.`
+      );
     if (flags.has(key)) {
       if (raw !== undefined) throw new Usage(`--${key} does not take a value.`);
       input[field] = true;
@@ -443,6 +465,11 @@ async function parse(command: Command, args: string[], trailing?: string[]) {
       else input[field] = value(key, raw);
     }
   }
+  for (const [field, name] of Object.entries(operands))
+    if (!(field in input) && !sources.has(field) && field !== "topic")
+      throw new Usage(
+        `Missing <${name}> argument.${`${field}-file` in options ? ` Or use --${field}-file.` : ""}`
+      );
   if (required && !(required in input) && !sources.has(required))
     throw new Usage(`Supply --${required}${files.has(required) ? ` or --${required}-file` : ""}.`);
   if (trailing) {

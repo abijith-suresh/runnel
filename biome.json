@@ -58,6 +58,8 @@
                       "effect/**",
                       "mongodb",
                       "mongodb/**",
+                      "pg",
+                      "pg/**",
                       "**/providers/**",
                       "**/server/**"
                     ],

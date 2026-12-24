@@ -1,7 +1,10 @@
 import type { Socket } from "node:net";
 import { LIMITS, RunnelError } from "../protocol.ts";
 
-export function readFrame<T>(socket: Socket): Promise<T> {
+export function readFrame<T>(
+  socket: Socket,
+  parse: (text: string) => unknown = JSON.parse
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let length = 0;
@@ -18,7 +21,7 @@ export function readFrame<T>(socket: Socket): Promise<T> {
       socket.off("data", data);
       try {
         resolve(
-          JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)))
+          parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))) as T
         );
       } catch {
         reject(new RunnelError("InputInvalid"));
