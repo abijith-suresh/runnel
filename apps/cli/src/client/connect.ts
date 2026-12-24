@@ -13,7 +13,7 @@ import {
 } from "../protocol.ts";
 import { readText } from "../shared/files.ts";
 import { readFrame } from "../shared/frame.ts";
-import { parseExact } from "../shared/json.ts";
+import { parseExact, parseResult } from "../shared/json.ts";
 import { build, readRecord, runtime, serverFile } from "../shared/runtime.ts";
 
 const windows = process.platform === "win32";
@@ -113,7 +113,9 @@ async function exchange(state: ServerRecord, operation: OperationName, input: un
     socket.write(`${frame}\n`);
   });
   try {
-    return await readFrame<Reply<unknown>>(socket, operation === "query" ? parseExact : undefined);
+    // Only these can hold numbers with more digits than JavaScript keeps.
+    const parse = { query: parseExact, run: parseResult }[operation as string];
+    return await readFrame<Reply<unknown>>(socket, parse);
   } catch {
     // A write may already have happened, even if no reply bytes came back.
     if (sent) throw new RunnelError("OutcomeUnknown");

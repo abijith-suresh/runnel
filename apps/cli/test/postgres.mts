@@ -2,7 +2,13 @@ import { EventEmitter, once } from "node:events";
 import { createServer, type Socket } from "node:net";
 import type { TestContext } from "node:test";
 import { TLSSocket } from "node:tls";
-import { DATABASES, TABLE, TABLES } from "../src/providers/postgres/schema.ts";
+import {
+  BACKEND,
+  DATABASES,
+  END_SESSIONS,
+  TABLE,
+  TABLES,
+} from "../src/providers/postgres/schema.ts";
 import { type Step, TYPE_STEPS } from "../src/providers/postgres/values.ts";
 
 type Failure = { code: string; message: string; [field: string]: string };
@@ -53,11 +59,14 @@ type Options = {
   /** The types of a statement's parameters. */
   types?: (sql: string) => number[];
   query?: (sql: string, params: (string | null)[]) => Answer;
+  /** Acts as a pooler, which has processes of its own and forgets names. */
+  pooler?: true;
 };
 
 /** The types the tests use, by object ID. An array and a domain say what they are of. */
 const TYPES: Record<number, { name: string; kind?: Step["kind"]; of?: number }> = {
   16: { name: "boolean" },
+  17: { name: "bytea" },
   20: { name: "bigint" },
   23: { name: "integer" },
   25: { name: "text" },
@@ -114,6 +123,8 @@ export async function postgres(t: TestContext, options: Options = {}) {
   const startups: Record<string, string>[] = [];
   /** Every statement in order, each with the connection it came over. */
   const statements: { client: number; sql: string; params: (string | null)[] }[] = [];
+  /** What Runnel said about each script that it ended, in the order of END_SESSIONS. */
+  const ended: { client: number; params: (string | null)[] }[] = [];
   /** How many rows each portal was asked for. */
   const fetches: number[] = [];
   const events = new EventEmitter();
@@ -125,8 +136,19 @@ export async function postgres(t: TestContext, options: Options = {}) {
   let passwords = 0;
   let described = 0;
 
-  function answer(sql: string, params: (string | null)[], db: string): Answer {
+  function answer(sql: string, params: (string | null)[], db: string, client: number): Answer {
+    if (sql === END_SESSIONS) {
+      ended.push({ client, params });
+      events.emit("ended", client);
+      return json(null);
+    }
+    if (sql === BACKEND) {
+      const rows = options.pooler ? [] : [[`${params[0]} started`]];
+      return { columns: [{ name: "backend", type: 25 }], rows };
+    }
     if (sql === DATABASES) return json(databases.map((name) => ({ name, current: name === db })));
+    // Runnel's own settings.
+    if (sql.includes("pg_catalog.set_config")) return {};
     if (sql === TABLES) return json(options.tables ?? [{ name: "items", type: "table" }]);
     if (sql === TABLE) {
       const found = options.describe?.(String(params[0])) ?? null;
@@ -151,6 +173,9 @@ export async function postgres(t: TestContext, options: Options = {}) {
     let params: (string | null)[] = [];
     let current: Answer = {};
     let sent = 0;
+    /** A statement without the extended protocol, and what follows it. */
+    let simple = false;
+    let after = () => {};
     /** Like the real one, it reads nothing more while a statement runs. */
     let busy = false;
     let listening = (_said: string) => {};
@@ -209,12 +234,16 @@ export async function postgres(t: TestContext, options: Options = {}) {
         return socket.end(errorFrame({ code: "42501", message: `keep out of "${db}"` }));
       socket.write(Buffer.concat([frame("R", int32(0)), session(), ready()]));
     }
+    function goOn() {
+      if (simple) after();
+      proceed();
+    }
     function hold(wait: Promise<unknown>, then: () => unknown) {
       busy = true;
       events.emit("running", client);
       void wait.then(() => {
         then();
-        proceed();
+        goOn();
       });
     }
     function execute(limit: number): unknown {
@@ -226,7 +255,15 @@ export async function postgres(t: TestContext, options: Options = {}) {
       fetches.push(limit);
       for (let i = 0; i < notices; i++) socket.write(notice);
       if (error) return fail(error);
-      if (copy) return socket.write(frame(copy === "in" ? "G" : "H", Buffer.from([0, 0, 0])));
+      if (copy === "out" && simple)
+        socket.write(
+          Buffer.concat([
+            frame("H", Buffer.from([0, 0, 0])),
+            frame("d", Buffer.from("1\n")),
+            frame("c"),
+          ])
+        );
+      else if (copy) return socket.write(frame(copy === "in" ? "G" : "H", Buffer.from([0, 0, 0])));
       if (runs) {
         busy = true;
         events.emit("running", client);
@@ -235,7 +272,7 @@ export async function postgres(t: TestContext, options: Options = {}) {
           running.set(client, () => {
             if (deaf-- > 0) return;
             fail({ code: "57014", message: "canceling statement" });
-            proceed();
+            goOn();
           });
         return;
       }
@@ -255,17 +292,70 @@ export async function postgres(t: TestContext, options: Options = {}) {
       if (limit && batch.length === limit) socket.write(frame("s"));
       else socket.write(frame("C", text(tag ?? (columns ? `SELECT ${rows.length}` : "DONE"))));
     }
+    function describe({ columns }: Answer) {
+      if (!columns) return socket.write(frame("n"));
+      return socket.write(
+        frame(
+          "T",
+          int16(columns.length),
+          ...columns.flatMap(({ name, type }) => [
+            text(name),
+            int32(0),
+            int16(0),
+            int32(type),
+            int16(-1),
+            int32(-1),
+            int16(0),
+          ])
+        )
+      );
+    }
+    function begins() {
+      if (transaction === "E" && !/^(rollback|commit)/i.test(sql))
+        return fail({ code: "25P02", message: "current transaction is aborted" });
+      if (/^begin/i.test(sql)) transaction = "T";
+      if (/^(rollback|commit|discard)/i.test(sql)) transaction = "I";
+      const name = /^set application_name = '(.*)'/.exec(sql)?.[1];
+      const reset = options.pooler && sql === "discard all" ? "" : undefined;
+      const known = name ?? reset;
+      if (known !== undefined) socket.write(frame("S", text("application_name"), text(known)));
+    }
+    /** The end of a statement, or of several in one message, which only stop at an error. */
+    function finish() {
+      if (current.commitError && !failed) socket.write(errorFrame(current.commitError));
+      if (failed && transaction === "T") transaction = "E";
+      failed = false;
+      current = {};
+      simple = false;
+      socket.write(ready());
+    }
+    function several(rest: string[]): unknown {
+      const [next, ...later] = rest;
+      if (next === undefined || failed) return finish();
+      sql = next;
+      statements.push({ client, sql, params: [] });
+      current = answer(sql, [], db, client);
+      sent = 0;
+      simple = true;
+      after = () => several(later);
+      begins();
+      if (!failed && current.columns) describe(current);
+      if (!failed) execute(0);
+      // A COPY from the client goes on when that says so.
+      if (!busy && (failed || current.copy !== "in")) after();
+    }
     function message(type: string, body: Buffer) {
-      if (type === "S" || type === "Q") {
-        if (type === "Q")
-          statements.push({ client, sql: body.toString("utf8", 0, body.length - 1), params: [] });
-        const said = statements.at(-1)?.sql;
-        if (/^rollback|^discard/i.test(said ?? "")) transaction = "I";
-        if (type === "Q") socket.write(frame("C", text("DONE")));
-        else if (current.commitError && !failed) socket.write(errorFrame(current.commitError));
-        failed = false;
-        current = {};
-        return socket.write(ready());
+      if (type === "Q") {
+        const said = body.toString("utf8", 0, body.length - 1);
+        return several(
+          /^(begin|insert).*;/i.test(said) ? said.split(/;\s*/).filter(Boolean) : [said]
+        );
+      }
+      if (type === "S") return finish();
+      // The client gives up on its COPY.
+      if (type === "f") {
+        fail({ code: "57014", message: "COPY from stdin failed" });
+        return after();
       }
       if (failed) return;
       if (type === "p") {
@@ -293,10 +383,10 @@ export async function postgres(t: TestContext, options: Options = {}) {
           return body.toString("utf8", at - size, at);
         });
         statements.push({ client, sql, params });
-        current = answer(sql, params, db);
+        current = answer(sql, params, db, client);
         sent = 0;
-        if (/^begin/i.test(sql)) transaction = "T";
-        return socket.write(frame("2"));
+        begins();
+        return failed ? undefined : socket.write(frame("2"));
       }
       if (type === "D") {
         if (body.toString("latin1", 0, 1) === "S") {
@@ -309,23 +399,7 @@ export async function postgres(t: TestContext, options: Options = {}) {
           const thought = options.thinks?.(sql);
           return thought ? hold(thought, () => socket.write(said)) : socket.write(said);
         }
-        const { columns } = current;
-        if (!columns) return socket.write(frame("n"));
-        return socket.write(
-          frame(
-            "T",
-            int16(columns.length),
-            ...columns.flatMap(({ name, type }) => [
-              text(name),
-              int32(0),
-              int16(0),
-              int32(type),
-              int16(-1),
-              int32(-1),
-              int16(0),
-            ])
-          )
-        );
+        return describe(current);
       }
       if (type === "E") return execute(body.readInt32BE(body.indexOf(0) + 1));
       if (type === "X") return socket.end();
@@ -379,6 +453,7 @@ export async function postgres(t: TestContext, options: Options = {}) {
       `postgres://agent:${encodeURIComponent(password)}@127.0.0.1:${address.port}${rest}`,
     startups,
     statements,
+    ended,
     fetches,
     events,
     encryptionRequests: () => encryptionRequests,

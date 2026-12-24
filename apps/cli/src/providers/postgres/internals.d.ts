@@ -6,8 +6,30 @@ declare module "pg/lib/client.js" {
     readonly connection: Connection;
     readonly processID: number;
     readonly secretKey: number;
+    readonly connectionParameters: { application_name: string };
     enableChannelBinding: boolean;
     readonly saslSession: { mechanism: string } | null | undefined;
+  }
+}
+declare module "pg/lib/query.js" {
+  import { Query as Base, type FieldDef } from "pg";
+  import type Connection from "pg/lib/connection.js";
+  export type Result = {
+    command: string | null;
+    rowCount: number | null;
+    rows: Record<string | number, unknown>[];
+    fields: FieldDef[];
+  };
+  export default class Query extends Base {
+    constructor(config: {
+      text: string;
+      values: unknown[];
+      rowMode?: "array" | undefined;
+      types: { getTypeParser(type: number): (text: string) => unknown };
+      callback(error: Error | null, results: Result | Result[]): void;
+    });
+    handleCopyInResponse(connection: Connection): void;
+    handleCopyData(): void;
   }
 }
 declare module "pg/lib/crypto/cert-signatures.js" {

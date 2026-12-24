@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { BSON } from "mongodb";
+import { Pool } from "pg";
 import { harness, until } from "../apps/cli/test/harness.mts";
+import { mongodb } from "./mongodb-server.mjs";
 import { servers } from "./postgres-servers.mjs";
 
 const shared = `
@@ -52,10 +55,14 @@ const postgres = `${shared}
 
 const files = mkdtempSync(join(tmpdir(), "runnel-postgres-"));
 let pg;
+const watchers = {};
 test.before(async () => {
   pg = await servers(files, { postgres, old: shared, cockroach: shared });
 });
-test.after(() => rmSync(files, { recursive: true, force: true }));
+test.after(async () => {
+  await Promise.all(Object.values(watchers).map((pool) => pool.end()));
+  rmSync(files, { recursive: true, force: true });
+});
 
 /** A server of Runnel's own, whose every reply is searched for the password. */
 async function setup(t) {
@@ -237,16 +244,26 @@ async function explore({ on, run, file, check }) {
   return typo.message;
 }
 
-/** Statements the database is running now, seen from beside it. */
-const active = async (text) =>
-  Number(
-    await pg.psql(
-      "-U",
-      "postgres",
-      "-c",
-      `select count(*) from pg_stat_activity where state = 'active' and query like '%${text}%' and pid <> pg_backend_pid()`
-    )
+/** Counts statements the database is running now, seen from beside it. */
+async function active(text, server = "plain") {
+  const watcher =
+    server === "cockroach"
+      ? { user: "owner", database: "shop" }
+      : { user: "postgres", database: "postgres" };
+  watchers[server] ??= new Pool({
+    ...watcher,
+    host: "127.0.0.1",
+    port: pg.ports[server],
+    password: pg.password,
+  });
+  const { rows } = await watchers[server].query(
+    server === "cockroach"
+      ? "select from [show cluster statements] where strpos(lower(query), $1) > 0 and query not like '%cluster%'"
+      : "select from pg_stat_activity where state = 'active' and strpos(query, $1) > 0 and pid <> pg_backend_pid()",
+    [text]
   );
+  return rows.length;
+}
 
 /**
  * Puts a slow network in front of a server. What the server says about a statement's one parameter
@@ -289,6 +306,16 @@ async function interrupted(h, started, ...args) {
   const { code, stdout, stderr } = await done;
   h.check(stdout + stderr);
   assert.equal(code, 130);
+}
+
+/** The arguments to run a script on "owner". */
+function script(h, name, body, ...more) {
+  writeFileSync(
+    h.file(name),
+    `import { writeFileSync } from "node:fs";
+    export default async ({ db, connect, args, bson }) => { ${body} }`
+  );
+  return ["run", h.file(name), "-c", "owner", "-d", "shop", ...more];
 }
 
 test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => {
@@ -417,18 +444,7 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
         const h = await setup(t);
         await h.add("owner", h.uri("owner", server));
         const mark = `sleep ${server}`;
-        const running =
-          server === "cockroach"
-            ? async () => {
-                const { rows } = await h
-                  .on("owner")
-                  .ok(
-                    "query",
-                    "select count(*) from [show cluster statements] where query like '%pg_sleep%' and query not like '%cluster%'"
-                  );
-                return Number(rows[0][0]);
-              }
-            : () => active(mark);
+        const running = () => active(mark, server === "bouncer" ? "plain" : server);
         const sleep = (seconds) => `select pg_sleep(${seconds}), '${mark}'`;
         await interrupted(
           h,
@@ -455,6 +471,191 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
         );
       })
     ),
+
+    ...["plain", "old", "bouncer", "cockroach"].map((server) =>
+      t.test(`a script's transactions and values on ${server}`, async (t) => {
+        const h = await setup(t);
+        const target = server === "bouncer" ? "scripts" : "shop";
+        await h.add("owner", h.uri("owner", server, `/${target}`));
+        const table = `kept_${server}`;
+        const run = async (name, body) => {
+          const { ok, data, error } = await h.cli(...script(h, name, body).with(5, target));
+          assert(ok, JSON.stringify(error));
+          return data.value;
+        };
+        const value = await run(
+          "transactions.mjs",
+          `await db.query("create table ${table} (id int8 primary key, doc jsonb, data bytea, at timestamptz)");
+          const client = await db.connect();
+          const insert = "insert into ${table} values ($1, $2, $3, $4)";
+          const at = new Date("2026-01-02T03:04:05.678Z");
+          try {
+            await client.query("begin");
+            await client.query(insert, [9007199254740993n, { n: [1.5] }, Buffer.from([0, 255]), at]);
+            await client.query("commit");
+            await client.query("begin");
+            await client.query(insert, [2, null, null, null]);
+            const inside = (await client.query("select count(*)::int4 as n from ${table}")).rows[0].n;
+            await client.query("rollback");
+            await client.query("begin");
+            await client.query(insert, [3, null, null, null]);
+            const failed = await client.query(insert, [3, null, null, null]).catch((error) => error);
+            const aborted = await client.query("select 1").catch((error) => error);
+            await client.query("rollback");
+            const { rows } = await db.query("select * from ${table}");
+            const { rows: moods } = await db.query("select array['sad'::mood, null] as moods, array['a'] as texts");
+            const typo = await db.query("select id, nmae from ${table}").catch((error) => error);
+            await db.query(insert, [4, null, null, null]);
+            // PgBouncer itself lets a setting reach its other clients.
+            ${server === "bouncer" ? "" : 'await client.query("set search_path to pg_catalog");'}
+            await client.query("begin");
+            await client.query(insert.replace("${table}", "public.${table}"), [5, null, null, null]);
+            client.release();
+            const { rows: ids } = await db.query("select id from ${table} order by id");
+            return { inside, rows, moods, codes: [failed, aborted, typo].map(({ code }) => code), message: typo.message, ids };
+          } catch (error) {
+            return error.message;
+          }`
+        );
+        assert.deepEqual(value, {
+          inside: 2,
+          rows: [
+            {
+              id: "9007199254740993",
+              doc: { n: [1.5] },
+              data: "\\x00ff",
+              at: value.rows?.[0].at,
+            },
+          ],
+          moods: [{ moods: ["sad", null], texts: ["a"] }],
+          codes: ["23505", "25P02", "42703"],
+          message: 'column "nmae" does not exist',
+          ids: [{ id: "4" }, { id: "9007199254740993" }],
+        });
+        assert.match(value.rows[0].at, /^2026-01-02 03:04:05\.678(000)?\+00(:00)?$/);
+        const left = script(h, "typo.mjs", 'await db.query("select nmae")').with(5, target);
+        assert.equal((await h.cli(...left)).error.code, "QueryInvalid");
+      })
+    ),
+
+    ...["plain", "bouncer", "cockroach"].flatMap((server) =>
+      ["blocked", "crashed", "late", "renamed", "midway"].map((how) =>
+        t.test(`what a script left running on ${server} ends: ${how}`, async (t) => {
+          const h = await setup(t);
+          const db = server === "bouncer" ? how : "shop";
+          const add = () => h.add("owner", h.uri("owner", server, `/${db}`));
+          await add();
+          const query = async (sql) => {
+            const { ok, data, error } = await h.cli("query", sql, "-c", "owner", "-d", db);
+            assert(ok, JSON.stringify(error));
+            return data.rows;
+          };
+          const table = `left_${server}_${how}`;
+          await query(`create table ${table} (id int4)`);
+          const args = script(
+            h,
+            "left.mjs",
+            `const client = await db.connect();
+            ${how === "renamed" ? `await client.query("set application_name = 'mine'");` : ""}
+            if (${how === "midway"}) {
+              await client.query("begin");
+              await client.query("insert into ${table} values (2)");
+            }
+            // It commits by itself, whether or not its client is still there.
+            client.query(\`with slept as materialized (select pg_sleep(8))
+              insert into ${table} select 1 from slept\`).catch(() => {});
+            setTimeout(() => {
+              writeFileSync(${JSON.stringify(h.file("ready"))}, "");
+              ${how === "crashed" ? "process.exit(1)" : "while (true) {}"}
+            }, 1000);
+            await new Promise(() => {});`,
+            ...["--timeout", how === "late" ? "5s" : "0"]
+          );
+          const { child, done } = h.start(args.with(5, db), "");
+          const running = () =>
+            active(`insert into ${table} select`, server === "bouncer" ? "plain" : server);
+          await until(() => existsSync(h.file("ready")));
+          const started = Date.now();
+          if (how !== "crashed") assert.equal(await running(), 1);
+          if (how === "blocked") await h.cli("connection", "remove", "owner", "-e", "work");
+          const alone = how === "crashed" || how === "late";
+          if (!alone) child.kill("SIGINT");
+          assert.equal((await done).code, alone ? 1 : 130);
+          await until(async () => (await running()) === 0);
+          // Long enough for it to have finished, had it not ended.
+          await delay(started + 9000 - Date.now());
+          if (how === "blocked") await add();
+          assert.deepEqual(await query(`select id from ${table}`), []);
+          // Nothing holds a lock on it.
+          await query(`drop table ${table}`);
+        })
+      )
+    ),
+
+    t.test("a name that SQL changes meanwhile doesn't hide a script", async (t) => {
+      const h = await setup(t);
+      await h.add("owner", h.uri("owner", "plain"));
+      const mark = "renamed inside";
+      const args = script(
+        h,
+        "inside.mjs",
+        `void db.query("select set_config('application_name', 'mine', false), pg_sleep(60), '${mark}'");
+        setTimeout(() => {
+          writeFileSync(${JSON.stringify(h.file("ready"))}, "");
+          while (true) {}
+        }, 1000);
+        await new Promise(() => {});`
+      );
+      const blocked = async () => existsSync(h.file("ready")) && (await active(mark)) === 1;
+      await interrupted(h, () => until(blocked), ...args);
+      await until(async () => (await active(mark)) === 0);
+    }),
+
+    t.test("one script copies from MongoDB to Postgres", async (t) => {
+      const { address, admin, password } = await mongodb(t);
+      const h = await setup(t);
+      const { data } = await h.add("owner", h.uri("owner", "plain"));
+      assert(data);
+      const orders = admin.db("shop").collection("orders");
+      await orders.insertMany(
+        [1, 2, 3].map((n) => ({ n, total: BSON.Decimal128.fromString("1.50") }))
+      );
+      const added = await h.add(
+        "mongo",
+        `mongodb://admin:${password}@${address}/?directConnection=true`
+      );
+      assert(added.ok);
+      const body = (target, source) => `
+        const pg = ${target}, mongo = ${source};
+        await pg.query("create table if not exists orders (id text primary key, n int4, total numeric)");
+        const client = await pg.connect();
+        try {
+          await client.query("begin");
+          for await (const { _id, n, total } of mongo.collection("orders").find())
+            await client.query("insert into orders values ($1, $2, $3) on conflict do nothing", [_id, n, total]);
+          await client.query("commit");
+        } finally {
+          client.release();
+        }
+        return (await pg.query("select id, total from orders order by n")).rows;`;
+      const ids = (await orders.find().sort({ n: 1 }).toArray()).map(({ _id }) =>
+        _id.toHexString()
+      );
+      const expected = ids.map((id) => ({ id, total: "1.50" }));
+      const own = script(
+        h,
+        "copy.mjs",
+        body("db", 'await connect({ connection: "mongo", db: "shop" })')
+      );
+      assert.deepEqual((await h.cli(...own)).data?.value, expected);
+      const other = script(
+        h,
+        "copy-back.mjs",
+        body('await connect({ connection: "owner", db: "shop" })', "db")
+      );
+      const { value } = (await h.cli(...other.with(3, "mongo"))).data;
+      assert.deepEqual(value, expected);
+    }),
 
     t.test("a cancelled statement writes nothing over a slow network", async (t) => {
       const h = await setup(t);

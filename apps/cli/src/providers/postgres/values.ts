@@ -2,17 +2,20 @@ import type { FieldDef } from "pg";
 import { prepareValue } from "pg/lib/utils.js";
 import { parse as parseArray } from "postgres-array";
 import type { Json } from "../../protocol.ts";
-import { parseExact } from "../../shared/json.ts";
+import { parseExact, parseNumbers } from "../../shared/json.ts";
 
-type Convert = (text: string) => Json;
+type Convert<T> = (text: string) => T;
+/** Conversions by the type's object ID. Any other type keeps the database's text. */
+type Converters<T> = Readonly<Record<number, Convert<T>>>;
 
 // An integer this small is exact, and so is an object ID.
-const integer: Convert = Number;
+const integer = Number;
+const boolean = (text: string) => text === "t";
 // NaN and the infinities stay text, because JSON has none.
-const float: Convert = (text) => (/^-?\d/.test(text) ? parseExact(text) : text);
-/** By the type's object ID. Any other type keeps the database's text. */
-const converters: Record<number, Convert> = {
-  16: (text) => text === "t",
+const float: Convert<Json> = (text) => (/^-?\d/.test(text) ? parseExact(text) : text);
+/** For a result that has to be JSON. */
+export const exact: Converters<Json> = {
+  16: boolean,
   21: integer,
   23: integer,
   26: integer,
@@ -21,6 +24,33 @@ const converters: Record<number, Convert> = {
   114: parseExact,
   3802: parseExact,
 };
+
+/** Also reads the older format, which a script can ask for. */
+const bytes = (text: string) =>
+  text.startsWith("\\x")
+    ? Buffer.from(text.slice(2), "hex")
+    : Buffer.from(
+        text.replace(/\\(\\|\d{3})/g, (_, code) =>
+          code === "\\" ? code : String.fromCharCode(Number.parseInt(code, 8))
+        ),
+        "latin1"
+      );
+/** For a script, which can hold more than JSON does. */
+export const native: Converters<unknown> = {
+  16: boolean,
+  17: bytes,
+  21: integer,
+  23: integer,
+  26: integer,
+  700: Number,
+  701: Number,
+  114: parseNumbers,
+  3802: parseNumbers,
+};
+/** The most common types that are text for a script: neither in `native` nor arrays or domains. */
+export const TEXT_TYPES = [
+  18, 19, 20, 25, 1042, 1043, 1082, 1083, 1114, 1184, 1186, 1266, 1700, 2950,
+];
 
 /**
  * One step from a column's type down to the type its text is converted by: a domain leads to its
@@ -101,20 +131,24 @@ export function parameter(value: Json, type: number | undefined) {
   return prepareValue(value);
 }
 
-function converter([step, ...rest]: readonly Step[]): Convert {
-  if (step?.kind === "domain") return converter(rest);
+function converter<T>([step, ...rest]: readonly Step[], known: Converters<T>): Convert<unknown> {
+  if (step?.kind === "domain") return converter(rest, known);
   // Only `box` separates its elements with something else, and the parser doesn't know it.
   if (step?.kind === "array" && rest.at(-1)?.delimiter === ",") {
-    const element = converter(rest);
+    const element = converter(rest, known);
     return (text) => parseArray(text, element);
   }
-  return (step && converters[step.oid]) ?? ((text) => text);
+  return (step && known[step.oid]) ?? ((text) => text);
 }
 
-/** A name, a type and a conversion for each column. */
-export function columns(fields: readonly FieldDef[], steps: readonly Step[]) {
+/** A name, a type and a conversion for each column. `T` also has to cover strings and arrays. */
+export function columns<T>(
+  fields: readonly Pick<FieldDef, "name">[],
+  steps: readonly Step[],
+  known: Converters<T>
+) {
   return fields.map(({ name }, index) => {
     const own = steps.filter(({ column }) => column === index + 1);
-    return { name, type: own[0]?.name ?? "unknown", convert: converter(own) };
+    return { name, type: own[0]?.name ?? "unknown", convert: converter(own, known) as Convert<T> };
   });
 }

@@ -77,9 +77,10 @@ export interface ScriptProvider {
   /**
    * Opens a client and returns what gives the script a handle on one of its databases. Nothing
    * reachable from a handle may lead to the connection string. `session` reports what the server
-   * has to end when the process is gone, before the database starts work for it.
+   * has to end when the process is gone, before the database starts work for it. `ended` takes that
+   * back. The ID holds no credential.
    */
-  open(uri: string, session: (id: string) => void): (db: string) => unknown;
+  open(uri: string, session: (id: string, ended?: boolean) => void): (db: string) => unknown;
   /** Given to a script whose own database is of this type, next to `db`, `connect` and so on. */
   readonly context?: Readonly<Record<string, unknown>>;
   /** Encodes what such a script returned, or rejects what it can't encode exactly. */
@@ -87,5 +88,9 @@ export interface ScriptProvider {
   /** Undefined when the error isn't from this provider's driver. */
   failure(error: unknown): RunnelError | undefined;
 }
-/** `active` throws once the script has ended or is out of time. */
-export type StartScript = (run: { active: () => void; deadline: number | null }) => ScriptProvider;
+/** `active` throws once the script has ended or is out of time, and `signal` aborts when it ends. */
+export type StartScript = (run: {
+  active: () => void;
+  deadline: number | null;
+  signal: AbortSignal;
+}) => ScriptProvider;

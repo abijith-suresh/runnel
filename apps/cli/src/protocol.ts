@@ -229,7 +229,8 @@ export type Operations = {
      * `scriptTimeoutMs` setting.
      */
     input: Target & { path: string; cwd: string; args?: Json; format?: Format; timeoutMs?: number };
-    data: Resolved & { format: Format; value: Json };
+    /** `value` can hold such numbers too. SQL databases have no `format`. */
+    data: Resolved & { format?: Format; value: Json };
   };
 
   "server status": {

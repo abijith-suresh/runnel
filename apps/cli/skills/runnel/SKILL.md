@@ -72,8 +72,9 @@ that belongs to the other fails and names the command to use.
 | --- | --- | --- |
 | see what is there | `collections` | `tables` |
 | see its structure | `describe <collection>` | `describe <table>` |
-| read or change data | `find`, `count`, `aggregate`, `run` | `query` |
+| read or change data | `find`, `count`, `aggregate` | `query` |
 | save a result to a file | `export` | `query --output` |
+| do several things in one go | `run` | `run` |
 
 Results hold 100 documents or rows unless you pass `--limit`, which goes up to
 1000, and stop at 512 KiB. `data.truncated` is `false` when the result is
@@ -170,7 +171,7 @@ number of rows it changed.
 
 Every query starts in a clean session and commits by itself. `begin`, `set`
 and temporary tables don't carry over, so combine what belongs together in one
-statement, for example with `with`. For more than 1000 rows, page with `order by`
+statement, for example with `with`, or [write a script](#scripts). For more than 1000 rows, page with `order by`
 and a condition on the last key you saw.
 
 `--output <file>` saves the rows to a new file as an array of objects and prints
@@ -178,12 +179,45 @@ only a summary. A repeated column name gets a number, such as `id_2`.
 
 ## Scripts
 
-Scripts work with MongoDB connections only for now. Use `runnel run` when the built-in commands can't express the work: several
-queries that depend on each other, data from two databases at once, sessions
-and transactions, or driver methods with no CLI command.
+Use `runnel run` when the built-in commands can't express the work: several
+queries that depend on each other, transactions, data from two databases at once,
+whatever their type, or driver methods with no CLI command.
 
 A script is an ES module file (`.mjs` or `.js`) that default-exports an async
 function. Runnel calls it with one object:
+
+- `db` is the database you selected with `-e`, `-c` and `-d`. What it can do depends
+  on the connection's `provider`: see [MongoDB](#mongodb-scripts) and
+  [Postgres](#postgres-scripts).
+- `connect({ env, connection, db })` returns the same for any other database,
+  chosen by name with the same rule as the CLI flags. Leave out a key only
+  when that level has one choice. `connect` doesn't inherit the script's own
+  flags. When a name is missing or wrong it throws an error with a `code` such
+  as `DatabaseNotFound`.
+- `args` is `{}` by default. `--args '<json>'` or `--args-file <file>` passes
+  a JSON value. Words after `--` arrive as an array of strings:
+  `runnel run s.mjs -d app -- 42 eu` gives `["42","eu"]`.
+- `signal` aborts when the run ends. Work that is still going on then is cancelled,
+  so `await` every call.
+
+Return plain data, up to 512 KiB. It appears under `data.value`. `undefined` at the
+top level becomes `null`. Anything that would silently be dropped or flattened, such
+as nested `undefined`, functions, `Set`s, class instances and handles, fails with
+`ResultInvalid`. Runnel discards `console.log` output, so return anything you need.
+
+Every run has a time limit. `--timeout` takes one integer and one unit: `500ms`,
+`30s`, `5m` or `1h`. Write `150s`, not `2m30s`. `0` means no limit. Without the
+flag the user's setting applies, five minutes unless they changed it. The clock
+starts once the database is chosen and includes loading the script. When time runs
+out, Runnel aborts `signal`, stops the script, ends what it left running in its
+databases and returns `ScriptTimedOut`. Ctrl+C cancels the same way.
+
+Every run gets its own process. As with `node script.mjs`, the script runs in
+your current directory, so relative file paths resolve from there, and its
+imports resolve from the script's own directory. It runs as the user's OS
+account with the database user's permissions.
+
+### MongoDB scripts
 
 ```js
 // admins.mjs
@@ -216,48 +250,83 @@ runnel run admins.mjs -d app --args '{"role":"admin"}' --timeout 30s
 {"ok":true,"data":{"env":"work","connection":"main","db":"app","format":"ejson","value":{"admins":{"$numberInt":"5"},"orders":{"$numberInt":"35"}}}}
 ```
 
-- `db` is the MongoDB Node driver's own `Db` for the database you selected
-  with `-e`, `-c` and `-d`. The usual driver methods work. Runnel wraps
-  it so that connection details such as options, topology and credentials read
-  as `undefined`.
+- `db` is the MongoDB Node driver's own `Db`. The usual driver methods work, and take
+  `{ signal }`. Runnel wraps it so that connection details such as options, topology
+  and credentials read as `undefined`.
 - `db.client` is the driver's `MongoClient`, under the same wrapper. Use
   `db.client.startSession()` for sessions and transactions, and
   `db.client.db(name)` for another database on the same connection.
   Transactions need a replica set or sharded cluster.
-- `connect({ env, connection, db })` returns a `Db` for any other database,
-  chosen by name with the same rule as the CLI flags. Leave out a key only
-  when that level has one choice. `connect` doesn't inherit the script's own
-  flags. When a name is missing or wrong it throws an error with a `code` such
-  as `DatabaseNotFound`.
-- `args` is `{}` by default. `--args '<json>'` or `--args-file <file>` passes
-  a JSON value. Words after `--` arrive as an array of strings:
-  `runnel run s.mjs -d app -- 42 eu` gives `["42","eu"]`.
 - `bson` is the driver's BSON library: `new bson.ObjectId(id)`,
   `bson.Long.fromString(s)`, `bson.Decimal128.fromString(s)`. Arguments are
   plain JSON, so build typed values in the script. Pass large integers as
-  strings.
+  strings. Only a script that runs on a MongoDB connection gets it.
 - The driver returns plain JavaScript numbers. Pass `{ promoteValues: false }` to
   a read when the stored number type matters.
-- `signal` aborts when the run ends. Pass it to driver calls as `{ signal }`.
 
-Return plain data: documents, arrays, numbers, strings and BSON values. Runnel
-encodes it as EJSON under `data.value`, up to 512 KiB. `undefined` at the top
-level becomes `null`. Anything EJSON would silently drop or flatten, such as
-nested `undefined`, functions, `Set`s, class instances, cursors and handles,
-fails with `ResultInvalid`. Runnel discards `console.log` output, so return
-anything you need.
+Such a script returns documents, arrays, numbers, strings and BSON values, which
+Runnel encodes as EJSON. Cursors fail with `ResultInvalid`, so read them first.
 
-Every run has a time limit. `--timeout` takes one integer and one unit: `500ms`,
-`30s`, `5m` or `1h`. Write `150s`, not `2m30s`. `0` means no limit. Without the
-flag the user's setting applies, five minutes unless they changed it. The clock
-starts once the database is chosen and includes loading the script. When time runs out, Runnel aborts `signal`, stops
-the script, ends its database sessions and returns `ScriptTimedOut`. Ctrl+C
-cancels the same way.
+### Postgres scripts
 
-Every run gets its own process. As with `node script.mjs`, the script runs in
-your current directory, so relative file paths resolve from there, and its
-imports resolve from the script's own directory. It runs as the user's OS
-account with the database user's permissions.
+This one copies orders from MongoDB, all or none:
+
+```js
+// copy-orders.mjs
+export default async function ({ db, connect }) {
+  const mongo = await connect({ connection: "main", db: "app" });
+  const paid = await mongo.collection("orders").find({ status: "paid" }).toArray();
+
+  const client = await db.connect();
+  try {
+    await client.query("begin");
+    for (const { _id, total, createdAt } of paid)
+      await client.query(
+        "insert into orders (id, total, created_at) values ($1, $2, $3) on conflict do nothing",
+        [_id, total, createdAt]
+      );
+    await client.query("commit");
+  } finally {
+    client.release();
+  }
+  const { rows } = await db.query("select count(*), sum(total) from orders");
+  return rows[0];
+}
+```
+
+```sh
+runnel run copy-orders.mjs -c billing -d shop
+```
+
+```json
+{"ok":true,"data":{"env":"work","connection":"billing","db":"shop","value":{"count":"35","sum":"1204.50"}}}
+```
+
+- `db.query(sql, values)` and `db.connect()` work as in the `pg` driver. A result has
+  `rows`, `rowCount`, `command` and `fields`. `query` also takes
+  `{ text, values, rowMode: "array" }`. There are no callbacks, events, custom types
+  or `COPY` with stdin or stdout.
+- `db.query` runs each call on its own, so it can't open a transaction. Use one client
+  from `db.connect()` for that, for settings, and for many statements in a row, which it
+  runs faster. Release it in `finally`. A released client loses its settings and an
+  open transaction is rolled back. A database has at most 4 clients at a time, and
+  `db.connect()` waits for a free one.
+- Values are read as `runnel query` shows them, not as `pg` does: `bigint`, `numeric`,
+  dates and times are strings, so nothing is rounded. Two differ: `bytea` is a `Buffer`,
+  and `NaN` and infinities in a `real` or `double precision` are numbers. A number in
+  `json` that JavaScript would round is an object that can be written back or returned
+  as it was, but not calculated with. Select it with `->>` to get a string.
+- Parameters are written as `pg` writes them. Use `JSON.stringify` for a list that goes
+  into `json` or `jsonb`, because a list is a Postgres array otherwise. An `ObjectId`,
+  `Long`, `Decimal128` or `Binary` from MongoDB works as a parameter, though not inside
+  an object.
+- A rejected statement throws an error with Postgres' own `message`, its SQLSTATE as
+  `code`, and `detail`, `hint`, `position` or `constraint` where there is one. If you
+  don't catch it, the command only says `QueryInvalid` or `ConstraintViolated`.
+  To see why, catch it and return `error.message`.
+- In what the script returns, a `BigInt` becomes a string, a `Date` its ISO text and a
+  `Buffer` text like `\x00ff`. `NaN`, infinities and BSON values fail with
+  `ResultInvalid`. There is no `--format`.
 
 ## Errors
 
@@ -275,7 +344,8 @@ to do.
   input.
 - `QueryInvalid`: the database rejected the query. For SQL, the message is the
   database's own and says where it went wrong. `ConstraintViolated`: a write broke
-  the constraint that the message names.
+  the constraint that the message names. From a script, both leave out the
+  database's message: catch the error and return its `message` to see it.
 - `TableNotFound`: copy the name from `runnel tables`, with its quotes and schema.
 - `OperationUnsupported`: this database type doesn't have that command. Use the
   one in the message.
@@ -284,8 +354,7 @@ to do.
   something simpler. With `query`, the statement may still have written.
 - `OutputExists`: choose a new `--output` file name.
 - `ScriptTimedOut`: raise `--timeout`, or do less per run. `DatabaseTimedOut`:
-  other commands stop after 15 seconds, so narrow the query or, on MongoDB, use a
-  script.
+  other commands stop after 15 seconds, so narrow the query or use a script.
 - `ScriptInvalid`: the module didn't load or has no default-exported function.
   `ScriptFailed`: the function threw. Runnel hides the thrown message, so return
   values instead of throwing while you debug.

@@ -78,7 +78,7 @@ decides. If the database user can't list databases, `-d` is used as given.
 
 `connection list` shows each connection's `provider`, which decides its commands.
 Another provider's command fails with `OperationUnsupported` and names the one to
-use. Only MongoDB connections have [`run`](#running-scripts) for now.
+use. [`run`](#running-scripts) works with all of them.
 
 ### MongoDB
 
@@ -213,7 +213,7 @@ runnel run report.mjs -d app -- 2026-01 eu
 | `--args <json>`, `--args-file <file>` | plain JSON passed as `args`, default `{}`; `-` reads stdin |
 | `-- <words...>` | `args` becomes an array of strings instead |
 | `--timeout <duration>` | one integer and one unit: `ms`, `s`, `m` or `h`; `0` means no limit; at most `596h` |
-| `--format` | encoding of the returned value |
+| `--format` | encoding of the returned value, for MongoDB connections |
 
 Without `--timeout` the [`script-timeout`](#settings) setting applies. The time
 starts once the database is chosen, and covers waiting, loading, running and
@@ -222,8 +222,12 @@ KiB. Each script gets its own process. Four can run at once, and more wait their
 turn.
 
 Ctrl+C exits 130 and SIGTERM exits 143. When a run ends for any reason, Runnel
-aborts its `signal`, stops its process and ends the MongoDB sessions it opened,
-even if the script is blocked in a loop.
+aborts its `signal`, stops its process and ends what it left running in its
+databases, even if the script is blocked in a loop or its connection was removed.
+In MongoDB these are the sessions it opened. In Postgres they are the statement that
+is running and any open transaction. To find them, Runnel gives a script's clients an
+`application_name` that starts with `runnel-`, and sets it again if a script changes
+it. Behind PgBouncer, a statement that changes the name while it runs can go on.
 
 What a script receives and may return is in the
 [skill's Scripts section](../SKILL.md#scripts), or run `runnel guide scripts`.

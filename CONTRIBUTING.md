@@ -104,7 +104,7 @@ dependency because it is native; everything else is bundled.
 | `npm run screenshots -w @runnel/site` | Drives the built UI with synthetic data and refreshes the site's UI screenshots (WebP) |
 | `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry. Stopping it midway can leave that entry in your keyring |
 | `npm run check:mongodb` | Optional check against an authenticated MongoDB in rootless Podman |
-| `npm run check:postgres` | Optional check against Postgres, PgBouncer and CockroachDB in rootless Podman. Takes about half a minute and needs `openssl` |
+| `npm run check:postgres` | Optional check against Postgres, PgBouncer, CockroachDB and, for scripts, MongoDB in rootless Podman. Takes about half a minute and needs `openssl` |
 
 Before opening a PR, run `verify` and `pack:check`, and `test:e2e` when the UI or
 the site changes. `verify` needs no database or credentials and never publishes or
@@ -277,7 +277,7 @@ a cancelled query. It uses the stand-in credential store and removes its contain
 
 `npm run check:postgres` does the same for Postgres 17 with and without TLS,
 Postgres 11, PgBouncer in transaction mode and CockroachDB, in one pod. It covers
-exploring, exact values, permissions, cancelling, and `sslmode` and `channel_binding`
+exploring, exact values, permissions, cancelling, scripts and what they leave running, and `sslmode` and `channel_binding`
 against `psql` itself. The image versions are in `scripts/postgres-servers.mjs`.
 
 ## Documentation

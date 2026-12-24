@@ -14,7 +14,7 @@ Non-negotiables:
 - Keep the server light: measure memory and latency, don't guess.
 - No AI attribution lines in commits, PRs or issues.
 
-Status: building toward `1.0.0`. MongoDB works. So does Postgres, except for scripts and browsing. The other SQL databases are being added one by one ([#130](https://github.com/abijith-suresh/runnel/issues/130)). Every provider uses the environment → connection → database model. One server owns the database clients and serves the UI. Use `@abijith-suresh/runnel@dev` for the published development build.
+Status: building toward `1.0.0`. MongoDB works. So does Postgres, except for browsing. The other SQL databases are being added one by one ([#130](https://github.com/abijith-suresh/runnel/issues/130)). Every provider uses the environment → connection → database model. One server owns the database clients and serves the UI. Use `@abijith-suresh/runnel@dev` for the published development build.
 
 ## Terms
 - **Environment**: a named group of connections (`work`, `personal`). Carries no isolation guarantee.

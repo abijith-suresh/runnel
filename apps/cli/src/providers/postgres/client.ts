@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import Client from "pg/lib/client.js";
 import Connection from "pg/lib/connection.js";
+import { RunnelError } from "../../protocol.ts";
 import { connectFailure } from "./errors.ts";
 import { isBinding, watchLogin } from "./login.ts";
 import { attempts } from "./tls.ts";
@@ -9,12 +10,14 @@ import type { Config } from "./uri.ts";
 /**
  * A user or a database can have other defaults, and the same value would then read differently.
  * Sets only what differs, because behind PgBouncer a setting can reach someone else's session.
+ * PgBouncer also forgets the name of a client that was reset.
  */
-const TEXT_FORMS = `
+const settings = (application: string) => `
 select pg_catalog.set_config(name, value, false)
 from (values ('DateStyle', 'ISO', '^ISO'), ('IntervalStyle', 'postgres', '^postgres$'),
   ('TimeZone', 'UTC', '^((Etc/)?UTC|GMT)$'), ('bytea_output', 'hex', '^hex$'),
-  ('extra_float_digits', '3', '^[123]$')) as wanted(name, value, same)
+  ('extra_float_digits', '3', '^[123]$'),
+  ('application_name', '${application}', '^${application}')) as wanted(name, value, same)
 where pg_catalog.current_setting(name) !~ same`;
 
 /**
@@ -47,7 +50,16 @@ function final(error: { code?: string; syscall?: string; message?: string }) {
   );
 }
 
-export async function connect(config: Config, database: string, signal: AbortSignal) {
+/** `application` is the name the database knows the client by. It goes into SQL as it is. */
+export async function connect(
+  config: Config,
+  database: string,
+  signal: AbortSignal,
+  application = "runnel"
+) {
+  // The server cuts a longer name short and would open another database.
+  if (database.includes("\0") || Buffer.byteLength(database) > 63)
+    throw new RunnelError("InputInvalid");
   let failed: ReturnType<typeof connectFailure> | undefined;
   for (const ssl of attempts(config)) {
     const client = new Client({
@@ -60,7 +72,7 @@ export async function connect(config: Config, database: string, signal: AbortSig
       options: config.options,
       ssl,
       enableChannelBinding: !!ssl && config.channelBinding !== "disable",
-      application_name: "runnel",
+      application_name: application,
       connectionTimeoutMillis: 10000,
       keepAlive: true,
     });
@@ -74,7 +86,7 @@ export async function connect(config: Config, database: string, signal: AbortSig
       signal.throwIfAborted();
       await client.connect();
       if (login.refused) throw login.refused;
-      await client.query(TEXT_FORMS);
+      await client.query(settings(application));
       return client;
     } catch (error) {
       destroy();
@@ -97,7 +109,7 @@ export async function reset(client: Client) {
   try {
     if (client.getTransactionStatus() !== "I") await client.query("rollback");
     await client.query("discard all");
-    await client.query(TEXT_FORMS);
+    await client.query(settings(client.connectionParameters.application_name));
     return true;
   } catch {
     return false;

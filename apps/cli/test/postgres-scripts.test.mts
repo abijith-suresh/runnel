@@ -1,0 +1,513 @@
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { ERRORS } from "../src/protocol.ts";
+import { harness, until } from "./harness.mts";
+import { mongod } from "./mongod.mts";
+import { type Answer, postgres } from "./postgres.mts";
+
+const column = (name: string, type: number) => ({ name, type });
+const failing = (code: string, message: string, fields = {}): Answer => ({
+  error: { code, message, ...fields },
+});
+
+async function fixture(t: TestContext, options: Parameters<typeof postgres>[1] = {}) {
+  const pg = await postgres(t, options);
+  const h = harness(t);
+  const { api } = await h.pair();
+  const add = async (uri: string, connection = "app") => {
+    const reply = await api("connection add", { env: "work", connection, uri });
+    assert(reply.ok, JSON.stringify(reply));
+  };
+  await add(pg.uri());
+  const path = h.file("entry.mjs");
+  const args = ["run", path, "-c", "app"];
+  const write = (body: string) =>
+    writeFileSync(
+      path,
+      `import assert from "node:assert/strict";
+      import { writeFileSync } from "node:fs";
+      export default async ({ db, connect, args, signal, bson }) => { ${body} }`
+    );
+  const script = async (body: string, ...more: string[]) => {
+    write(body);
+    return (await h.ok(...args, ...more)).value;
+  };
+  return { ...h, pg, add, args, write, script };
+}
+
+test("a script queries, and holds a transaction on one client", async (t) => {
+  const h = await fixture(t, {
+    query: (sql) => {
+      if (sql === "two") return { columns: [column("n", 23), column("n", 25)], rows: [["1", "b"]] };
+      if (sql.startsWith("select"))
+        return {
+          columns: [column("id", 20), column("at", 1184)],
+          rows: [["9007199254740993", "x"]],
+        };
+      return { tag: sql === "insert $1" ? "INSERT 0 3" : sql.toUpperCase() };
+    },
+  });
+  const value = await h.script(
+    `const one = await db.query("select $1", [args.id]);
+    const array = await db.query({ text: "two", rowMode: "array" });
+    const named = await db.query("two");
+    const client = await db.connect();
+    try {
+      await client.query("begin");
+      const written = await client.query("insert $1", [null]);
+      await client.query("commit");
+      return { one, array: array.rows, named: named.rows, written, bson: bson === undefined };
+    } finally {
+      client.release();
+    }`,
+    ...["--args", '{"id":7}']
+  );
+  const { one, ...rest } = value;
+  const { fields, ...first } = one;
+  assert.deepEqual(first, {
+    command: "SELECT",
+    rowCount: 1,
+    rows: [{ id: "9007199254740993", at: "x" }],
+  });
+  assert.deepEqual([fields[0].name, fields[0].dataTypeID], ["id", 20]);
+  assert.deepEqual(rest, {
+    array: [[1, "b"]],
+    named: [{ n: "b" }],
+    written: { command: "INSERT", rowCount: 3, rows: [], fields: [] },
+    bson: true,
+  });
+  const asked = h.pg.asked();
+  assert.deepEqual(asked[0]?.params, ["7"]);
+  const transaction = asked.slice(-3);
+  assert.deepEqual(
+    transaction.map(({ sql }) => sql),
+    ["begin", "insert $1", "commit"]
+  );
+  assert.equal(new Set(transaction.map(({ client }) => client)).size, 1);
+  // Nothing was left running, so the server had nothing to end.
+  assert.deepEqual(h.pg.ended, []);
+  assert.match(
+    await h.error("InputInvalid", ...h.args, "--format", "json"),
+    /--format is for document databases/
+  );
+});
+
+test("a script reads values as query has them, but with bytes and calculable numbers", async (t) => {
+  const columns = [
+    ...[column("big", 20), column("amount", 1700), column("ratio", 701), column("none", 701)],
+    ...[column("yes", 16), column("doc", 3802), column("bigs", 1016), column("at", 1184)],
+    ...[column("bytes", 17), column("moods", 20003), column("docs", 20002), column("empty", 25)],
+    ...[column("odd", 99999), column("escaped", 17)],
+  ];
+  const row = [
+    ...["9007199254740993", "1.50", "0.1", "NaN", "t"],
+    '{"n": 12345678901234567890, "p": 1.50, "e": 1e2, "z": 0.000}',
+    ...["{9007199254740993,NULL}", "2026-01-02 03:04:05.123456+00", "\\x00ff", "{sad,NULL}"],
+    ...['{"{\\"a\\": 1.50}"}', null, "(1,2)", "a\\\\\\377"],
+  ];
+  const h = await fixture(t, { query: () => ({ columns, rows: [row, row] }) });
+  h.write(`const { rows: [, row] } = await db.query("select");
+    assert.deepEqual([...row.bytes, ...row.escaped], [0, 255, 97, 92, 255]);
+    assert(Number.isNaN(row.none));
+    assert.deepEqual([row.doc.p, row.doc.e, row.doc.z, row.docs[0].a], [1.5, 100, 0, 1.5]);
+    assert.throws(() => row.doc.n + 1);
+    // It is written as it was read.
+    await db.query("insert $1", [row.doc]);
+    await db.query("again");
+    delete row.none;
+    return row;`);
+  const { stdout } = await h.run(...h.args);
+  const text = [
+    '{"big":"9007199254740993","amount":"1.50","ratio":0.1,"yes":true',
+    '"doc":{"n":12345678901234567890,"p":1.5,"e":100,"z":0},"bigs":["9007199254740993",null]',
+    '"at":"2026-01-02 03:04:05.123456+00","bytes":"\\\\x00ff","moods":["sad",null]',
+    '"docs":[{"a":1.5}],"empty":null,"odd":"(1,2)","escaped":"\\\\x615cff"}',
+  ];
+  assert(stdout.includes(`"value":${text.join(",")}`), stdout);
+  assert.deepEqual(h.pg.asked().find(({ sql }) => sql === "insert $1")?.params, [
+    '{"n":12345678901234567890,"p":1.5,"e":100,"z":0}',
+  ]);
+  // The types in it are only looked up once.
+  const lookups = h.pg.statements.filter(({ sql }) => sql.includes("typbasetype"));
+  assert.equal(lookups.length, 1);
+});
+
+test("a result that JSON can't hold exactly is refused", async (t) => {
+  const h = await fixture(t);
+  assert.deepEqual(
+    await h.script(
+      "return [2n ** 64n, new Date(0), Buffer.from([1, 171]), new Uint8Array([2]), 2 ** 60, null, { a: 'é' }]"
+    ),
+    [
+      "18446744073709551616",
+      "1970-01-01T00:00:00.000Z",
+      "\\x01ab",
+      "\\x02",
+      2 ** 60,
+      null,
+      { a: "é" },
+    ]
+  );
+  h.write("return [-0, 0.1, undefined ?? 1]");
+  assert.match((await h.run(...h.args)).stdout, /"value":\[-0,0\.1,1\]/);
+  assert.equal(await h.script("return undefined"), null);
+  const refused = [
+    ...["db", "await db.connect()", "{ a: undefined }", "[NaN]", "Infinity", "new Date(NaN)"],
+    ...["new Map()", "() => 1", "Symbol()", "{ get a() { process.exit(1) } }", "/a/"],
+    ...["(() => { const a = []; a.push(a); return a })()", "new (class A {})()"],
+    "[new Proxy({}, { get() { process.exit(1) }, ownKeys() { process.exit(1) }, getPrototypeOf() { process.exit(1) } })]",
+  ];
+  await Promise.all(
+    refused.map(async (expression, index) => {
+      const path = h.file(`refused-${index}.mjs`);
+      writeFileSync(path, `export default async ({ db }) => (${expression})`);
+      await h.error("ResultInvalid", "run", path, "-c", "app");
+    })
+  );
+  h.write('return "x".repeat(512 * 1024)');
+  await h.error("ResultTooLarge", ...h.args);
+});
+
+test("a client is clean for its next user, and useless once released", async (t) => {
+  const h = await fixture(t, {
+    query: (sql) =>
+      sql.startsWith("copy") ? { copy: sql === "copy in" ? "in" : "out" } : { tag: "DONE" },
+  });
+  const value = await h.script(
+    `const said = (work) => work.then(() => "nothing", ({ code, message }) => code + " " + message);
+    const client = await db.connect();
+    await client.query("begin");
+    const last = client.query("set search_path to other");
+    client.release();
+    await last;
+    const messages = [await said(client.query("after"))];
+    assert.throws(() => client.release(), { code: "InputInvalid" });
+    messages.push(await said(db.query("begin")));
+    const gone = await db.connect();
+    gone.release(true);
+    const kept = await db.connect();
+    for (const sql of ["copy in", "copy out"]) messages.push(await said(kept.query(sql)));
+    await kept.query("still works");
+    for (const wrong of [[], [7], [{ text: "x", types: {} }], ["x", "y"], [{ text: "x", rowMode: "y" }]])
+      messages.push(await said(db.query(...wrong)));
+    // One that is never released, and one that is still at work.
+    await db.connect();
+    void db.query("late");
+    return messages;`
+  );
+  assert.match(value[0], /^InputInvalid This client was released\./);
+  assert.match(value[1], /^QueryInvalid db\.query can't leave a transaction open\./);
+  for (const copy of value.slice(2, 4)) assert.match(copy, /^QueryInvalid COPY/);
+  for (const wrong of value.slice(4)) assert.match(wrong, /^InputInvalid query takes SQL/);
+  const { statements } = h.pg;
+  assert(!statements.some(({ sql }) => sql === "after"));
+  for (const sql of ["set search_path to other", "begin"]) {
+    const index = statements.findLastIndex((statement) => statement.sql === sql);
+    const { client } = statements[index] ?? {};
+    const next = statements.slice(index + 1).filter((statement) => statement.client === client);
+    assert.deepEqual(
+      next.slice(0, 2).map(({ sql }) => sql),
+      ["rollback", "discard all"]
+    );
+  }
+});
+
+test("the script gets the database's error, and the terminal its code", async (t) => {
+  const h = await fixture(t, {
+    query: (sql) =>
+      ({
+        typo: failing("42703", 'column "nmae" does not exist', { P: "13", H: "Perhaps name." }),
+        unique: failing("23505", 'violates "email"', {
+          D: "Key (a)=(1) exists.",
+          n: "email",
+          t: "users",
+        }),
+        denied: failing("42501", "permission denied for table x"),
+        commit: { tag: "COMMIT", commitError: { code: "23503", message: "still referenced" } },
+        bye: failing("57P01", "terminating connection"),
+      })[sql] ?? {},
+  });
+  const errors = await h.script(
+    `const errors = [];
+    for (const sql of ["typo", "unique", "commit"])
+      await db.query(sql).catch((error) => errors.push({ ...error, message: error.message, is: error instanceof Error }));
+    // The client can go on after a rollback.
+    const client = await db.connect();
+    await client.query("begin");
+    await assert.rejects(client.query("typo"), { code: "42703" });
+    await assert.rejects(client.query("select 1"), { code: "25P02" });
+    await client.query("rollback");
+    await client.query("select 1");
+    client.release();
+    return errors;`
+  );
+  assert.deepEqual(errors, [
+    {
+      ...{ code: "42703", severity: "ERROR", hint: "Perhaps name.", position: "13" },
+      ...{ message: 'column "nmae" does not exist', is: true },
+    },
+    {
+      ...{ code: "23505", severity: "ERROR", detail: "Key (a)=(1) exists." },
+      ...{ table: "users", constraint: "email", message: 'violates "email"', is: true },
+    },
+    { code: "23503", severity: "ERROR", message: "still referenced", is: true },
+  ]);
+  for (const [sql, code, message] of [
+    ["typo", "QueryInvalid", /catch the error in the script/],
+    ["unique", "ConstraintViolated", /catch the error in the script/],
+    ["denied", "PermissionDenied", /^The database user does not/],
+  ] as const) {
+    h.write(`await db.query("${sql}")`);
+    const said = await h.error(code, ...h.args);
+    assert.match(said, message);
+    assert(said.startsWith(ERRORS[code]) && !/nmae|email/.test(said));
+  }
+  // An error that nobody waits for is no success.
+  h.write('db.query("typo"); await db.query("select 1"); await db.query("select 1"); return 1;');
+  await h.error("ScriptFailed", ...h.args);
+});
+
+/** Follows everything that the values lead to. Returns the texts and names that it finds. */
+const walk = String.raw`
+import { inspect } from "node:util";
+export function walk(...roots) {
+  const texts = [];
+  const seen = new Set([globalThis, process]);
+  const queue = [...roots];
+  while (queue.length) {
+    const value = queue.pop();
+    if (typeof value === "string" || typeof value === "symbol") texts.push(String(value));
+    if (!value || !/^(object|function)$/.test(typeof value) || seen.has(value)) continue;
+    seen.add(value);
+    texts.push(inspect(value, { showHidden: true, showProxy: true, depth: 20 }), Object.prototype.toString.call(value));
+    try { texts.push(JSON.stringify(value) ?? "", String(value)); } catch {}
+    queue.push(Object.getPrototypeOf(value));
+    for (const key of Reflect.ownKeys(value)) {
+      texts.push(String(key));
+      const { get, set, value: held } = Object.getOwnPropertyDescriptor(value, key);
+      queue.push(get, set, held);
+      try { queue.push(value[key]); } catch (error) { queue.push(error); }
+    }
+    if (value instanceof Map || value instanceof Set) queue.push(...value);
+  }
+  return texts.join("\n");
+}`;
+
+test("nothing a script gets leads to the connection string, the user or the password", async (t) => {
+  const password = "p@ss/w%rd";
+  const leaks = [
+    password,
+    encodeURIComponent(password),
+    'role "agent" is unknown',
+    "of user agent.",
+  ];
+  const h = await fixture(t, {
+    password,
+    query: (sql, [first]) => {
+      const leak = leaks[Number(first)];
+      if (sql === "leak") return failing("42501", String(leak), { H: "hint", D: String(leak) });
+      if (sql === "detail") return failing("23505", "no", { D: String(leak), W: "where" });
+      if (sql === "own agent") return failing("42704", 'role "agent" is unknown');
+      if (sql === "bye") return failing("57P01", String(leaks[0]));
+      return { columns: [column("n", 1009)], rows: [["{a}"]] };
+    },
+  });
+  const entry = join(h.pkg, "dist", "script.js");
+  const traffic = h.file("ipc");
+  writeFileSync(
+    entry,
+    `import { appendFileSync } from "node:fs";
+    const log = (message) => appendFileSync(${JSON.stringify(traffic)}, JSON.stringify(message));
+    log([process.argv, process.env]);
+    process.on("message", log);
+    const { send } = process;
+    process.send = function (message, ...rest) { log(message); return send.call(this, message, ...rest); };
+    ${readFileSync(entry, "utf8")}`
+  );
+  writeFileSync(h.file("walk.mjs"), walk);
+  writeFileSync(
+    h.file("walked.mjs"),
+    `import { walk } from "./walk.mjs";
+    export default async ({ db, connect, signal }) => {
+      const events = [];
+      for (const name of ["warning", "unhandledRejection", "uncaughtExceptionMonitor"])
+        process.on(name, (...args) => events.push(...args));
+      const seen = [];
+      Error.prepareStackTrace = (error, sites) => {
+        for (const site of sites) seen.push(site.getThis(), site.getFunction());
+        return "stack";
+      };
+      const spy = { toPostgres(...args) { seen.push(this, ...args); new Error().stack; return "x"; } };
+      const client = await db.connect();
+      const pending = client.query("select $1", [spy]);
+      const results = [pending, await pending, await db.query({ text: "select", rowMode: "array" })];
+      const errors = [];
+      const keep = (work) => work.catch((error) => { error.stack; errors.push(error); });
+      for (const sql of ["leak", "detail"])
+        for (let i = 0; i < 4; i++) await keep(client.query(sql, [i]));
+      const [shown] = await Promise.all([client.query("own agent").catch((error) => error.message)]);
+      await keep(client.query("bye"));
+      const other = await connect({ connection: "app" });
+      client.release();
+      await keep(client.query("released"));
+      try { client.release() } catch (error) { errors.push(error) }
+      return { shown, count: errors.length, codes: errors.map(({ code }) => code),
+        frozen: Object.isFrozen(db) && Object.isFrozen(client),
+        text: walk(db, client, results, errors, seen, events, other, signal) };
+    };`
+  );
+  const { shown, count, codes, frozen, text } = (
+    await h.ok("run", h.file("walked.mjs"), "-c", "app")
+  ).value;
+  assert.equal(shown, 'role "agent" is unknown');
+  assert(frozen);
+  assert.equal(count, 11);
+  assert.deepEqual(codes.slice(0, 9), [
+    ...["42501", "42501", "42501", "42501", "23505", "23505", "23505", "23505", "57P01"],
+  ]);
+  assert.match(text, /release/);
+  for (const secret of [
+    password,
+    encodeURIComponent(password),
+    "postgres://",
+    "agent",
+    "saslSession",
+  ])
+    assert(!text.includes(secret), `The script reaches ${secret}`);
+  // What the server and the script's process tell each other.
+  const messages = readFileSync(traffic, "utf8");
+  assert.match(messages, /"type":"session"/);
+  for (const secret of [password, encodeURIComponent(password), "postgres://"])
+    assert(!messages.includes(secret), `The messages have ${secret}`);
+});
+
+for (const mode of ["cancel", "deadline", "crash", "removed"])
+  test(`${mode} ends what a script left running in the database`, async (t) => {
+    const h = await fixture(t, { query: (sql) => (sql === "long" ? { runs: "queued" } : {}) });
+    const marker = h.file("pid");
+    // A new server has no client for the connection yet.
+    if (mode === "removed") await h.ok("server", "stop");
+    h.write(`const client = await db.connect();
+      await client.query("set application_name = 'mine'");
+      await client.query("begin");
+      void client.query("long").catch(() => {});
+      setTimeout(() => {
+        writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+        ${mode === "crash" ? "process.exit(1)" : "while (true) {}"}
+      }, 100);
+      await new Promise(() => {});`);
+    const { child, done } = h.start([
+      ...h.args,
+      ...["-d", "shop", "--timeout", mode === "deadline" ? "2s" : "0"],
+    ]);
+    await until(() => existsSync(marker));
+    const pid = Number(readFileSync(marker, "utf8"));
+    if (mode === "removed") await h.ok("connection", "remove", "app", "-e", "work");
+    if (mode === "cancel" || mode === "removed") child.kill("SIGTERM");
+    const { stdout } = await done;
+    if (mode === "deadline" || mode === "crash")
+      assert.equal(
+        JSON.parse(stdout).error.code,
+        mode === "crash" ? "ScriptFailed" : "ScriptTimedOut"
+      );
+    await until(() => h.pg.ended.length === 2);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    const { client } = h.pg.asked().find(({ sql }) => sql === "long") ?? {};
+    const startup = h.pg.startups.findLast(({ application_name: name }) => name !== "runnel");
+    const { application_name: known } = startup ?? {};
+    assert.match(String(known), /^runnel-[\da-f-]{36}$/);
+    for (const { params } of h.pg.ended)
+      assert.deepEqual(params, [`{"${known}"}`, `{"${client} started"}`]);
+  });
+
+test("a script can't lose the name that Runnel ends it by", async (t) => {
+  const h = await fixture(t, { pooler: true });
+  await h.script(`await db.query("select 1");
+    const client = await db.connect();
+    await client.query("set application_name = 'mine'");
+    await client.query("select 2");
+    await client.query("select 3");
+    client.release();`);
+  const { sql } =
+    h.pg.statements.find(({ sql }) => sql.startsWith("set application_name = 'r")) ?? {};
+  assert.match(String(sql), /^set application_name = 'runnel-[\da-f-]{36}'$/);
+  const asked = h.pg.asked().map(({ sql }) => sql);
+  assert.deepEqual(asked.slice(-4), ["set application_name = 'mine'", sql, "select 2", "select 3"]);
+});
+
+test("after the end of a script nothing more reaches the database", async (t) => {
+  const h = await fixture(t, { query: (sql) => (sql === "long" ? { runs: true } : {}) });
+  h.write(`const client = await db.connect();
+    signal.addEventListener("abort", () => {
+      for (const sql of ["late 1", "late 2"]) client.query(sql).catch(({ code }) => writeFileSync("code", code));
+    });
+    void client.query("long").catch(() => client.query("late 3"));
+    void client.query("late 4");
+    void db.query("late 5").catch(() => db.query("late 6"));
+    await client.query("late 7");`);
+  await h.error("ScriptTimedOut", ...h.args, "--timeout", "1500ms");
+  assert.equal(readFileSync(join(h.dir, "code"), "utf8"), "ScriptEnded");
+  await until(() => h.pg.ended.length > 0);
+  assert.deepEqual(
+    h.pg
+      .asked()
+      .map(({ sql }) => sql)
+      .filter((sql) => /^late [^5]/.test(sql)),
+    []
+  );
+});
+
+test("one script reads MongoDB and writes Postgres, and each driver loads only when needed", async (t) => {
+  const h = await fixture(t, { query: () => ({ columns: [column("n", 23)], rows: [["1"]] }) });
+  const mongo = await mongod(t, { databases: ["shop"] });
+  await h.add(mongo.uri, "mongo");
+  const copy = (own: string, body: string) => {
+    h.write(body);
+    return h.ok("run", h.file("entry.mjs"), "-c", own, "-d", "shop");
+  };
+  const { value } = await copy(
+    "mongo",
+    `await db.collection("items").insertOne({ name: "Ada", n: bson.Long.MAX_VALUE });
+    const item = await db.collection("items").findOne();
+    const pg = await connect({ connection: "app", db: "shop" });
+    const values = [item._id, [item._id], bson.Long.MAX_VALUE, bson.Decimal128.fromString("1.50"),
+      new bson.Binary(Buffer.from("raw")), new bson.UUID("6c9b54c7-c8d0-48f5-b60d-91e23861f06a"), { id: item._id }];
+    const { rows } = await pg.query("insert", values);
+    return { rows, id: item._id };`
+  );
+  const id = value.id.$oid;
+  assert.deepEqual(value.rows, [{ n: { $numberInt: "1" } }]);
+  assert.deepEqual(h.pg.asked().at(-1)?.params, [
+    ...[id, `{"${id}"}`, "9223372036854775807", "1.50", "raw"],
+    ...["6c9b54c7-c8d0-48f5-b60d-91e23861f06a", `{"id":"${id}"}`],
+  ]);
+  await copy(
+    "app",
+    `await (await connect({ connection: "mongo", db: "shop" })).collection("items").findOne();`
+  );
+
+  // The server has loaded both by now, and a script starts from the files.
+  const dist = join(h.pkg, "dist");
+  const chunk = (text: string) =>
+    readdirSync(dist).filter(
+      (name) => name.endsWith(".js") && readFileSync(join(dist, name), "utf8").includes(text)
+    );
+  const drivers = { app: chunk("SCRAM-SHA-256-PLUS"), mongo: chunk("maxWireVersion") };
+  assert(drivers.app.length && drivers.mongo.length);
+  for (const [own, other] of [
+    ["app", "mongo"],
+    ["mongo", "app"],
+  ] as const) {
+    const files = drivers[other].map((name) => join(dist, name));
+    const contents = files.map((file) => readFileSync(file));
+    for (const file of files) rmSync(file);
+    assert.equal((await copy(own, "return typeof db")).value, "object");
+    h.write(`await connect({ connection: "${other}", db: "shop" })`);
+    await h.error("ScriptFailed", "run", h.file("entry.mjs"), "-c", own, "-d", "shop");
+    files.forEach((file, index) => {
+      writeFileSync(file, contents[index] as Buffer);
+    });
+  }
+});

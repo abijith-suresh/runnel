@@ -13,6 +13,12 @@ const IMAGES = {
 };
 const PORTS = { plain: 5432, tls: 5433, old: 5434, bouncer: 6432, cockroach: 26257 };
 
+/** Names that PgBouncer has for the database "shop". Each has one connection to Postgres. */
+const ALIASES = [
+  ...["shop", "alias", "queue", "scripts"],
+  ...["blocked", "crashed", "late", "renamed", "midway"],
+];
+
 const run = promisify(execFile);
 const podman = async (...args) => (await run("podman", args)).stdout.trim();
 async function ready(...args) {
@@ -138,9 +144,7 @@ export async function servers(files, { postgres, old, cockroach }) {
   write(
     "pgbouncer.ini",
     `[databases]
-shop = host=127.0.0.1 port=${PORTS.plain} dbname=shop
-alias = host=127.0.0.1 port=${PORTS.plain} dbname=shop
-queue = host=127.0.0.1 port=${PORTS.plain} dbname=shop
+${ALIASES.map((name) => `${name} = host=127.0.0.1 port=${PORTS.plain} dbname=shop`).join("\n")}
 [pgbouncer]
 listen_addr = 0.0.0.0
 listen_port = ${PORTS.bouncer}

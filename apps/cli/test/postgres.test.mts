@@ -8,7 +8,7 @@ import test, { type TestContext } from "node:test";
 import { ERRORS, type RunnelError } from "../src/protocol.ts";
 import { readUri } from "../src/providers/postgres/uri.ts";
 import { TYPE_STEPS } from "../src/providers/postgres/values.ts";
-import { parseExact } from "../src/shared/json.ts";
+import { parseExact, parseNumbers, parseResult } from "../src/shared/json.ts";
 import { certificate } from "./certificate.mts";
 import { harness, until } from "./harness.mts";
 import { mongod } from "./mongod.mts";
@@ -757,6 +757,17 @@ test("numbers keep their digits through JSON", () => {
   for (const text of ['{"a":[1,-0,1.50,1E5,12345678901234567890,0.1],"b":"1.50"}', "1.0", "[]"])
     assert.equal(JSON.stringify(parseExact(text)), text);
   assert.throws(() => parseExact("[1,]"));
+  // What a script calculates with. Only a number that would be rounded isn't one.
+  const plain =
+    '{"a":[1.50,-0.0,1E5,100,0.1,123456789012345000,1.7976931348623157e308],"b":"1.50"}';
+  assert.deepEqual(parseNumbers(plain), JSON.parse(plain));
+  for (const text of ["12345678901234567890", "0.12345678901234567890", "1e400", "1e-400"]) {
+    assert.equal(typeof parseNumbers(text), "object");
+    for (const result of [text, `[${text}]`, `{"a":1,"b":-${text}}`])
+      assert.equal(JSON.stringify(parseResult(JSON.stringify(parseNumbers(result)))), result);
+  }
+  for (const text of ["-0", "[-0]", '{"a":-0,"b":0}'])
+    assert.equal(JSON.stringify(parseResult(text)), text);
 });
 
 test("each kind of database names the commands of the other", async (t) => {
@@ -776,8 +787,6 @@ test("each kind of database names the commands of the other", async (t) => {
         `^${command.at(-1) === "app" ? "Postgres" : "MongoDB"} .* Use runnel ${other} instead`
       )
     );
-  writeFileSync(join(h.dir, "s.mjs"), "export default () => 1");
-  await h.error("OperationUnsupported", "run", "s.mjs", "-c", "app");
   assert.match(
     await h.error("InputInvalid", "describe", "items", "--format", "json", "-c", "app"),
     /--format is for document databases/

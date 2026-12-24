@@ -10,4 +10,4 @@ Runnel now works with Postgres. Add a `postgres://` or `postgresql://` connectio
 - The database user's permissions decide what a query may change. Ctrl+C and the 15 second limit end the statement in the database too.
 - `sslmode`, `channel_binding` and certificate files work as they do in `psql`. PgBouncer and CockroachDB work too.
 
-`runnel run` and the Browse screen are still for MongoDB only.
+The Browse screen is still for MongoDB only.

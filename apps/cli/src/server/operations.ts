@@ -8,6 +8,7 @@ import {
   type Data,
   type Described,
   type Failure,
+  type Format,
   type Input,
   type Json,
   LIMITS,
@@ -65,6 +66,14 @@ const decodeTarget = (input: unknown) =>
 /** Of a collection or a table. */
 const source = S.String.check(S.isPattern(/^[^\0]{1,1024}$/), notConnectionString);
 const format = S.optionalKey(S.Literals(["ejson", "json"]));
+/** SQL results have only one format. */
+const documentFormat = (format: Format | undefined) => (provider: ProviderInfo) => {
+  if (format && provider.kind === "sql")
+    throw new RunnelError(
+      "InputInvalid",
+      `--format is for document databases. Leave it out for ${provider.name}.`
+    );
+};
 const limit = S.optionalKey(integer([1, LIMITS.documents]));
 const text = S.optionalKey(S.String);
 const data = <T>(data: T) => ({ data });
@@ -422,13 +431,7 @@ export function makeOperations(
               const found = await (client as DocumentClient).describe(t.db, collection, signal);
               return { ...collection, ...found };
             }),
-          (provider) => {
-            if (format && provider.kind === "sql")
-              throw new RunnelError(
-                "InputInvalid",
-                `--format is for document databases. Leave it out for ${provider.name}.`
-              );
-          }
+          documentFormat(format)
         );
       },
     },
@@ -486,20 +489,27 @@ export function makeOperations(
       }),
       browser: false,
       run: (input, terminal) =>
-        query("run", terminal, input, (target, catalog) => {
-          const {
-            path,
-            cwd,
-            format = "ejson",
-            args = {},
-            timeoutMs = catalog.settings.scriptTimeoutMs,
-          } = input;
-          return scripts
-            .run({ target, path, cwd, format, args, timeoutMs }, (other) =>
-              Effect.flatMap(decodeTarget(other), (valid) => resolve(catalog, valid))
-            )
-            .pipe(Effect.map((value) => ({ format, value })));
-        }),
+        query(
+          "run",
+          terminal,
+          input,
+          (target, catalog) => {
+            const {
+              path,
+              cwd,
+              format = "ejson",
+              args = {},
+              timeoutMs = catalog.settings.scriptTimeoutMs,
+            } = input;
+            const shown = providerInfo(target.provider)?.kind === "sql" ? {} : { format };
+            return scripts
+              .run({ target, path, cwd, format, args, timeoutMs }, (other) =>
+                Effect.flatMap(decodeTarget(other), (valid) => resolve(catalog, valid))
+              )
+              .pipe(Effect.map((value) => ({ ...shown, value })));
+          },
+          documentFormat(input.format)
+        ),
     },
     "server status": {
       input: empty,

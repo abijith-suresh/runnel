@@ -9,13 +9,16 @@ import type { Provider, StartScript } from "./provider.ts";
 /** Each part loads on its own, so a database type nobody uses costs nothing. */
 export const providers: Record<
   ProviderId,
-  { client: () => Promise<Provider>; script?: () => Promise<StartScript> }
+  { client: () => Promise<Provider>; script: () => Promise<StartScript> }
 > = {
   mongodb: {
     client: async () => (await import("./mongodb/index.ts")).mongodb,
     script: async () => (await import("./mongodb/script/driver.ts")).startScript,
   },
-  postgres: { client: async () => (await import("./postgres/index.ts")).postgres },
+  postgres: {
+    client: async () => (await import("./postgres/index.ts")).postgres,
+    script: async () => (await import("./postgres/script/driver.ts")).startScript,
+  },
 };
 
 /** What the other kind of database has instead. */

@@ -7,7 +7,7 @@ import { Worker } from "node:worker_threads";
 import { ERRORS, providerInfo, RunnelError, type Target } from "../protocol.ts";
 import { readCredential } from "../server/credentials.ts";
 import type { FromScript, ScriptTarget, ToScript } from "../server/scripts.ts";
-import { providers, unsupported } from "./index.ts";
+import { providers } from "./index.ts";
 import type { ScriptProvider } from "./provider.ts";
 
 if (!process.send) throw new RunnelError("ScriptFailed");
@@ -30,18 +30,16 @@ async function run({ input, deadline }: Extract<ToScript, { type: "run" }>) {
   async function load(id: string) {
     const info = providerInfo(id);
     if (!info) throw new RunnelError("ProviderUnsupported");
-    const { script } = providers[info.id];
-    if (!script) throw unsupported(info, "run");
-    const start = await script();
-    const provider = loaded.get(id) ?? start({ active, deadline });
+    const start = await providers[info.id].script();
+    const provider = loaded.get(id) ?? start({ active, deadline, signal });
     loaded.set(id, provider);
     return provider;
   }
   async function open(provider: ScriptProvider, { provider: name, secretRef }: ScriptTarget) {
     const uri = await readCredential(secretRef);
     active();
-    return provider.open(uri, (id) =>
-      send({ type: "session", provider: name, secretRef, id } satisfies FromScript)
+    return provider.open(uri, (id, ended = false) =>
+      send({ type: "session", provider: name, secretRef, id, ended } satisfies FromScript)
     );
   }
   async function database(target: ScriptTarget) {
@@ -124,7 +122,11 @@ process.on("message", async (message: ToScript) => {
 
   let reply: FromScript;
   try {
-    reply = { type: "result", value: await run(message) };
+    const value = await run(message);
+    reply =
+      providerInfo(message.input.target.provider)?.kind === "sql"
+        ? { type: "result", value: JSON.stringify(value), exact: true }
+        : { type: "result", value };
   } catch (error) {
     controller.abort();
     let known = error instanceof RunnelError ? error : undefined;

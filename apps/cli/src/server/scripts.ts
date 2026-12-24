@@ -4,6 +4,7 @@ import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import {
+  ERRORS,
   type ErrorCode,
   type Format,
   type Json,
@@ -12,8 +13,8 @@ import {
   RunnelError,
   type Target,
 } from "../protocol.ts";
-import { providers, unsupported } from "../providers/index.ts";
 import type { ProviderClient } from "../providers/provider.ts";
+import { parseResult } from "../shared/json.ts";
 import type { Databases } from "./databases.ts";
 
 export type ScriptTarget = Resolved & { provider: string; secretRef: string };
@@ -37,18 +38,28 @@ export type ToScript =
   | { type: "stop" };
 export type FromScript =
   | { type: "connect"; id: number; target: Target }
-  | { type: "session"; provider: string; secretRef: string; id: string }
-  | { type: "result"; value: Json }
+  | { type: "session"; provider: string; secretRef: string; id: string; ended: boolean }
+  /** From an SQL database as text, which can hold numbers with more digits than JavaScript keeps. */
+  | { type: "result"; value: Json; exact?: false }
+  | { type: "result"; value: string; exact: true }
   | { type: "error"; code: ErrorCode };
+
+/** Only a code leaves the script's process, so say where the rest is. */
+const scriptError = (code: ErrorCode) =>
+  new RunnelError(
+    code,
+    code === "QueryInvalid" || code === "ConstraintViolated"
+      ? `${ERRORS[code]} To see why, catch the error in the script and return its message.`
+      : undefined
+  );
 
 function execute(databases: Databases, input: Input, resolve: Resolve, deadline: number | null) {
   return Effect.gen(function* () {
     const info = providerInfo(input.target.provider);
     if (!info) return yield* Effect.fail(new RunnelError("ProviderUnsupported"));
-    if (!providers[info.id].script) return yield* Effect.fail(unsupported(info, "run"));
 
     const scope = yield* Effect.scope;
-    const sessions = new Map<string, { client: Promise<ProviderClient>; ids: string[] }>();
+    const sessions = new Map<string, { client: Promise<ProviderClient>; ids: Set<string> }>();
     const exited = Promise.withResolvers<number | null>();
     let result: Effect.Effect<Json, RunnelError> = Effect.fail(new RunnelError("ScriptFailed"));
     const child = yield* Effect.try({
@@ -73,7 +84,7 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
     child.on("message", (message: FromScript) => {
       switch (message.type) {
         case "session": {
-          const { provider, secretRef, id } = message;
+          const { provider, secretRef, id, ended } = message;
           let held = sessions.get(secretRef);
           if (!held) {
             // Borrow now. The connection may be removed before the script ends.
@@ -83,10 +94,11 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
                 .pipe(Effect.provideService(Scope.Scope, scope))
             );
             client.catch(() => {});
-            held = { client, ids: [] };
+            held = { client, ids: new Set() };
             sessions.set(secretRef, held);
           }
-          held.ids.push(id);
+          if (ended) held.ids.delete(id);
+          else held.ids.add(id);
           break;
         }
         case "connect": {
@@ -103,10 +115,10 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
           break;
         }
         case "result":
-          result = Effect.succeed(message.value);
+          result = Effect.succeed(message.exact ? parseResult(message.value) : message.value);
           break;
         case "error":
-          result = Effect.fail(new RunnelError(message.code));
+          result = Effect.fail(scriptError(message.code));
           break;
       }
     });
@@ -120,9 +132,9 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
       }
       // Even after a crash or a blocked event loop, the server has the session IDs.
       yield* Effect.forEach(
-        sessions.values(),
+        [...sessions.values()].filter(({ ids }) => ids.size),
         ({ client, ids }) =>
-          Effect.tryPromise(async () => (await client).endSessions?.(ids)).pipe(Effect.ignore),
+          Effect.tryPromise(async () => (await client).endSessions?.([...ids])).pipe(Effect.ignore),
         { concurrency: "unbounded", discard: true }
       ).pipe(Effect.timeout(2000), Effect.ignore);
     });

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type Client from "pg/lib/client.js";
 import { prepareValue } from "pg/lib/utils.js";
 import {
@@ -13,10 +14,11 @@ import { fit, parameters } from "../sql/rows.ts";
 import { connect } from "./client.ts";
 import { failure } from "./errors.ts";
 import { makePool } from "./pool.ts";
-import { DATABASES, TABLE, TABLES } from "./schema.ts";
+import { DATABASES, END_SESSIONS, TABLE, TABLES } from "./schema.ts";
+import { readSession } from "./session.ts";
 import { execute } from "./statement.ts";
 import { readUri } from "./uri.ts";
-import { columns, type Step, TYPE_STEPS, typeParameters } from "./values.ts";
+import { columns, exact, type Step, TYPE_STEPS, typeParameters } from "./values.ts";
 
 /** One of Runnel's own statements, which all return one JSON value. */
 async function read<T>(client: Client, sql: string, values: unknown[] = []) {
@@ -29,8 +31,6 @@ function open(uri: string): SqlClient {
   const config = readUri(uri);
   const pools = new Map<string, ReturnType<typeof makePool>>();
   function pool(db: string) {
-    // The server cuts a longer name short and would open another database.
-    if (db.includes("\0") || Buffer.byteLength(db) > 63) throw new RunnelError("InputInvalid");
     const found = pools.get(db) ?? makePool((signal) => connect(config, db, signal));
     pools.set(db, found);
     return found;
@@ -117,7 +117,7 @@ function open(uri: string): SqlClient {
               ...(affected === undefined ? {} : { affected }),
             };
           const steps = await read<Step[]>(client, TYPE_STEPS, typeParameters(fields));
-          const typed = columns(fields, steps ?? []);
+          const typed = columns(fields, steps ?? [], exact);
           const converted = (function* () {
             for (const row of rows)
               yield typed.map(({ convert }, i): Json => {
@@ -139,6 +139,23 @@ function open(uri: string): SqlClient {
         if (code === "ResultTooLarge" || code === "ResultInvalid") throw unusable(code);
         throw failure(error, sql, config.leaks);
       }
+    },
+    async endSessions(ids) {
+      const sessions = Map.groupBy(ids.map(readSession), ({ db }) => db);
+      const signal = AbortSignal.timeout(10000);
+      await Promise.all(
+        Array.from(sessions, async ([db, ended]) => {
+          const values = [
+            ended.map(({ application }) => application),
+            ended.map(({ backend }) => backend),
+          ];
+          // A statement can still be on its way when its client is gone.
+          for (let i = 0; i < 2; i++) {
+            if (i) await delay(250);
+            await ask(db, signal, (client) => read(client, END_SESSIONS, values));
+          }
+        })
+      );
     },
     async close() {
       await Promise.all(Array.from(pools.values(), (pool) => pool.close()));
