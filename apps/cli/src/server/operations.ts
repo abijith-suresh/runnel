@@ -12,6 +12,7 @@ import {
   LIMITS,
   type Databases as Names,
   type OperationName,
+  type ProviderInfo,
   providerInfo,
   RunnelError,
   type Settings,
@@ -145,12 +146,18 @@ export function makeOperations(
   function resolve(
     catalog: Catalog,
     input: Target,
-    accept?: (chosen: ReturnType<typeof chooseConnection>) => void
+    named?: (names: ConnectionName) => void,
+    accept?: (provider: ProviderInfo) => void
   ): Effect.Effect<ScriptTarget, RunnelError> {
     return Effect.gen(function* () {
-      const chosen = yield* attempt(() => chooseConnection(catalog, input));
-      yield* attempt(() => accept?.(chosen));
-      const { env, connection, item } = chosen;
+      const { env, connection, item } = yield* attempt(() => chooseConnection(catalog, input));
+      named?.({ env, connection });
+      // Say what no choice of database would change before asking for one.
+      yield* attempt(() => {
+        const info = providerInfo(item.provider);
+        if (!info) throw new RunnelError("ProviderUnsupported");
+        accept?.(info);
+      });
       let db = yield* attempt(() => storedDatabase(item, input.db));
       if (db === undefined) {
         const names = yield* load({ env, connection }, item).pipe(
@@ -219,11 +226,8 @@ export function makeOperations(
   ) {
     return record(operation, terminal, (catalog, named) =>
       Effect.gen(function* () {
-        const target = yield* resolve(catalog, input, ({ env, connection, item }) => {
-          named({ env, connection });
-          // Say so before asking for a database that would not help.
-          const info = providerInfo(item.provider);
-          if (kind && info && info.kind !== kind) throw unsupported(info, operation);
+        const target = yield* resolve(catalog, input, named, (provider) => {
+          if (kind && provider.kind !== kind) throw unsupported(provider, operation);
         });
         const { env, connection, db } = target;
         const result = yield* run(target, catalog).pipe(interruptOnStop);

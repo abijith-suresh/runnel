@@ -155,6 +155,12 @@ test("catalog edits are observed, invalid catalogs stay intact, and selection er
   save(data);
   assert.match(await h.error("DatabaseRequired", "collections"), /Databases: "another", "db"\.$/);
   assert.equal(h.record().pid, pid);
+  // Written by a later version of Runnel. No choice of database would help.
+  connection.provider = "future";
+  save(data);
+  await h.error("ProviderUnsupported", "collections");
+  await h.error("ProviderUnsupported", "collections", "-d", "db");
+  assert.equal((await h.ok("history")).entries[0].connection, "primary");
   save({ ...data, environments: { ["__proto__"]: data.environments.work } });
   await h.error("CatalogInvalid", "connection", "list");
   save({ ...data, uri });
