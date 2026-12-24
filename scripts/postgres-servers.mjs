@@ -80,6 +80,24 @@ function certificates(dir) {
       "-subj",
       `/CN=${name}`
     );
+  for (const [name, ...algorithm] of [
+    ["ed25519", "-newkey", "ed25519"],
+    ["pss-sha1", "-newkey", "rsa:2048", "-sha1", "-sigopt", "rsa_padding_mode:pss"],
+  ])
+    openssl(
+      "req",
+      "-x509",
+      ...algorithm,
+      "-nodes",
+      "-days",
+      "2",
+      "-keyout",
+      `${name}.key`,
+      "-out",
+      `${name}.crt`,
+      "-subj",
+      "/CN=localhost"
+    );
   signed("server", "localhost", "subjectAltName=DNS:localhost");
   signed("client", "certuser");
 }
@@ -241,6 +259,18 @@ default_pool_size = 1
     ports,
     /** Runs `psql` beside the servers, with their ports as seen from there. */
     psql: (...args) => podman("exec", `${pod}-plain`, "psql", "-X", "-w", "-At", ...args),
+    /** Gives the server with TLS another certificate. */
+    certify: async (name) => {
+      const files = ["crt", "key"].map(
+        (type) => `cat ${inside}/certs/${name}.${type} > ${inside}/certs/server.${type}`
+      );
+      await podman("exec", `${pod}-tls`, "sh", "-c", files.join("; "));
+      await podman(
+        ...["exec", `${pod}-tls`, "psql", "-U", "postgres", "-p", String(PORTS.tls)],
+        ...["-c", "select pg_reload_conf()"]
+      );
+      await delay(500);
+    },
     inside: PORTS,
   };
 }

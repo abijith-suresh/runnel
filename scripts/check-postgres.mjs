@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -36,6 +38,13 @@ const postgres = `${shared}
   create table stored (value text);
   create domain document as jsonb;
   create table wrapped (doc document, docs document[], list jsonb[]);
+  create table cancelled (tag text);
+  do $$ begin
+    execute 'create type wide as enum ('
+      || (select string_agg(quote_literal(n || repeat('x', 50)), ',') from generate_series(1, 3000) as n) || ')';
+    execute 'create table wide_columns ('
+      || (select string_agg('c' || n || ' wide', ',') from generate_series(1, 12) as n) || ')';
+  end $$;
   grant select on "über.""table", numbers to reader;
   grant usage on schema customers to reader;
   grant select on customers.customers to reader;
@@ -239,6 +248,40 @@ const active = async (text) =>
     )
   );
 
+/**
+ * Puts a slow network in front of a server. What the server says about a statement's one parameter
+ * waits for the next connection, which is the one with a request to cancel, and arrives after it.
+ */
+async function distant(t, port) {
+  const described = Buffer.from("t\0\0\0\n\0\x01");
+  let release = () => {};
+  const proxy = createServer((near) => {
+    release();
+    const far = connect(port, "127.0.0.1");
+    for (const [from, to] of [
+      [near, far],
+      [far, near],
+    ]) {
+      let sent = Promise.resolve();
+      from.on("error", () => {});
+      from.on("close", () => setTimeout(() => to.destroy(), 100));
+      from.on("data", (chunk) => {
+        let wait = delay(100);
+        if (from === far && chunk.includes(described)) {
+          wait = new Promise((resolve) => {
+            release = () => setTimeout(resolve, 200);
+          });
+          proxy.emit("waiting");
+        }
+        sent = Promise.all([sent, wait]).then(() => to.destroyed || to.write(chunk));
+      });
+    }
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  t.after(() => proxy.close());
+  return proxy;
+}
+
 async function interrupted(h, started, ...args) {
   const { child, done } = h.start(args, "");
   await started();
@@ -310,6 +353,12 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       }
       const { rows } = await ok("query", "select value from stored order by value");
       assert.deepEqual(rows, [["deep"], ["long"]]);
+
+      const wide = await error("describe", "wide_columns");
+      assert.deepEqual(wide, {
+        code: "ResultTooLarge",
+        message: "The result is larger than 512 KiB. Return less data.",
+      });
 
       const large = "select jsonb_agg(n) from generate_series(1, 1500000) as n";
       const cut = await ok("query", large);
@@ -407,6 +456,36 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       })
     ),
 
+    t.test("a cancelled statement writes nothing over a slow network", async (t) => {
+      const h = await setup(t);
+      await Promise.all(
+        ["mood[]", "int4[]", "late int4[]"].map(async (name) => {
+          const connection = name.replace(/\W+/g, "-");
+          const proxy = await distant(t, pg.ports.plain);
+          const uri = h.uri("owner", "plain");
+          await h.add(connection, uri.replace(/:\d+\//, `:${proxy.address().port}/`));
+          const type = name.replace("late ", "");
+          const value = type === "mood[]" ? "ok" : 1;
+          const args = [
+            "query",
+            `insert into cancelled select '${name}' from (select pg_sleep(1)) s where $1::${type} is not null`,
+            ...["--params", JSON.stringify([[value]])],
+          ];
+          if (name === type)
+            return interrupted(
+              h,
+              () => once(proxy, "waiting"),
+              ...[...args, "-c", connection, "-d", "shop"]
+            );
+          assert.equal((await h.on(connection).error(...args)).code, "DatabaseTimedOut");
+        })
+      );
+      await delay(2000);
+      await h.add("owner", h.uri("owner", "plain"));
+      const { rows } = await h.on("owner").ok("query", "select tag from cancelled");
+      assert.deepEqual(rows, []);
+    }),
+
     t.test("PgBouncer in transaction mode", async (t) => {
       const h = await setup(t);
       const added = await h.add("alias", h.uri("reader", "bouncer", "/alias"));
@@ -466,8 +545,25 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
         "sslmode=require&sslmode=disable",
         "channel_binding=yes",
         "sslmod=require",
+        "ssl=1",
+        "ssl=require",
+        "ssl=on",
+        "ssl=true",
+        "requiressl=1",
+        "requiressl=0",
+        "sslmode=disable&ssl=true",
+        "ssl=true&sslmode=disable",
+        "sslmode=disable&requiressl=1",
+        "sslmode=",
+        "sslmode=require&sslmode=",
+        "channel_binding=",
+        "channel_binding=require&channel_binding=disable",
+        "gssencmode=require",
+        "gssencmode=disable",
+        "gssencmode=",
       ])
-        cases.push({ user: "owner", server: "tls", host: "localhost", query });
+        for (const server of ["plain", "tls"])
+          cases.push({ user: "owner", server, host: "localhost", query });
       const client = `sslcert=${pg.certs}/client.crt&sslkey=${pg.certs}/client.key`;
       for (const query of [
         "",
@@ -501,6 +597,22 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       await Promise.all(Array.from({ length: 6 }, worker));
       t.diagnostic(`${cases.length} connection strings: ${JSON.stringify(outcomes)}`);
       assert(outcomes.both > 20 && outcomes.neither > 20);
+
+      // Nothing else uses this server. Postgres finds no hash in the first certificate, and the
+      // driver none in the second.
+      const secured = "select ssl::text from pg_stat_ssl where pid = pg_backend_pid()";
+      for (const certificate of ["ed25519", "pss-sha1"]) {
+        await pg.certify(certificate);
+        for (const query of ["sslmode=prefer", "sslmode=require", "channel_binding=disable"]) {
+          const name = `${certificate}-${query.replace("=", "-")}`;
+          const added = await h.add(name, h.uri("owner", "tls", `/shop?${query}`, "localhost"));
+          assert(added.ok, `${name}: ${JSON.stringify(added)}`);
+          assert.deepEqual((await h.on(name).ok("query", secured)).rows, [["true"]]);
+        }
+        const bound = h.uri("owner", "tls", "/shop?channel_binding=require", "localhost");
+        const { error } = await h.add(`${certificate}-bound`, bound);
+        assert.match(error.message, /certificate .* channel_binding=disable/);
+      }
     }),
 
     t.test("no password in processes or files", async (t) => {
