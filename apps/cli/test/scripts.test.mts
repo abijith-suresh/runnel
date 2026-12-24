@@ -246,8 +246,9 @@ test("handles, driver errors, process arguments, environment and IPC contain no 
   );
   f.script(`
     import assert from 'node:assert/strict';
+    import {getEventListeners} from 'node:events';
     import {inspect} from 'node:util';
-    export default async ({db,connect})=>{
+    export default async ({db,connect,signal})=>{
       const other=await connect({db:'reports'});
       const collection=db.collection("items");
       const error=await collection.findOne().catch(e=>e);
@@ -260,7 +261,17 @@ test("handles, driver errors, process arguments, environment and IPC contain no 
         const text=[inspect(handle,{showHidden:true,showProxy:true}),JSON.stringify(handle),String(handle)];
         assert.doesNotMatch(text.join(" "),/fixture-user|fixture-password|mongodb:\\/\\//);
       }
-      return true;
+      assert.equal(getEventListeners(signal,"abort").length,0);
+      const listeners=new Set();
+      const {addEventListener}=signal;
+      signal.addEventListener=function(type,listener,...rest){
+        listeners.add(listener);
+        return addEventListener.call(this,type,listener,...rest);
+      };
+      await collection.findOne({},{signal}).catch(()=>{});
+      // The driver has its own when a script hands it the signal.
+      for(const listener of listeners)assert.equal(listener.call(signal),undefined);
+      return listeners.size>0;
     }`);
   assert.equal((await f.ok(...f.args)).value, true);
   const messages = readFileSync(traffic, "utf8");

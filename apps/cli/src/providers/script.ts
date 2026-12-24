@@ -13,7 +13,14 @@ import type { ScriptProvider } from "./provider.ts";
 if (!process.send) throw new RunnelError("ScriptFailed");
 const send = process.send.bind(process);
 delete process.send;
+/** For the providers. What they do when it aborts is none of the script's business. */
 const controller = new AbortController();
+/** For the script, which can read the listeners of its own signal. None of them is Runnel's. */
+const visible = new AbortController();
+function end() {
+  controller.abort();
+  visible.abort();
+}
 const pending = new Map<number, PromiseWithResolvers<ScriptTarget>>();
 /** The script's own provider comes first. The others load when `connect` reaches for one. */
 const loaded = new Map<string, ScriptProvider>();
@@ -95,10 +102,16 @@ async function run({ input, deadline }: Extract<ToScript, { type: "run" }>) {
   }
 
   active();
-  const returned: unknown = script.default({ ...context, db, args, signal, connect });
+  const returned: unknown = script.default({
+    ...context,
+    db,
+    args,
+    signal: visible.signal,
+    connect,
+  });
   const value = types.isPromise(returned) ? await returned : returned;
   active();
-  controller.abort();
+  end();
   return encode(value, format);
 }
 
@@ -111,7 +124,7 @@ new Worker(
   { eval: true }
 ).unref();
 process.on("message", async (message: ToScript) => {
-  if (message.type === "stop") return controller.abort();
+  if (message.type === "stop") return end();
   if (message.type !== "run") {
     const request = pending.get(message.id);
     pending.delete(message.id);
@@ -128,7 +141,7 @@ process.on("message", async (message: ToScript) => {
         ? { type: "result", value: JSON.stringify(value), exact: true }
         : { type: "result", value };
   } catch (error) {
-    controller.abort();
+    end();
     let known = error instanceof RunnelError ? error : undefined;
     for (const provider of loaded.values()) known ??= provider.failure(error);
     const code = known?.code;

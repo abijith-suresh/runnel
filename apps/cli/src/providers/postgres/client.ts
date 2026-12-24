@@ -80,7 +80,9 @@ export async function connect(
     // Without a listener, a lost connection would end this process.
     client.on("error", () => {});
     const login = watchLogin(client, config.channelBinding === "require");
-    const destroy = () => client.connection.stream.destroy();
+    const destroy = () => {
+      client.connection.stream.destroy();
+    };
     signal.addEventListener("abort", destroy, { once: true });
     try {
       signal.throwIfAborted();

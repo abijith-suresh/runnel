@@ -271,6 +271,7 @@ test("the script gets the database's error, and the terminal its code", async (t
 
 /** Follows everything that the values lead to. Returns the texts and names that it finds. */
 const walk = String.raw`
+import { getEventListeners } from "node:events";
 import { inspect } from "node:util";
 export function walk(...roots) {
   const texts = [];
@@ -291,6 +292,7 @@ export function walk(...roots) {
       try { queue.push(value[key]); } catch (error) { queue.push(error); }
     }
     if (value instanceof Map || value instanceof Set) queue.push(...value);
+    if (value instanceof EventTarget) queue.push(...getEventListeners(value, "abort"));
   }
   return texts.join("\n");
 }`;
@@ -329,7 +331,9 @@ test("nothing a script gets leads to the connection string, the user or the pass
   writeFileSync(h.file("walk.mjs"), walk);
   writeFileSync(
     h.file("walked.mjs"),
-    `import { walk } from "./walk.mjs";
+    `import { getEventListeners } from "node:events";
+    import { writeFileSync } from "node:fs";
+    import { walk } from "./walk.mjs";
     export default async ({ db, connect, signal }) => {
       const events = [];
       for (const name of ["warning", "unhandledRejection", "uncaughtExceptionMonitor"])
@@ -339,6 +343,18 @@ test("nothing a script gets leads to the connection string, the user or the pass
         for (const site of sites) seen.push(site.getThis(), site.getFunction());
         return "stack";
       };
+      // Whatever listens to the signal while a client connects or works, and what that returns.
+      const listeners = new Set();
+      const { addEventListener } = signal;
+      signal.addEventListener = function (type, listener, ...rest) {
+        listeners.add(listener);
+        return addEventListener.call(this, type, listener, ...rest);
+      };
+      const watch = setInterval(() => {
+        for (const listener of getEventListeners(signal, "abort")) listeners.add(listener);
+      });
+      await Promise.all([1, 2, 3].map(() => db.query("select 1")));
+      clearInterval(watch);
       const spy = { toPostgres(...args) { seen.push(this, ...args); new Error().stack; return "x"; } };
       const client = await db.connect();
       const pending = client.query("select $1", [spy]);
@@ -353,14 +369,15 @@ test("nothing a script gets leads to the connection string, the user or the pass
       client.release();
       await keep(client.query("released"));
       try { client.release() } catch (error) { errors.push(error) }
+      const returned = [...listeners].map((listener) => listener.call(signal));
+      writeFileSync("walked.txt", walk(db, client, results, errors, seen, events, other, signal, returned, ...listeners));
       return { shown, count: errors.length, codes: errors.map(({ code }) => code),
-        frozen: Object.isFrozen(db) && Object.isFrozen(client),
-        text: walk(db, client, results, errors, seen, events, other, signal) };
+        frozen: Object.isFrozen(db) && Object.isFrozen(client) };
     };`
   );
-  const { shown, count, codes, frozen, text } = (
-    await h.ok("run", h.file("walked.mjs"), "-c", "app")
-  ).value;
+  const { shown, count, codes, frozen } = (await h.ok("run", h.file("walked.mjs"), "-c", "app"))
+    .value;
+  const text = readFileSync(join(h.dir, "walked.txt"), "utf8");
   assert.equal(shown, 'role "agent" is unknown');
   assert(frozen);
   assert.equal(count, 11);
@@ -374,6 +391,8 @@ test("nothing a script gets leads to the connection string, the user or the pass
     "postgres://",
     "agent",
     "saslSession",
+    // Whoever has the socket can ask the driver for the password.
+    "_writableState",
   ])
     assert(!text.includes(secret), `The script reaches ${secret}`);
   // What the server and the script's process tell each other.
