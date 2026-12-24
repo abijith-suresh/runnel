@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { Pool } from "pg";
 import { harness, until } from "../apps/cli/test/harness.mts";
 import { servers } from "./postgres-servers.mjs";
 
@@ -52,10 +53,18 @@ const postgres = `${shared}
 
 const files = mkdtempSync(join(tmpdir(), "runnel-postgres-"));
 let pg;
+/** The test's own way in to the plain server, to see what Runnel has it doing. */
+let beside;
 test.before(async () => {
   pg = await servers(files, { postgres, old: shared, cockroach: shared });
+  const { password, ports } = pg;
+  const server = { host: "127.0.0.1", port: ports.plain, database: "postgres" };
+  beside = new Pool({ ...server, user: "postgres", password });
 });
-test.after(() => rmSync(files, { recursive: true, force: true }));
+test.after(async () => {
+  await beside?.end();
+  rmSync(files, { recursive: true, force: true });
+});
 
 /** A server of Runnel's own, whose every reply is searched for the password. */
 async function setup(t) {
@@ -237,16 +246,17 @@ async function explore({ on, run, file, check }) {
   return typo.message;
 }
 
-/** Statements the database is running now, seen from beside it. */
-const active = async (text) =>
-  Number(
-    await pg.psql(
-      "-U",
-      "postgres",
-      "-c",
-      `select count(*) from pg_stat_activity where state = 'active' and query like '%${text}%' and pid <> pg_backend_pid()`
-    )
+/**
+ * Statements the database is running now, seen from beside it. Not through `psql`: starting that in
+ * a busy container can take longer than the statement being looked for.
+ */
+async function active(text) {
+  const { rows } = await beside.query(
+    "select count(*) from pg_stat_activity where state = 'active' and query like $1 and pid <> pg_backend_pid()",
+    [`%${text}%`]
   );
+  return Number(rows[0].count);
+}
 
 /**
  * Puts a slow network in front of a server. What the server says about a statement's one parameter
@@ -495,7 +505,7 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       // PgBouncer has one server connection for each database and user, so the insert has to wait.
       await h.add("queue", h.uri("owner", "bouncer", "/queue"));
       const queue = ["-c", "queue", "-d", "queue"];
-      const busy = h.cli("query", "select pg_sleep(4), 'pool is busy'", ...queue);
+      const busy = h.cli("query", "select pg_sleep(10), 'pool is busy'", ...queue);
       await until(async () => (await active("pool is busy")) === 1);
       const insert = "insert into marks values ('queued')";
       await interrupted(h, () => delay(1000), "query", insert, ...queue);
@@ -619,7 +629,7 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       const h = await setup(t);
       await h.add("owner", h.uri("owner", "plain"));
       const { done } = h.start(
-        ["query", "select pg_sleep(2), 'looking around'", "-c", "owner", "-d", "shop"],
+        ["query", "select pg_sleep(10), 'looking around'", "-c", "owner", "-d", "shop"],
         ""
       );
       await until(async () => (await active("looking around")) === 1);

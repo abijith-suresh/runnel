@@ -5,12 +5,18 @@ import { readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { BSON, MongoClient } from "mongodb";
 import { harness, until } from "../apps/cli/test/harness.mts";
+import { atExit, pull } from "./containers.mjs";
+
+const IMAGE = "docker.io/mongodb/mongodb-community-server:8.0.40-ubuntu2204";
 
 test("authenticated MongoDB replica set", async (t) => {
+  await pull(IMAGE);
   const name = `runnel-check-${randomUUID()}`;
   const podman = (args, input) => execFileSync("podman", args, { input, encoding: "utf8" }).trim();
+  atExit("rm", "--force", "--ignore", "--volumes", "--time", "0", name);
   podman([
     "run",
+    "--pull=never",
     "--rm",
     "--detach",
     "--name",
@@ -19,11 +25,10 @@ test("authenticated MongoDB replica set", async (t) => {
     "127.0.0.1::27017",
     "--entrypoint",
     "bash",
-    "docker.io/mongodb/mongodb-community-server:8.0-ubuntu2204",
+    IMAGE,
     "-ec",
     "umask 077; head -c 48 /dev/urandom | base64 > /tmp/key; exec mongod --replSet rs --keyFile /tmp/key --bind_ip_all",
   ]);
-  t.after(() => podman(["rm", "--force", "--volumes", name]));
   const address = podman(["port", name, "27017"]);
   assert.match(address, /^127\.0\.0\.1:\d+$/);
   const base = `mongodb://${address}/?directConnection=true`;

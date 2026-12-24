@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { atExit, podman, pull } from "./containers.mjs";
 
 const IMAGES = {
   postgres: "docker.io/library/postgres:17.12-alpine",
@@ -14,7 +15,6 @@ const IMAGES = {
 const PORTS = { plain: 5432, tls: 5433, old: 5434, bouncer: 6432, cockroach: 26257 };
 
 const run = promisify(execFile);
-const podman = async (...args) => (await run("podman", args)).stdout.trim();
 async function ready(...args) {
   const deadline = Date.now() + 60000;
   for (;;) {
@@ -109,6 +109,7 @@ function certificates(dir) {
  * ends.
  */
 export async function servers(files, { postgres, old, cockroach }) {
+  await Promise.all(Object.values(IMAGES).map(pull));
   const pod = `runnel-check-${randomUUID()}`;
   const password = randomUUID();
   const certs = join(files, "certs");
@@ -161,17 +162,11 @@ default_pool_size = 1
     ${cockroach}`
   );
 
-  // Also when someone stops the check halfway.
-  process.once("exit", () =>
-    execFileSync("podman", ["pod", "rm", "--force", "--ignore", "--time", "0", pod], {
-      stdio: "ignore",
-    })
-  );
-  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1));
   const start = (name, image, options, ...command) =>
     podman(
       "run",
       "--detach",
+      "--pull=never",
       "--pod",
       pod,
       "--name",
@@ -201,13 +196,9 @@ default_pool_size = 1
       "sh",
       ...["fsync=off", `port=${PORTS[name]}`, ...settings].flatMap((setting) => ["-c", setting])
     );
-  await podman(
-    "pod",
-    "create",
-    "--name",
-    pod,
-    ...Object.values(PORTS).flatMap((port) => ["--publish", `127.0.0.1::${port}`])
-  );
+  atExit("pod", "rm", "--force", "--ignore", "--time", "0", pod);
+  const publish = Object.values(PORTS).flatMap((port) => ["--publish", `127.0.0.1::${port}`]);
+  execFileSync("podman", ["pod", "create", "--name", pod, ...publish], { stdio: "pipe" });
   await Promise.all([
     server("plain", "postgres"),
     server("old", "old"),
