@@ -102,7 +102,7 @@ try {
 } finally {
   run("server", "stop");
 }
-const tests = ["cli", "lifecycle", "http", "scripts"].map(
+const tests = ["cli", "lifecycle", "http", "scripts", "postgres"].map(
   (name) => `apps/cli/test/${name}.test.mts`
 );
 execFileSync(process.execPath, ["--test", "--test-concurrency=4", ...tests], {

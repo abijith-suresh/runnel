@@ -1,0 +1,300 @@
+import { EventEmitter, once } from "node:events";
+import { createServer, type Socket } from "node:net";
+import type { TestContext } from "node:test";
+import { DATABASES, TABLE, TABLES } from "../src/providers/postgres/schema.ts";
+import { TYPE_STEPS } from "../src/providers/postgres/values.ts";
+
+type Failure = { code: string; message: string; [field: string]: string };
+export type Answer = {
+  columns?: { name: string; type: number }[];
+  rows?: (string | null)[][];
+  /** What the server says at the end, such as "UPDATE 2". */
+  tag?: string;
+  error?: Failure;
+  /** An error that only shows once everything is sent, as for a deferred constraint. */
+  commitError?: Failure;
+  copy?: "in" | "out";
+  /** Runs until a cancel request, or until the client leaves when it is "queued". */
+  runs?: true | "queued";
+};
+type Options = {
+  databases?: string[];
+  /** Databases that refuse everyone. */
+  closed?: string[];
+  password?: string;
+  tables?: unknown;
+  describe?: (table: string) => unknown;
+  query?: (sql: string, params: (string | null)[]) => Answer;
+};
+
+/** The types the tests use, by object ID. An array names its element. */
+const TYPES: Record<number, { name: string; element?: number }> = {
+  16: { name: "boolean" },
+  20: { name: "bigint" },
+  23: { name: "integer" },
+  25: { name: "text" },
+  701: { name: "double precision" },
+  1184: { name: "timestamp with time zone" },
+  1700: { name: "numeric" },
+  3802: { name: "jsonb" },
+  1009: { name: "text[]", element: 25 },
+  1016: { name: "bigint[]", element: 20 },
+};
+function steps(oids: string) {
+  return (oids.match(/\d+/g) ?? []).flatMap((oid, index) => {
+    const { name = "unknown", element } = TYPES[Number(oid)] ?? {};
+    const step = { column: index + 1, name, delimiter: "," };
+    return element
+      ? [
+          { ...step, oid: Number(oid), kind: "array" },
+          { ...step, oid: element, kind: "plain" },
+        ]
+      : [{ ...step, oid: Number(oid), kind: "plain" }];
+  });
+}
+
+const int16 = (value: number) => {
+  const bytes = Buffer.alloc(2);
+  bytes.writeInt16BE(value);
+  return bytes;
+};
+const int32 = (value: number) => {
+  const bytes = Buffer.alloc(4);
+  bytes.writeInt32BE(value);
+  return bytes;
+};
+const text = (value: string) => Buffer.from(`${value}\0`);
+const frame = (type: string, ...parts: Buffer[]) => {
+  const body = Buffer.concat(parts);
+  return Buffer.concat([Buffer.from(type), int32(body.length + 4), body]);
+};
+const errorFrame = ({ code, message, ...fields }: Failure) =>
+  frame(
+    "E",
+    ...Object.entries({ S: "ERROR", V: "ERROR", C: code, M: message, ...fields }).map(
+      ([field, value]) => text(`${field}${value}`)
+    ),
+    Buffer.from([0])
+  );
+const json = (value: unknown): Answer => ({
+  columns: [{ name: "value", type: 114 }],
+  rows: [[value === null ? null : JSON.stringify(value)]],
+});
+
+/** Just enough of Postgres to answer Runnel. `scripts/check-postgres.mjs` uses the real one. */
+export async function postgres(t: TestContext, options: Options = {}) {
+  const { databases = ["postgres", "shop"], closed = [] } = options;
+  const startups: Record<string, string>[] = [];
+  /** Every statement in order, each with the connection it came over. */
+  const statements: { client: number; sql: string; params: (string | null)[] }[] = [];
+  /** How many rows each portal was asked for. */
+  const fetches: number[] = [];
+  const events = new EventEmitter();
+  const sockets = new Set<Socket>();
+  const running = new Map<number, () => void>();
+  let clients = 0;
+  let encryptionRequests = 0;
+
+  function answer(sql: string, params: (string | null)[], db: string): Answer {
+    if (sql === DATABASES) return json(databases.map((name) => ({ name, current: name === db })));
+    if (sql === TABLES) return json(options.tables ?? [{ name: "items", type: "table" }]);
+    if (sql === TABLE) return json(options.describe?.(String(params[0])) ?? null);
+    if (sql === TYPE_STEPS) return json(steps(String(params[0])));
+    return options.query?.(sql, params) ?? { columns: [{ name: "n", type: 23 }], rows: [["1"]] };
+  }
+
+  function serve(socket: Socket) {
+    const client = ++clients;
+    let db = "";
+    let input = Buffer.alloc(0);
+    let started = false;
+    let transaction = "I";
+    let failed = false;
+    let sql = "";
+    let params: (string | null)[] = [];
+    let current: Answer = {};
+    let sent = 0;
+    const ready = () => frame("Z", Buffer.from(transaction));
+    const fail = (error: Failure) => {
+      failed = true;
+      socket.write(errorFrame(error));
+    };
+
+    function startup(body: Buffer) {
+      const code = body.readInt32BE(0);
+      if (code === 80877103) {
+        encryptionRequests++;
+        return socket.write("N");
+      }
+      if (code === 80877102) {
+        const pid = body.readInt32BE(4);
+        if (body.readInt32BE(8) === pid + 1000) running.get(pid)?.();
+        events.emit("cancel", pid);
+        return socket.end();
+      }
+      const words = body.toString("utf8", 4).split("\0");
+      const settings: Record<string, string> = {};
+      for (let i = 0; words[i]; i += 2) settings[words[i] ?? ""] = words[i + 1] ?? "";
+      startups.push(settings);
+      ({ database: db = "" } = settings);
+      started = true;
+      if (options.password === undefined) enter();
+      else socket.write(frame("R", int32(3)));
+    }
+    function enter(password = options.password) {
+      if (password !== options.password)
+        return socket.end(errorFrame({ code: "28P01", message: `no entry for "${password}"` }));
+      if (!databases.includes(db))
+        return socket.end(errorFrame({ code: "3D000", message: `no database "${db}"` }));
+      if (closed.includes(db))
+        return socket.end(errorFrame({ code: "42501", message: `keep out of "${db}"` }));
+      socket.write(
+        Buffer.concat([
+          frame("R", int32(0)),
+          frame("K", int32(client), int32(client + 1000)),
+          ready(),
+        ])
+      );
+    }
+    function execute(limit: number) {
+      const { columns, rows = [], tag, error, copy, runs } = current;
+      fetches.push(limit);
+      if (error) return fail(error);
+      if (copy) return socket.write(frame(copy === "in" ? "G" : "H", Buffer.from([0, 0, 0])));
+      if (runs) {
+        events.emit("running", client);
+        if (runs === true)
+          running.set(client, () => fail({ code: "57014", message: "canceling statement" }));
+        return;
+      }
+      const batch = limit ? rows.slice(sent, sent + limit) : rows.slice(sent);
+      sent += batch.length;
+      for (const row of batch)
+        socket.write(
+          frame(
+            "D",
+            int16(row.length),
+            ...row.flatMap((value) =>
+              value === null ? [int32(-1)] : [int32(Buffer.byteLength(value)), Buffer.from(value)]
+            )
+          )
+        );
+      // Like the real one, it only notices the end when it was asked for more than there is.
+      if (limit && batch.length === limit) socket.write(frame("s"));
+      else socket.write(frame("C", text(tag ?? (columns ? `SELECT ${rows.length}` : "DONE"))));
+    }
+    function message(type: string, body: Buffer) {
+      if (type === "S" || type === "Q") {
+        if (type === "Q")
+          statements.push({ client, sql: body.toString("utf8", 0, body.length - 1), params: [] });
+        const said = statements.at(-1)?.sql;
+        if (/^rollback|^discard/i.test(said ?? "")) transaction = "I";
+        if (type === "Q") socket.write(frame("C", text("DONE")));
+        else if (current.commitError && !failed) socket.write(errorFrame(current.commitError));
+        failed = false;
+        current = {};
+        return socket.write(ready());
+      }
+      if (failed) return;
+      if (type === "p") return enter(body.toString("utf8", 0, body.length - 1));
+      if (type === "P") {
+        const start = body.indexOf(0) + 1;
+        sql = body.toString("utf8", start, body.indexOf(0, start));
+        return socket.write(frame("1"));
+      }
+      if (type === "B") {
+        // No parameter formats, because Runnel sends text only.
+        let at = 2;
+        const formats = body.readInt16BE(at);
+        at += 2 + 2 * formats;
+        const count = body.readInt16BE(at);
+        at += 2;
+        params = Array.from({ length: count }, () => {
+          const size = body.readInt32BE(at);
+          at += 4;
+          if (size < 0) return null;
+          at += size;
+          return body.toString("utf8", at - size, at);
+        });
+        statements.push({ client, sql, params });
+        current = answer(sql, params, db);
+        sent = 0;
+        if (/^begin/i.test(sql)) transaction = "T";
+        return socket.write(frame("2"));
+      }
+      if (type === "D") {
+        const { columns } = current;
+        if (!columns) return socket.write(frame("n"));
+        return socket.write(
+          frame(
+            "T",
+            int16(columns.length),
+            ...columns.flatMap(({ name, type }) => [
+              text(name),
+              int32(0),
+              int16(0),
+              int32(type),
+              int16(-1),
+              int32(-1),
+              int16(0),
+            ])
+          )
+        );
+      }
+      if (type === "E") return execute(body.readInt32BE(body.indexOf(0) + 1));
+      if (type === "X") return socket.end();
+    }
+    socket.on("data", (chunk) => {
+      input = Buffer.concat([input, chunk]);
+      for (;;) {
+        const header = started ? 1 : 0;
+        if (input.length < header + 4) return;
+        const end = header + input.readInt32BE(header);
+        if (input.length < end) return;
+        const type = input.toString("latin1", 0, header);
+        const body = input.subarray(header + 4, end);
+        input = input.subarray(end);
+        if (started) message(type, body);
+        else startup(body);
+      }
+    });
+    socket.once("close", () => {
+      running.delete(client);
+      events.emit("close", client);
+    });
+  }
+
+  const server = createServer((socket) => {
+    socket.unref();
+    sockets.add(socket);
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => sockets.delete(socket));
+    serve(socket);
+  });
+  // A failed hook skips the ones after it. Do not let that keep the test process running.
+  server.unref();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await server[Symbol.asyncDispose]();
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw Error("No TCP port");
+  return {
+    port: address.port,
+    /** For a user called "agent". */
+    uri: (rest = "/shop", password = options.password ?? "hunter2") =>
+      `postgres://agent:${encodeURIComponent(password)}@127.0.0.1:${address.port}${rest}`,
+    startups,
+    statements,
+    fetches,
+    events,
+    encryptionRequests: () => encryptionRequests,
+    /** What agents asked, without Runnel's own statements. */
+    asked: () =>
+      statements.filter(
+        ({ sql }) => !sql.includes("pg_catalog.") && !/^(discard|rollback)/.test(sql)
+      ),
+  };
+}
