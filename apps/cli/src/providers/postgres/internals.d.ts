@@ -1,10 +1,17 @@
 declare module "pg/lib/client.js" {
   import { Client as Base, type ClientConfig } from "pg";
+  import type Connection from "pg/lib/connection.js";
   export default class Client extends Base {
     constructor(config: { [Key in keyof ClientConfig]: ClientConfig[Key] | undefined });
+    readonly connection: Connection;
     readonly processID: number;
     readonly secretKey: number;
+    enableChannelBinding: boolean;
+    readonly saslSession: { mechanism: string } | null | undefined;
   }
+}
+declare module "pg/lib/crypto/cert-signatures.js" {
+  export function signatureAlgorithmHashFromCertificate(certificate: Buffer): string;
 }
 declare module "pg/lib/connection.js" {
   import { Connection as Base } from "pg";

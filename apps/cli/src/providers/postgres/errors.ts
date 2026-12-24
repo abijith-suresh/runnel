@@ -1,6 +1,7 @@
 import type { DatabaseError } from "pg";
 import { RunnelError } from "../../protocol.ts";
 import { type Leaks, rejected } from "../sql/errors.ts";
+import { unusableCertificate } from "./login.ts";
 
 /** A `DatabaseError` is what the server says. Everything else comes from the driver or the socket. */
 type Failure = Partial<DatabaseError> & Error;
@@ -9,7 +10,11 @@ const full = () =>
   new RunnelError("DatabaseUnavailable", "The database has no free connection. Try again shortly.");
 
 /** What kept us from connecting. None of it is the database's own text, which can name the user. */
-export function connectFailure(error: unknown, options?: string): RunnelError {
+export function connectFailure(
+  error: unknown,
+  options: string | undefined,
+  binding: boolean
+): RunnelError {
   if (error instanceof RunnelError) return error;
   const { code = "", message = "", severity } = error as Failure;
   if (code === "3D000" || /no such database/.test(message))
@@ -18,6 +23,12 @@ export function connectFailure(error: unknown, options?: string): RunnelError {
     return new RunnelError(
       "PermissionDenied",
       "The database user does not have permission to connect to this database."
+    );
+  if (binding && code === "XX000") return unusableCertificate();
+  if (code === "28000" && (binding || /channel binding/.test(message)))
+    return new RunnelError(
+      "DatabaseUnavailable",
+      "Channel binding failed: the encrypted connection doesn't end at the database. An attacker can cause this, and so can a proxy. If you trust what is in between, add channel_binding=disable to the connection string."
     );
   if (code === "28000")
     return new RunnelError(

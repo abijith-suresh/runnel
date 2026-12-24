@@ -9,6 +9,7 @@ import { ERRORS, type RunnelError } from "../src/protocol.ts";
 import { readUri } from "../src/providers/postgres/uri.ts";
 import { TYPE_STEPS } from "../src/providers/postgres/values.ts";
 import { parseExact } from "../src/shared/json.ts";
+import { certificate } from "./certificate.mts";
 import { harness, until } from "./harness.mts";
 import { mongod } from "./mongod.mts";
 import { type Answer, postgres } from "./postgres.mts";
@@ -484,6 +485,125 @@ test("channel_binding=require is kept, or nothing is sent", async (t) => {
     assert.equal(pg.passwords() + pg.statements.length, 0);
   }
   assert((await h.add(h.pg.uri("/shop?channel_binding=prefer"))).ok);
+});
+
+/** The codes of authentication requests. */
+const [WELCOME, CLEARTEXT, MD5, SASL, CONTINUE, FINAL] = [0, 3, 5, 10, 11, 12];
+const PLUS = "SCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0";
+const PLAIN = "SCRAM-SHA-256\0\0";
+type Script = NonNullable<NonNullable<Parameters<typeof postgres>[1]>["login"]>;
+/** A server that asks for these one by one, whatever it hears, and then lets anyone in. */
+const asking =
+  (...requests: [code: number, text?: string][]): Script =>
+  async (server) => {
+    for (const request of requests) {
+      const heard = server.heard();
+      server.ask(request);
+      await heard;
+    }
+    server.welcome();
+  };
+
+test("no order of login requests gets around channel_binding=require", async (t) => {
+  const logins: Record<string, [login: Script, answers: number]> = {
+    cleartext: [asking([CLEARTEXT]), 0],
+    md5: [asking([MD5, "salt"]), 0],
+    "plain SCRAM": [asking([SASL, PLAIN]), 0],
+    "cleartext after an offer": [asking([SASL, PLUS], [CLEARTEXT]), 1],
+    "md5 after an offer": [asking([SASL, PLUS], [MD5, "salt"]), 1],
+    "a second, plain offer": [asking([SASL, PLUS], [SASL, PLAIN]), 1],
+    "a second offer": [asking([SASL, PLUS], [SASL, PLUS]), 1],
+    "no proof": [asking([SASL, PLUS]), 1],
+    "a proof too early": [asking([SASL, PLUS], [FINAL, "v=eA=="]), 1],
+    "a proof first": [async (server) => server.ask([FINAL, "v=eA=="], [WELCOME]), 0],
+    "a challenge first": [asking([CONTINUE, "r=x,s=eA==,i=4096"]), 0],
+    "an offer and another one at once": [
+      async (server) => server.ask([SASL, PLUS], [SASL, PLAIN]),
+      0,
+    ],
+    "an offer and a cleartext request at once": [
+      async (server) => server.ask([SASL, PLUS], [CLEARTEXT]),
+      0,
+    ],
+    "no login": [async (server) => server.welcome(), 0],
+  };
+  const h = await fixture(t);
+  await Promise.all(
+    Object.entries(logins).map(async ([name, [login, answers]], index) => {
+      const pg = await postgres(t, { login, tls: certificate("RSA with SHA-256") });
+      const uri = pg.uri("/shop?sslmode=require&channel_binding=require");
+      const { ok, error } = await h.add(uri, `c${index}`);
+      assert(!ok, name);
+      assert.equal(error.code, "DatabaseUnavailable", name);
+      assert.match(error.message, /channel_binding=require|rules of a login/, name);
+      assert.deepEqual([pg.passwords(), pg.statements.length], [answers, 0], name);
+    })
+  );
+});
+
+test("a login isn't started over, even without channel_binding=require", async (t) => {
+  const h = await fixture(t);
+  const again: Record<string, [code: number, text?: string]> = {
+    cleartext: [CLEARTEXT],
+    scram: [SASL, PLAIN],
+  };
+  for (const [name, request] of Object.entries(again)) {
+    const login = asking([SASL, PLUS], request);
+    const pg = await postgres(t, { login, tls: certificate("RSA with SHA-256") });
+    const { error } = await h.add(pg.uri(), name);
+    assert.match(error.message, /rules of a login/);
+    assert.deepEqual([pg.passwords(), pg.startups.length], [1, 1]);
+  }
+});
+
+test("a certificate that can't be bound to costs neither the login nor TLS", async (t) => {
+  const h = await fixture(t);
+  for (const algorithm of ["RSA with SHA-256", "RSA-PSS", "Ed25519"] as const) {
+    const usable = algorithm === "RSA with SHA-256";
+    let first = "";
+    const login: Script = async (server) => {
+      const heard = server.heard();
+      server.ask([SASL, PLUS]);
+      first = await heard;
+      server.welcome();
+    };
+    const pg = await postgres(t, { login, tls: certificate(algorithm) });
+    const name = algorithm.replaceAll(" ", "-");
+    for (const mode of ["prefer", "require"]) {
+      const { ok, error } = await h.add(pg.uri(`/shop?sslmode=${mode}`), `${name}-${mode}`);
+      assert(ok, JSON.stringify(error));
+      // "n" says that the client can't bind.
+      assert.match(first, usable ? /p=tls-server-end-point,,/ : /^SCRAM-SHA-256\0.*n,,/s);
+    }
+    assert.equal(pg.encrypted(), pg.startups.length);
+    if (usable) continue;
+    const answers = pg.passwords();
+    const { error } = await h.add(pg.uri("/shop?channel_binding=require"), `${name}-bound`);
+    assert.match(error.message, /certificate .* channel_binding=disable/);
+    assert.equal(pg.passwords(), answers);
+    assert.equal(pg.encrypted(), pg.startups.length);
+  }
+});
+
+test("a failed channel binding is no wrong password and no reason to drop TLS", async (t) => {
+  const h = await fixture(t);
+  for (const [code, message] of [
+    ["XX000", /certificate .* channel_binding=disable/],
+    ["28000", /doesn't end at the database.* channel_binding=disable/],
+    ["28P01", /username or password/],
+  ] as const) {
+    const login: Script = async (server) => {
+      const heard = server.heard();
+      server.ask([SASL, PLUS]);
+      await heard;
+      server.fail({ code, message: "secret_word" });
+    };
+    const pg = await postgres(t, { login, tls: certificate("RSA with SHA-256") });
+    const { error } = await h.add(pg.uri("/shop?sslmode=prefer"), code);
+    assert.match(error.message, message);
+    assert.doesNotMatch(error.message, /secret_word/);
+    assert.deepEqual([pg.startups.length, pg.encrypted()], [1, 1]);
+  }
 });
 
 test("nothing but the connection string decides how to connect", async (t) => {
