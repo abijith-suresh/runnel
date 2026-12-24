@@ -526,6 +526,17 @@ test("no order of login requests gets around channel_binding=require", async (t)
       0,
     ],
     "no login": [async (server) => server.welcome(), 0],
+    "not even a word about the login": [async (server) => server.skip(), 0],
+    "an offer that is never finished": [
+      async (server) => {
+        const heard = server.heard();
+        server.ask([SASL, PLUS]);
+        await heard;
+        server.skip();
+      },
+      1,
+    ],
+    "an offer that nobody waits for": [async (server) => server.skip([SASL, PLUS]), 0],
   };
   const h = await fixture(t);
   await Promise.all(
@@ -541,8 +552,11 @@ test("no order of login requests gets around channel_binding=require", async (t)
   );
 });
 
-test("a login isn't started over, even without channel_binding=require", async (t) => {
+test("a login isn't started over or left out, even without channel_binding=require", async (t) => {
   const h = await fixture(t);
+  const silent = await postgres(t, { login: async (server) => server.skip() });
+  assert.match((await h.add(silent.uri(), "silent")).error.message, /rules of a login/);
+  assert.equal(silent.statements.length, 0);
   const again: Record<string, [code: number, text?: string]> = {
     cleartext: [CLEARTEXT],
     scram: [SASL, PLAIN],

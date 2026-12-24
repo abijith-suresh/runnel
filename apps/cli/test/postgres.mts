@@ -31,6 +31,8 @@ type Login = {
   heard(): Promise<string>;
   /** Lets the client in. */
   welcome(): void;
+  /** Sends requests like `ask` and then acts as if the client were in, without ever saying so. */
+  skip(...requests: [code: number, text?: string][]): void;
   fail(error: Failure): void;
 };
 type Options = {
@@ -153,6 +155,7 @@ export async function postgres(t: TestContext, options: Options = {}) {
     let busy = false;
     let listening = (_said: string) => {};
     const ready = () => frame("Z", Buffer.from(transaction));
+    const session = () => frame("K", int32(client), int32(client + 1000));
     const fail = (error: Failure) => {
       failed = true;
       socket.write(errorFrame(error));
@@ -183,14 +186,13 @@ export async function postgres(t: TestContext, options: Options = {}) {
       ({ database: db = "" } = settings);
       started = true;
       if (options.refuses) return socket.end(errorFrame(options.refuses));
+      const requested = (requests: [code: number, text?: string][]) =>
+        requests.map(([code, said = ""]) => frame("R", int32(code), Buffer.from(said)));
       if (options.login)
         return void options.login({
-          ask: (...requests) =>
-            socket.write(
-              Buffer.concat(
-                requests.map(([code, said = ""]) => frame("R", int32(code), Buffer.from(said)))
-              )
-            ),
+          ask: (...requests) => socket.write(Buffer.concat(requested(requests))),
+          skip: (...requests) =>
+            socket.write(Buffer.concat([...requested(requests), session(), ready()])),
           heard: () => new Promise((resolve) => (listening = resolve)),
           welcome: enter,
           fail: (error) => socket.end(errorFrame(error)),
@@ -205,13 +207,7 @@ export async function postgres(t: TestContext, options: Options = {}) {
         return socket.end(errorFrame({ code: "3D000", message: `no database "${db}"` }));
       if (closed.includes(db))
         return socket.end(errorFrame({ code: "42501", message: `keep out of "${db}"` }));
-      socket.write(
-        Buffer.concat([
-          frame("R", int32(0)),
-          frame("K", int32(client), int32(client + 1000)),
-          ready(),
-        ])
-      );
+      socket.write(Buffer.concat([frame("R", int32(0)), session(), ready()]));
     }
     function hold(wait: Promise<unknown>, then: () => unknown) {
       busy = true;

@@ -39,6 +39,7 @@ export function watchLogin(client: Client, required: boolean) {
   const { connection } = client;
   const login = { asked: false, refused: undefined as RunnelError | undefined };
   let step = 0;
+  let entered = false;
   const refuse = (error: RunnelError) => {
     login.refused ??= error;
     connection.stream.destroy();
@@ -67,7 +68,12 @@ export function watchLogin(client: Client, required: boolean) {
       else if (step) refuse(disorder());
     });
   connection.on("authenticationOk", () => {
+    entered = true;
     if (required && step !== 3) refuse(unbound());
+  });
+  // The driver takes this for the end of a login, even one that never was.
+  connection.once("readyForQuery", () => {
+    if (!entered) refuse(disorder());
   });
   return login;
 }
