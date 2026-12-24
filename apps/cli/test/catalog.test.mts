@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { ERRORS } from "../src/protocol.ts";
 import { harness, until } from "./harness.mts";
@@ -69,14 +70,18 @@ test("concurrent writes, renames and removals preserve references and keep crede
   assert.equal(cleanup.stderr, warning.message);
   assert.deepEqual(await h.ok("connection", "list"), { environments: [] });
   await h.ok("server", "stop");
-  // Its lock files go with the process, a moment after the answer.
+  // It lets go of its lock a moment after the answer, and writes nothing after that. Its process ID
+  // wouldn't say when: Windows soon gives it to another process.
+  const lock = new DatabaseSync(h.file("server/lock"));
   await until(() => {
     try {
-      return !process.kill(pid, 0);
-    } catch {
+      lock.exec("BEGIN EXCLUSIVE");
       return true;
+    } catch {
+      return false;
     }
   });
+  lock.close();
   const output = JSON.stringify([
     results,
     collision,
