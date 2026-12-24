@@ -1,0 +1,417 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import { harness, until } from "../apps/cli/test/harness.mts";
+import { servers } from "./postgres-servers.mjs";
+
+const shared = `
+  create schema "Order Stuff";
+  create type mood as enum ('sad', 'ok');
+  create table customers (id int8 primary key, email text not null unique, mood mood default 'ok');
+  create table "Order Stuff"."Order Items" (
+    id int4 primary key, customer_id int8 references customers (id), "Unit ""Price" numeric(10, 2) default 0
+  );
+  create index by_price on "Order Stuff"."Order Items" ("Unit ""Price") where id > 0;
+  create table "select" ("from" int4);
+  create view moods as select id, mood from customers;
+  insert into customers values (1, 'one@example.test'), (2, 'two@example.test');
+  grant usage on schema "Order Stuff" to reader;
+  grant select on customers, "Order Stuff"."Order Items", "select", moods to reader;
+`;
+const postgres = `${shared}
+  create table "über.""table" (id int4);
+  create schema "customers";
+  create table customers.customers (id int4);
+  create table secret (id int4);
+  create domain "Positive" as int4 check (value > 0);
+  create table numbers (id int4 generated always as identity primary key, n "Positive", twice int4 generated always as (n * 2) stored);
+  create table marks (name text);
+  grant select on "über.""table", numbers to reader;
+  grant usage on schema customers to reader;
+  grant select on customers.customers to reader;
+`;
+
+const files = mkdtempSync(join(tmpdir(), "runnel-postgres-"));
+let pg;
+test.before(async () => {
+  pg = await servers(files, { postgres, cockroach: shared });
+});
+test.after(() => rmSync(files, { recursive: true, force: true }));
+
+/** A server of Runnel's own, whose every reply is searched for the password. */
+async function setup(t) {
+  // Before the harness removes them.
+  t.after(() => {
+    for (const name of ["catalog.json", "history.jsonl"])
+      if (existsSync(h.file(name))) check(readFileSync(h.file(name), "utf8"));
+  });
+  const h = harness(t);
+  // Nobody's own ~/.postgresql may take part.
+  h.env.HOME = h.dir;
+  const { api } = await h.pair();
+  const check = (text) => {
+    for (const secret of [pg.password, "postgres://", "postgresql://"])
+      assert(!text.includes(secret), "Credential leaked");
+  };
+  const uri = (user, server, rest = "/shop", host = "127.0.0.1") =>
+    `postgresql://${user}:${pg.password}@${host}:${pg.ports[server]}${rest}`;
+  async function add(connection, uri) {
+    const reply = await api("connection add", { env: "work", connection, uri });
+    check(JSON.stringify(reply));
+    return reply;
+  }
+  async function cli(...args) {
+    const { code, stdout, stderr } = await h.run(...args);
+    check(stdout + stderr);
+    assert.equal(stderr, "");
+    const reply = JSON.parse(stdout);
+    assert.equal(code, reply.ok ? 0 : 1);
+    return reply;
+  }
+  const on = (connection) => ({
+    ok: async (...args) => {
+      const reply = await cli(...args, "-c", connection, "-d", "shop");
+      assert(reply.ok, JSON.stringify(reply));
+      return reply.data;
+    },
+    error: async (...args) => (await cli(...args, "-c", connection, "-d", "shop")).error,
+  });
+  return { ...h, uri, add, cli, on, check };
+}
+
+const VALUES = `select 9007199254740993::int8 as big, 1.50::numeric as amount, 'NaN'::numeric as nan,
+  'Infinity'::float8 as inf, 1.5::float8 as half, 7::int4 as small, true as yes, null::text as nothing,
+  '2026-01-02 03:04:05.123456+05:30'::timestamptz as moment, '2026-01-02'::date as day,
+  '{"n":12345678901234567890.10}'::jsonb as doc, '\\x00ff'::bytea as bytes,
+  array[1, null]::int4[] as ints, array[9007199254740993]::int8[] as bigs, array['a, b', null, 'null'] as texts,
+  'sad'::mood as mood`;
+
+/** What an agent does on a database it doesn't know. The same on Postgres and CockroachDB. */
+async function explore({ on, run, file, check }) {
+  const reader = on("reader");
+  const { tables } = await reader.ok("tables");
+  for (const expected of [
+    { name: `"Order Stuff"."Order Items"`, type: "table" },
+    { name: "customers", type: "table" },
+    { name: "moods", type: "view" },
+    { name: `"select"`, type: "table" },
+  ])
+    assert(
+      tables.some((table) => isDeepStrictEqual(table, expected)),
+      JSON.stringify(tables)
+    );
+  for (const { name } of tables) {
+    const { table, columns } = await reader.ok("describe", name);
+    assert.equal(table, name);
+    const list = columns.map((column) => column.name).join(", ");
+    const found = await reader.ok("query", `select ${list} from ${name}`);
+    assert.deepEqual(
+      found.columns.map(({ type }) => type),
+      columns.map(({ type }) => type)
+    );
+  }
+  const items = await reader.ok("describe", `"Order Stuff"."Order Items"`);
+  assert.deepEqual(items.primaryKey, ["id"]);
+  assert.deepEqual(
+    items.columns.map(({ name, type, nullable }) => [name, type, nullable]),
+    [
+      ["id", "integer", false],
+      ["customer_id", "bigint", true],
+      [`"Unit ""Price"`, "numeric(10,2)", true],
+    ]
+  );
+  const [{ columns, references }] = items.foreignKeys;
+  assert.deepEqual(
+    [columns, references],
+    [["customer_id"], { table: "customers", columns: ["id"] }]
+  );
+  const [index] = items.indexes;
+  assert.deepEqual(
+    [index.name, index.columns, index.unique, index.where],
+    ["by_price", [`"Unit ""Price"`], false, "id > 0"]
+  );
+  const view = await reader.ok("describe", "moods");
+  assert.equal(view.type, "view");
+  assert.deepEqual(
+    view.columns.map(({ name }) => name),
+    ["id", "mood"]
+  );
+  assert.equal((await reader.error("describe", "custmers")).code, "TableNotFound");
+
+  const one = await reader.ok(
+    "query",
+    "select email, mood from customers where id = $1",
+    "--params",
+    "[1]"
+  );
+  assert.deepEqual(one.rows, [["one@example.test", "ok"]]);
+  const { stdout } = await run("query", VALUES, "-c", "reader", "-d", "shop");
+  const exact = `["9007199254740993","1.50","NaN","Infinity",1.5,7,true,null,"2026-01-01 21:34:05.123456+00","2026-01-02",{"n":12345678901234567890.10},"\\\\x00ff",[1,null],["9007199254740993"],["a, b",null,"null"],"sad"]`;
+  assert(stdout.includes(`"rows":[${exact}]`), stdout);
+  await reader.ok("query", VALUES, "--output", file("values.json"));
+  const saved = readFileSync(file("values.json"), "utf8");
+  assert(
+    saved.startsWith(`[{"big":"9007199254740993","amount":"1.50",`) &&
+      saved.includes(`"doc":{"n":12345678901234567890.10}`)
+  );
+
+  const insert = "insert into customers (id, email) values (3, 'three@example.test')";
+  assert.equal((await reader.error("query", insert)).code, "PermissionDenied");
+  const count = async () =>
+    Number((await reader.ok("query", "select count(*) from customers")).rows[0][0]);
+  assert.equal(await count(), 2);
+  const two = await on("owner").error("query", `${insert}; delete from customers`);
+  assert.equal(two.code, "QueryInvalid");
+  assert.equal(await count(), 2);
+
+  const many = `insert into customers (id, email) select n, 'e' || n::text from generate_series(10, 509) as n returning id`;
+  const returned = await on("owner").ok("query", many, "--limit", "3");
+  assert.deepEqual([returned.rows, returned.truncated], [[["10"], ["11"], ["12"]], "rows"]);
+  assert.equal(await count(), 502);
+  const { affected } = await on("owner").ok("query", "delete from customers where id >= 10");
+  assert.equal(affected, 500);
+  const again = await on("owner").error("query", "insert into customers values (1, 'x')");
+  assert.equal(again.code, "ConstraintViolated");
+
+  const typo = await reader.error("query", "select id,\n  emial from customers");
+  assert.equal(typo.code, "QueryInvalid");
+  assert.match(typo.message, /column "emial" does not exist/);
+  const { stdout: hidden } = await run(
+    "query",
+    `select "${pg.password}" from customers`,
+    "-c",
+    "reader",
+    "-d",
+    "shop"
+  );
+  check(hidden);
+  assert.match(hidden, /"The database rejected the query or pipeline\./);
+  return typo.message;
+}
+
+/** Statements the database is running now, seen from beside it. */
+const active = async (text) =>
+  Number(
+    await pg.psql(
+      "-U",
+      "postgres",
+      "-c",
+      `select count(*) from pg_stat_activity where state = 'active' and query like '%${text}%' and pid <> pg_backend_pid()`
+    )
+  );
+
+async function interrupted(h, started, ...args) {
+  const { child, done } = h.start(args, "");
+  await started();
+  child.kill("SIGINT");
+  const { code, stdout, stderr } = await done;
+  h.check(stdout + stderr);
+  assert.equal(code, 130);
+}
+
+test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => {
+  await Promise.all([
+    t.test("explore and query Postgres", async (t) => {
+      const h = await setup(t);
+      const owner = await h.add("owner", h.uri("owner", "plain"));
+      assert.deepEqual(owner.data.databases, ["postgres", "shop"]);
+      // Without a database in it, and "shop" is the only choice next to "postgres".
+      assert((await h.add("reader", h.uri("reader", "plain", ""))).ok);
+      assert.equal((await h.cli("tables", "-c", "reader")).data.db, "shop");
+      const message = await explore(h);
+      assert.match(message, /\(line 2, column 3: emial from customers\)/);
+
+      const { ok } = h.on("owner");
+      const names = (await h.on("reader").ok("tables")).tables.map(({ name }) => name);
+      assert(names.includes(`"über.""table"`) && names.includes("customers.customers"));
+      assert(!names.includes("secret"));
+      const numbers = await ok("describe", "numbers");
+      assert.deepEqual(
+        numbers.columns.map((column) => column.default),
+        ["generated always as identity", null, "generated always as (((n)::integer * 2))"]
+      );
+      const inserted = await ok("query", "insert into numbers (n) values (4) returning n, twice");
+      assert.deepEqual(inserted.columns[0], { name: "n", type: `"Positive"` });
+      assert.deepEqual(inserted.rows, [[4, 8]]);
+    }),
+
+    t.test("a client starts clean for every query", async (t) => {
+      const h = await setup(t);
+      await h.add("owner", h.uri("owner", "plain"));
+      const { ok, error } = h.on("owner");
+      await ok("query", "set datestyle to 'German'");
+      await ok("query", "create temporary table leftover (id int)");
+      await ok("query", "select pg_advisory_lock(7)");
+      assert.match((await error("query", "begin")).message, /can't leave a transaction open/);
+      const { rows } = await ok(
+        "query",
+        "select '2026-01-02'::date, to_regclass('leftover')::text, (select count(*) from pg_locks where locktype = 'advisory')"
+      );
+      assert.deepEqual(rows, [["2026-01-02", null, "0"]]);
+      for (const copy of ["copy customers to stdout", "copy customers from stdin"])
+        assert.match((await error("query", copy)).message, /COPY/);
+    }),
+
+    t.test("users who can't open every database", async (t) => {
+      const h = await setup(t);
+      assert.equal(
+        (await h.add("a", h.uri("owner", "plain", "/locked"))).error.code,
+        "DatabaseNotFound"
+      );
+      assert.equal(
+        (await h.add("a", h.uri("owner", "plain", "/nowhere"))).error.code,
+        "DatabaseNotFound"
+      );
+      assert.deepEqual((await h.add("a", h.uri("outsider", "plain", ""))).data.databases, [
+        "postgres",
+      ]);
+      assert.equal((await h.cli("tables", "-c", "a")).data.db, "postgres");
+      const wrong = h.uri("owner", "plain").replace(pg.password, "wrong");
+      assert.equal((await h.add("b", wrong)).error.code, "AuthenticationFailed");
+    }),
+
+    ...["plain", "bouncer", "cockroach"].map((server) =>
+      t.test(`Ctrl+C and the time limit end a statement on ${server}`, async (t) => {
+        const h = await setup(t);
+        await h.add("owner", h.uri("owner", server));
+        const mark = `sleep ${server}`;
+        const running =
+          server === "cockroach"
+            ? async () => {
+                const { rows } = await h
+                  .on("owner")
+                  .ok(
+                    "query",
+                    "select count(*) from [show cluster statements] where query like '%pg_sleep%' and query not like '%cluster%'"
+                  );
+                return Number(rows[0][0]);
+              }
+            : () => active(mark);
+        const sleep = (seconds) => `select pg_sleep(${seconds}), '${mark}'`;
+        await interrupted(
+          h,
+          () => until(async () => (await running()) === 1),
+          "query",
+          sleep(60),
+          "-c",
+          "owner",
+          "-d",
+          "shop"
+        );
+        await until(async () => (await running()) === 0);
+
+        const started = Date.now();
+        const { code } = await h.on("owner").error("query", sleep(60));
+        assert.equal(code, "DatabaseTimedOut");
+        assert(Date.now() - started < 18000);
+        await until(async () => (await running()) === 0);
+        const { entries } = (await h.cli("history")).data;
+        assert(
+          ["Cancelled", "DatabaseTimedOut"].every((code) =>
+            entries.some(({ error }) => error === code)
+          )
+        );
+      })
+    ),
+
+    t.test("PgBouncer in transaction mode", async (t) => {
+      const h = await setup(t);
+      const added = await h.add("alias", h.uri("reader", "bouncer", "/alias"));
+      assert(added.data.databases.includes("alias"));
+      assert.equal((await h.cli("tables", "-c", "alias", "-d", "alias")).ok, true);
+
+      // PgBouncer has one server connection for each database and user, so the insert has to wait.
+      await h.add("queue", h.uri("owner", "bouncer", "/queue"));
+      const queue = ["-c", "queue", "-d", "queue"];
+      const busy = h.cli("query", "select pg_sleep(4), 'pool is busy'", ...queue);
+      await until(async () => (await active("pool is busy")) === 1);
+      const insert = "insert into marks values ('queued')";
+      await interrupted(h, () => delay(1000), "query", insert, ...queue);
+      assert((await busy).ok);
+      assert.deepEqual((await h.cli("query", "select * from marks", ...queue)).data.rows, []);
+    }),
+
+    t.test("explore and query CockroachDB", async (t) => {
+      const h = await setup(t);
+      for (const user of ["owner", "reader"])
+        assert((await h.add(user, h.uri(user, "cockroach"))).ok);
+      await explore(h);
+    }),
+
+    t.test("sslmode does what it does in psql", async (t) => {
+      const h = await setup(t);
+      const cases = [];
+      for (const server of ["plain", "tls"])
+        for (const host of ["localhost", "127.0.0.1"])
+          for (const mode of [
+            undefined,
+            "disable",
+            "allow",
+            "prefer",
+            "require",
+            "verify-ca",
+            "verify-full",
+          ])
+            for (const ca of [undefined, "ca", "other-ca"]) {
+              const query = [mode && `sslmode=${mode}`, ca && `sslrootcert=${pg.certs}/${ca}.crt`];
+              cases.push({ user: "owner", server, host, query: query.filter(Boolean).join("&") });
+            }
+      const client = `sslcert=${pg.certs}/client.crt&sslkey=${pg.certs}/client.key`;
+      for (const query of ["", client, `${client}&sslmode=disable`])
+        cases.push({ user: "certuser", server: "tls", host: "localhost", query });
+      const outcomes = { both: 0, neither: 0 };
+      let next = 0;
+      const worker = async () => {
+        for (let i = next++; i < cases.length; i = next++) {
+          const { user, server, host, query } = cases[i];
+          const uri = h.uri(user, server, `/shop?${query}`, host);
+          const beside = uri.replace(`:${pg.ports[server]}/`, `:${pg.inside[server]}/`);
+          const [psql, runnel] = await Promise.all([
+            pg.psql("-d", beside, "-c", "select 1").then(
+              () => true,
+              () => false
+            ),
+            h.add(`case-${i}`, uri),
+          ]);
+          assert.equal(
+            runnel.ok,
+            psql,
+            `${user}@${host} ${server} ?${query}: ${JSON.stringify(runnel)}`
+          );
+          outcomes[psql ? "both" : "neither"]++;
+        }
+      };
+      await Promise.all(Array.from({ length: 6 }, worker));
+      t.diagnostic(`${cases.length} connection strings: ${JSON.stringify(outcomes)}`);
+      assert(outcomes.both > 20 && outcomes.neither > 20);
+    }),
+
+    t.test("no password in processes or files", async (t) => {
+      const h = await setup(t);
+      await h.add("owner", h.uri("owner", "plain"));
+      const { done } = h.start(
+        ["query", "select pg_sleep(2), 'looking around'", "-c", "owner", "-d", "shop"],
+        ""
+      );
+      await until(async () => (await active("looking around")) === 1);
+      const mine = execFileSync("ps", ["-eo", "args"], { encoding: "utf8" })
+        .split("\n")
+        .filter((line) => line.includes(h.pkg));
+      assert(mine.length >= 2);
+      h.check(mine.join("\n"));
+      const { stdout, stderr } = await done;
+      h.check(stdout + stderr);
+      for (const entry of readdirSync(h.dir, { recursive: true, withFileTypes: true })) {
+        const path = join(entry.parentPath, entry.name);
+        // The stand-in for the operating system's credential storage is where it belongs.
+        if (!entry.isFile() || entry.name === "keyring.json" || path.startsWith(h.pkg)) continue;
+        assert(!readFileSync(path).includes(pg.password), path);
+      }
+    }),
+  ]);
+});
