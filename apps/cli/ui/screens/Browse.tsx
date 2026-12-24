@@ -13,8 +13,8 @@ import {
 } from "@runnel/ui";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { type Data, ERRORS, type Input, LIMITS } from "../../src/protocol.ts";
-import { call, environments } from "../api";
+import { type Data, ERRORS, type Input, LIMITS, providerInfo } from "../../src/protocol.ts";
+import { type Connection, call, environments } from "../api";
 import { Documents } from "../documents";
 import { check, checkFailure, createRead, enter, findConnection, userDatabases } from "../model";
 import { go, href, type Place } from "../router";
@@ -391,6 +391,12 @@ function Database(props: { env: string; conn: string; db: string; collection?: s
   );
 }
 
+/** The database type's name, when it has tables, which this screen can't show yet. */
+function sqlName(connection?: Connection) {
+  const info = providerInfo(connection?.provider ?? "");
+  return info?.kind === "sql" ? info.name : undefined;
+}
+
 /** What to do or what went wrong while there is no database to show. */
 function Choose(props: { place: Place }) {
   const connection = () => findConnection(props.place.env, props.place.conn);
@@ -409,14 +415,24 @@ function Choose(props: { place: Place }) {
             when={checkFailure(props.place.env ?? "", found())}
             fallback={
               <Show
-                when={found().databases}
-                fallback={<p class="px-4 py-10 text-center text-fg-muted rn-late">Checking…</p>}
+                when={!sqlName(found())}
+                fallback={
+                  <Hint>
+                    This screen can't show {sqlName(found())} tables yet. Use runnel query in a
+                    terminal.
+                  </Hint>
+                }
               >
-                <Hint>
-                  {userDatabases(found()).length > 0
-                    ? "Choose a database."
-                    : "This connection has no databases yet."}
-                </Hint>
+                <Show
+                  when={found().databases}
+                  fallback={<p class="px-4 py-10 text-center text-fg-muted rn-late">Checking…</p>}
+                >
+                  <Hint>
+                    {userDatabases(found()).length > 0
+                      ? "Choose a database."
+                      : "This connection has no databases yet."}
+                  </Hint>
+                </Show>
               </Show>
             }
           >
@@ -463,7 +479,9 @@ export function Browse(props: { place: Place }) {
     if (env && found) void check(env, found, "retry");
   });
   const databases = createOptions(() =>
-    userDatabases(connection()).map((name) => ({ value: name, label: name }))
+    sqlName(connection())
+      ? []
+      : userDatabases(connection()).map((name) => ({ value: name, label: name }))
   );
   /** With one choice there is nothing to choose. */
   const only = createMemo(() => {
@@ -481,7 +499,9 @@ export function Browse(props: { place: Place }) {
     const { env, conn, db } = props.place;
     const found = connection();
     // Another host means another database behind the same name: start over.
-    return db && found ? `${href.browse({ env, conn, db })} ${found.host}` : null;
+    return db && found && !sqlName(found)
+      ? `${href.browse({ env, conn, db })} ${found.host}`
+      : null;
   });
   return (
     <Page>
