@@ -15,6 +15,13 @@ export function openClient(uri: string) {
   }
 }
 
+/** The driver only refuses a dot, and the server answers the rest with a generic failure. */
+export function database(client: MongoClient, name: string) {
+  if (!/^[^ /\\."$]+$/.test(name) || Buffer.byteLength(name) > 63)
+    throw new RunnelError("InputInvalid");
+  return client.db(name);
+}
+
 // promoteValues:false also preserves the numeric type of a server error code.
 export function number(value: unknown) {
   if (value instanceof BSON.Long) return value.toNumber();

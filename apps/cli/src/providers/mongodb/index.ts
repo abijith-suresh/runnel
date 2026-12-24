@@ -2,7 +2,7 @@ import { BSON } from "mongodb";
 import { ConnectionString } from "mongodb-connection-string-url";
 import { LIMITS, RunnelError } from "../../protocol.ts";
 import type { DocumentOperations, Provider, ProviderClient } from "../provider.ts";
-import { failure, number, openClient } from "./client.ts";
+import { database, failure, number, openClient } from "./client.ts";
 import { filter, pipeline, sort } from "./input.ts";
 import { collect, encode } from "./output.ts";
 
@@ -30,7 +30,7 @@ function open(uri: string): ProviderClient & DocumentOperations {
     collections: (db, signal) =>
       query(async () => {
         const options = { signal, nameOnly: true, authorizedCollections: true };
-        const cursor = client.db(db).listCollections({}, options);
+        const cursor = database(client, db).listCollections({}, options);
         const collections = [];
         for await (const { name, type } of cursor) {
           if (collections.length === LIMITS.names) return { collections, truncated: true };
@@ -40,7 +40,7 @@ function open(uri: string): ProviderClient & DocumentOperations {
       }),
     describe: (db, { collection, format }, signal) =>
       query(async () => {
-        const source = client.db(db);
+        const source = database(client, db);
         const options = { signal, ...exact };
         for await (const item of source.listCollections({ name: collection }, options)) {
           const metadata = encode(item, format);
@@ -56,8 +56,7 @@ function open(uri: string): ProviderClient & DocumentOperations {
     find: (db, input, signal) =>
       query(async () => {
         const limit = input.limit ?? LIMITS.defaultDocuments;
-        const cursor = client
-          .db(db)
+        const cursor = database(client, db)
           .collection(input.collection)
           .find(filter(input.filter), {
             signal,
@@ -72,8 +71,7 @@ function open(uri: string): ProviderClient & DocumentOperations {
       }),
     count: (db, input, signal) =>
       query(async () => {
-        const cursor = client
-          .db(db)
+        const cursor = database(client, db)
           .collection(input.collection)
           .aggregate([{ $match: filter(input.filter) }, { $count: "count" }], {
             signal,
@@ -90,8 +88,7 @@ function open(uri: string): ProviderClient & DocumentOperations {
     aggregate: (db, input, signal) =>
       query(async () => {
         const limit = input.limit ?? LIMITS.defaultDocuments;
-        const cursor = client
-          .db(db)
+        const cursor = database(client, db)
           .collection(input.collection)
           .aggregate(pipeline(input.pipeline), {
             signal,

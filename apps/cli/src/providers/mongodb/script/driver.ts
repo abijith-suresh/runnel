@@ -17,7 +17,7 @@ import { Connection } from "mongodb/lib/cmap/connection.js";
 import { ChangeStreamCursor } from "mongodb/lib/cursor/change_stream_cursor.js";
 import { RunCommandCursor } from "mongodb/lib/cursor/run_command_cursor.js";
 import type { StartScript } from "../../provider.ts";
-import { failure, openClient } from "../client.ts";
+import { database, failure, openClient } from "../client.ts";
 import { protectScriptHandles } from "./membrane.ts";
 import { encode } from "./result.ts";
 
@@ -89,7 +89,7 @@ export const startScript: StartScript = ({ active, deadline }) => {
     open(uri, session) {
       const client = openClient(uri);
       sessions.set(client, session);
-      return (db) => wrap(client.db(db));
+      return (db) => wrap(database(client, db));
     },
   };
 };

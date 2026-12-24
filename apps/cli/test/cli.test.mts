@@ -166,7 +166,7 @@ test("export checks first and commits private, complete arrays without replacing
   }
   assert(!existsSync(h.file("server")));
   const m = await mongod(t, {
-    databases: ["shop", "not.allowed", "x".repeat(70)],
+    databases: ["shop", "not\nallowed", "x".repeat(129)],
     documents: [{ name: "a" }, { name: "b" }],
     onCommand: ({ find, filter }) => {
       if (find && filter.race) writeFileSync(join(h.dir, "race.json"), "winner");
@@ -214,7 +214,7 @@ test("replacing checks before committing and refuses a credential replaced durin
       return undefined;
     },
   });
-  const next = await mongod(t, { databases: ["new", "not.allowed"] });
+  const next = await mongod(t, { databases: ["new", "not\nallowed"] });
   const limited = await mongod(t, {
     onCommand: (command) => ("listDatabases" in command ? { ok: 0, code: 13 } : undefined),
   });
@@ -299,7 +299,10 @@ test("databases load themselves, once, and only when a stored name does not answ
   const missing = await h.error("DatabaseNotFound", "collections", "-d", "unlisted");
   assert.match(missing, /Databases: "admin", "reports", "shop"\.$/);
   assert(!missing.includes("unlisted"));
-  assert.equal(asked(), 3);
+  assert.equal(await h.error("DatabaseNotFound", "collections", "-d", "a.b"), missing);
+  const pasted = await h.error("InputInvalid", "collections", "-d", `x ${m.uri}`);
+  assert.equal(pasted, ERRORS.InputInvalid);
+  assert.equal(asked(), 4);
   databases.pop();
   assert.deepEqual(await h.ok("databases"), {
     ...pair,
@@ -313,6 +316,10 @@ test("databases load themselves, once, and only when a stored name does not answ
   denied = true;
   assert((await api("connection replace", { ...pair, uri: `${m.uri}&appName=limited` })).ok);
   assert.equal((await h.ok("collections", "-d", "guessed")).db, "guessed");
+  assert.equal((await h.ok("collections", "-d", "a:b")).db, "a:b");
+  // MongoDB can't have these, and there is no list to say so.
+  for (const db of ["a.b", "a b", "a/b", "é".repeat(32)])
+    assert.equal(await h.error("InputInvalid", "find", "items", "-d", db), ERRORS.InputInvalid);
   assert.match(await h.error("DatabaseRequired", "collections"), /can't list/);
   await h.error("PermissionDenied", "databases");
 });
