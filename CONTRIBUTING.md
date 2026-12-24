@@ -57,7 +57,11 @@ the browser may call it.
 
 To add a database type, give it a row in `PROVIDERS` in `protocol.ts`, which the
 server and the browser both read, and its loaders in `providers/index.ts`.
-`provider.ts` has the interfaces: one for the server and one for the script process.
+`provider.ts` has the interfaces: one for each kind of database, document or SQL,
+and one for the script process. `providers/sql` has what SQL providers share: result
+limits, parameters, and the check that keeps the connection string out of the
+database's own messages. Everything a driver or a dialect needs stays in the
+provider's folder.
 `test/providers.test.mts` shows the whole of it with a second provider that only
 exists in that test's build.
 
@@ -100,6 +104,7 @@ dependency because it is native; everything else is bundled.
 | `npm run screenshots -w @runnel/site` | Drives the built UI with synthetic data and refreshes the site's UI screenshots (WebP) |
 | `npm run check:native-credentials` | Optional OS credential round trip with one synthetic entry. Stopping it midway can leave that entry in your keyring |
 | `npm run check:mongodb` | Optional check against an authenticated MongoDB in rootless Podman |
+| `npm run check:postgres` | Optional check against Postgres, PgBouncer and CockroachDB in rootless Podman. Takes about half a minute and needs `openssl` |
 
 Before opening a PR, run `verify` and `pack:check`, and `test:e2e` when the UI or
 the site changes. `verify` needs no database or credentials and never publishes or
@@ -110,8 +115,9 @@ repository.
 
 Tests run the built package the way people do. `test/harness.mts` gives each test
 a private copy of the package, its own `RUNNEL_HOME`, a stand-in credential store
-and stand-in commands that open no browser; `test/mongod.mts` is a stand-in
-database that speaks MongoDB's wire protocol. Add a regression test when the suite
+and stand-in commands that open no browser; `test/mongod.mts` and
+`test/postgres.mts` are stand-in databases that speak MongoDB's and Postgres' wire
+protocols. Add a regression test when the suite
 does not already cover a failure.
 
 ## Branches and pull requests
@@ -268,6 +274,11 @@ server.
 (`docker.io/mongodb/mongodb-community-server:8.0-ubuntu2204`) and checks permitted
 and denied access, exact integers, a replaced connection string, a transaction and
 a cancelled query. It uses the stand-in credential store and removes its container.
+
+`npm run check:postgres` does the same for Postgres 17 with and without TLS,
+PgBouncer in transaction mode and CockroachDB, in one pod. It covers exploring,
+exact values, permissions, cancelling, and `sslmode` against `psql` itself. The
+image versions are in `scripts/postgres-servers.mjs`.
 
 ## Documentation
 
