@@ -7,10 +7,11 @@ import { promisify } from "node:util";
 
 const IMAGES = {
   postgres: "docker.io/library/postgres:17.12-alpine",
+  old: "docker.io/library/postgres:11.22-alpine",
   pgbouncer: "docker.io/edoburu/pgbouncer:v1.26.2-p0",
   cockroach: "docker.io/cockroachdb/cockroach:v25.4.24",
 };
-const PORTS = { plain: 5432, tls: 5433, bouncer: 6432, cockroach: 26257 };
+const PORTS = { plain: 5432, tls: 5433, old: 5434, bouncer: 6432, cockroach: 26257 };
 
 const run = promisify(execFile);
 const podman = async (...args) => (await run("podman", args)).stdout.trim();
@@ -84,12 +85,12 @@ function certificates(dir) {
 }
 
 /**
- * Starts Postgres with and without TLS, PgBouncer in transaction mode and CockroachDB in one pod of
- * their own, bound to 127.0.0.1. The SQL runs in the database `shop` as its owner. `files` is a
+ * Starts Postgres with and without TLS, an old Postgres, PgBouncer in transaction mode and
+ * CockroachDB in one pod of their own, bound to 127.0.0.1. The SQL runs in the database `shop` as its owner. `files` is a
  * new directory, which the containers see under the same path. All of them are gone when this process
  * ends.
  */
-export async function servers(files, { postgres, cockroach }) {
+export async function servers(files, { postgres, old, cockroach }) {
   const pod = `runnel-check-${randomUUID()}`;
   const password = randomUUID();
   const certs = join(files, "certs");
@@ -110,7 +111,8 @@ export async function servers(files, { postgres, cockroach }) {
     grant connect on database shop to reader;
     grant connect on database shop to certuser;
   `;
-  write("roles.sql", `${roles}\\connect shop\nset role owner;\n${postgres}`);
+  for (const [name, sql] of Object.entries({ postgres, old }))
+    write(`${name}.sql`, `${roles}\\connect shop\nset role owner;\n${sql}`);
   write(
     "hba.conf",
     "local all all trust\nhostssl all certuser all cert\nhostssl all owner all scram-sha-256\nhost all reader,postgres all scram-sha-256\n"
@@ -162,17 +164,17 @@ default_pool_size = 1
       image,
       ...command
     );
-  const server = (name, ...settings) =>
+  const server = (name, version, ...settings) =>
     start(
       name,
-      IMAGES.postgres,
+      IMAGES[version],
       [
         "--env",
         `POSTGRES_PASSWORD=${password}`,
         "--tmpfs",
         "/var/lib/postgresql/data",
         "--volume",
-        `${files}/roles.sql:/docker-entrypoint-initdb.d/roles.sql:ro`,
+        `${files}/${version}.sql:/docker-entrypoint-initdb.d/shop.sql:ro`,
         "--entrypoint",
         "sh",
       ],
@@ -189,9 +191,11 @@ default_pool_size = 1
     ...Object.values(PORTS).flatMap((port) => ["--publish", `127.0.0.1::${port}`])
   );
   await Promise.all([
-    server("plain"),
+    server("plain", "postgres"),
+    server("old", "old"),
     server(
       "tls",
+      "postgres",
       "ssl=on",
       `ssl_cert_file=${inside}/certs/server.crt`,
       `ssl_key_file=${inside}/certs/server.key`,
@@ -218,7 +222,7 @@ default_pool_size = 1
   const cockroachSql = ["cockroach", "sql", "--certs-dir=/tmp/certs", "--host=127.0.0.1"];
   const [published] = await Promise.all([
     podman("port", `${pod}-plain`),
-    ...["plain", "tls"].map((name) =>
+    ...["plain", "tls", "old"].map((name) =>
       ready(`${pod}-${name}`, "pg_isready", "-h", "127.0.0.1", "-p", String(PORTS[name]))
     ),
     ready(`${pod}-cockroach`, ...cockroachSql, "-e", "select 1").then(() =>

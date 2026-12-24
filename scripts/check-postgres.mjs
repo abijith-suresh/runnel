@@ -14,14 +14,16 @@ const shared = `
   create type mood as enum ('sad', 'ok');
   create table customers (id int8 primary key, email text not null unique, mood mood default 'ok');
   create table "Order Stuff"."Order Items" (
-    id int4 primary key, customer_id int8 references customers (id), "Unit ""Price" numeric(10, 2) default 0
+    id int4 primary key, customer_id int8 references customers (id), "Unit ""Price" numeric(10, 2) default 0,
+    constraint "Not Free" check ("Unit ""Price" >= 0)
   );
+  create table docs (doc jsonb, tags text[], moods mood[]);
   create index by_price on "Order Stuff"."Order Items" ("Unit ""Price") where id > 0;
   create table "select" ("from" int4);
   create view moods as select id, mood from customers;
   insert into customers values (1, 'one@example.test'), (2, 'two@example.test');
   grant usage on schema "Order Stuff" to reader;
-  grant select on customers, "Order Stuff"."Order Items", "select", moods to reader;
+  grant select on customers, "Order Stuff"."Order Items", "select", moods, docs to reader;
 `;
 const postgres = `${shared}
   create table "über.""table" (id int4);
@@ -31,6 +33,9 @@ const postgres = `${shared}
   create domain "Positive" as int4 check (value > 0);
   create table numbers (id int4 generated always as identity primary key, n "Positive", twice int4 generated always as (n * 2) stored);
   create table marks (name text);
+  create table stored (value text);
+  create domain document as jsonb;
+  create table wrapped (doc document, docs document[], list jsonb[]);
   grant select on "über.""table", numbers to reader;
   grant usage on schema customers to reader;
   grant select on customers.customers to reader;
@@ -39,7 +44,7 @@ const postgres = `${shared}
 const files = mkdtempSync(join(tmpdir(), "runnel-postgres-"));
 let pg;
 test.before(async () => {
-  pg = await servers(files, { postgres, cockroach: shared });
+  pg = await servers(files, { postgres, old: shared, cockroach: shared });
 });
 test.after(() => rmSync(files, { recursive: true, force: true }));
 
@@ -91,7 +96,7 @@ const VALUES = `select 9007199254740993::int8 as big, 1.50::numeric as amount, '
   array[1, null]::int4[] as ints, array[9007199254740993]::int8[] as bigs, array['a, b', null, 'null'] as texts,
   'sad'::mood as mood`;
 
-/** What an agent does on a database it doesn't know. The same on Postgres and CockroachDB. */
+/** What an agent does on a database it doesn't know. The same on every one. */
 async function explore({ on, run, file, check }) {
   const reader = on("reader");
   const { tables } = await reader.ok("tables");
@@ -135,13 +140,22 @@ async function explore({ on, run, file, check }) {
     [index.name, index.columns, index.unique, index.where],
     ["by_price", [`"Unit ""Price"`], false, "id > 0"]
   );
+  const [notFree] = items.checks;
+  assert.equal(notFree.name, `"Not Free"`);
+  assert.match(notFree.definition, /^CHECK .*"Unit ""Price" >= 0/);
+  const customers = await reader.ok("describe", "customers");
+  assert.deepEqual(
+    customers.columns.map(({ values }) => values),
+    [undefined, undefined, ["sad", "ok"]]
+  );
   const view = await reader.ok("describe", "moods");
   assert.equal(view.type, "view");
   assert.deepEqual(
     view.columns.map(({ name }) => name),
     ["id", "mood"]
   );
-  assert.equal((await reader.error("describe", "custmers")).code, "TableNotFound");
+  for (const name of ["custmers", "a.b.c.d", `"`, "nowhere.customers", "a b"])
+    assert.equal((await reader.error("describe", name)).code, "TableNotFound", name);
 
   const one = await reader.ok(
     "query",
@@ -150,6 +164,16 @@ async function explore({ on, run, file, check }) {
     "[1]"
   );
   assert.deepEqual(one.rows, [["one@example.test", "ok"]]);
+  const listed = "select id from customers where id = any($1) order by id";
+  assert.deepEqual((await reader.ok("query", listed, "--params", "[[2, 1, 7]]")).rows, [
+    ["1"],
+    ["2"],
+  ]);
+  const nulls = await reader.ok(
+    "query",
+    `select 'null'::jsonb as a, '"null"'::jsonb as b, null as c`
+  );
+  assert.deepEqual(nulls.rows, [[null, "null", null]]);
   const { stdout } = await run("query", VALUES, "-c", "reader", "-d", "shop");
   const exact = `["9007199254740993","1.50","NaN","Infinity",1.5,7,true,null,"2026-01-01 21:34:05.123456+00","2026-01-02",{"n":12345678901234567890.10},"\\\\x00ff",[1,null],["9007199254740993"],["a, b",null,"null"],"sad"]`;
   assert(stdout.includes(`"rows":[${exact}]`), stdout);
@@ -168,6 +192,16 @@ async function explore({ on, run, file, check }) {
   const two = await on("owner").error("query", `${insert}; delete from customers`);
   assert.equal(two.code, "QueryInvalid");
   assert.equal(await count(), 2);
+
+  const arrays = ["--params", `[[], ["a,b", null], ["ok"]]`];
+  const written = "insert into docs values ($1, $2, $3)";
+  assert.equal((await on("owner").ok("query", written, ...arrays)).affected, 1);
+  const second = await on("owner").error("query", `${written}; delete from docs`, ...arrays);
+  assert.equal(second.code, "QueryInvalid");
+  assert.deepEqual(
+    (await reader.ok("query", "select doc, jsonb_typeof(doc), tags, moods from docs")).rows,
+    [[[], "array", ["a,b", null], ["ok"]]]
+  );
 
   const many = `insert into customers (id, email) select n, 'e' || n::text from generate_series(10, 509) as n returning id`;
   const returned = await on("owner").ok("query", many, "--limit", "3");
@@ -240,6 +274,53 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       assert.deepEqual(inserted.rows, [[4, 8]]);
     }),
 
+    t.test("explore and query Postgres 11", async (t) => {
+      const h = await setup(t);
+      for (const user of ["owner", "reader"]) assert((await h.add(user, h.uri(user, "old"))).ok);
+      await explore(h);
+    }),
+
+    t.test("arrays for JSON behind a domain and for an array of JSON", async (t) => {
+      const h = await setup(t);
+      await h.add("owner", h.uri("owner", "plain"));
+      const { ok } = h.on("owner");
+      const nested = `[[1, "a"], {"b": []}, null]`;
+      const params = `[${nested}, ${nested}, ${nested}]`;
+      await ok("query", "insert into wrapped values ($1, $2, $3)", "--params", params);
+      const { rows } = await ok(
+        "query",
+        "select *, array_length(docs, 1), array_length(list, 1), docs[3] is null from wrapped"
+      );
+      const value = JSON.parse(nested);
+      assert.deepEqual(rows, [[value, value, value, 3, 3, true]]);
+    }),
+
+    t.test("results that are too much", async (t) => {
+      const h = await setup(t);
+      await h.add("owner", h.uri("owner", "plain"));
+      const { ok, error } = h.on("owner");
+      const kept = "insert into stored values ($1) returning";
+      for (const [value, returned, code] of [
+        ["long", "repeat(value, 5000000)", "ResultTooLarge"],
+        ["deep", "(repeat('[', 5000) || repeat(']', 5000))::json", "ResultInvalid"],
+      ]) {
+        const refused = await error("query", `${kept} ${returned}`, "--params", `["${value}"]`);
+        assert.equal(refused.code, code);
+        assert.match(refused.message, /A write may already have happened\.$/);
+      }
+      const { rows } = await ok("query", "select value from stored order by value");
+      assert.deepEqual(rows, [["deep"], ["long"]]);
+
+      const large = "select jsonb_agg(n) from generate_series(1, 1500000) as n";
+      const cut = await ok("query", large);
+      assert.deepEqual([cut.rows, cut.truncated], [[], "bytes"]);
+      const notices =
+        "do $$ begin for i in 1..2000 loop raise notice '%', repeat('x', 10000); end loop; end $$";
+      const done = await ok("query", notices);
+      assert(!("affected" in done));
+      assert(!("affected" in (await ok("query", "select from customers"))));
+    }),
+
     t.test("a client starts clean for every query", async (t) => {
       const h = await setup(t);
       await h.add("owner", h.uri("owner", "plain"));
@@ -273,6 +354,13 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       assert.equal((await h.cli("tables", "-c", "a")).data.db, "postgres");
       const wrong = h.uri("owner", "plain").replace(pg.password, "wrong");
       assert.equal((await h.add("b", wrong)).error.code, "AuthenticationFailed");
+      for (const server of ["plain", "cockroach"]) {
+        const options = h.uri("owner", server, "/shop?options=-c%20nosuch%3D1");
+        const { ok, error } = await h.add(`options-${server}`, options);
+        // CockroachDB takes any.
+        if (server === "cockroach") assert(ok, JSON.stringify(error));
+        else assert.match(error.message, /refuses the options/);
+      }
     }),
 
     ...["plain", "bouncer", "cockroach"].map((server) =>
@@ -334,6 +422,9 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
       await interrupted(h, () => delay(1000), "query", insert, ...queue);
       assert((await busy).ok);
       assert.deepEqual((await h.cli("query", "select * from marks", ...queue)).data.rows, []);
+      const params = ["--params", `[[1], ["ok"]]`];
+      const arrays = await h.cli("query", "select $1::jsonb, $2::mood[]", ...params, ...queue);
+      assert.deepEqual(arrays.data.rows, [[[1], ["ok"]]]);
     }),
 
     t.test("explore and query CockroachDB", async (t) => {
@@ -361,8 +452,29 @@ test("Postgres, PgBouncer and CockroachDB", { concurrency: true }, async (t) => 
               const query = [mode && `sslmode=${mode}`, ca && `sslrootcert=${pg.certs}/${ca}.crt`];
               cases.push({ user: "owner", server, host, query: query.filter(Boolean).join("&") });
             }
+      for (const server of ["plain", "tls"])
+        for (const mode of ["disable", "allow", "prefer", "require"])
+          for (const binding of ["disable", "prefer", "require"])
+            cases.push({
+              user: "owner",
+              server,
+              host: "localhost",
+              query: `sslmode=${mode}&channel_binding=${binding}`,
+            });
+      for (const query of [
+        "sslmode=disable&sslmode=require",
+        "sslmode=require&sslmode=disable",
+        "channel_binding=yes",
+        "sslmod=require",
+      ])
+        cases.push({ user: "owner", server: "tls", host: "localhost", query });
       const client = `sslcert=${pg.certs}/client.crt&sslkey=${pg.certs}/client.key`;
-      for (const query of ["", client, `${client}&sslmode=disable`])
+      for (const query of [
+        "",
+        client,
+        `${client}&sslmode=disable`,
+        `${client}&channel_binding=require`,
+      ])
         cases.push({ user: "certuser", server: "tls", host: "localhost", query });
       const outcomes = { both: 0, neither: 0 };
       let next = 0;

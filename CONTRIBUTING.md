@@ -276,9 +276,9 @@ and denied access, exact integers, a replaced connection string, a transaction a
 a cancelled query. It uses the stand-in credential store and removes its container.
 
 `npm run check:postgres` does the same for Postgres 17 with and without TLS,
-PgBouncer in transaction mode and CockroachDB, in one pod. It covers exploring,
-exact values, permissions, cancelling, and `sslmode` against `psql` itself. The
-image versions are in `scripts/postgres-servers.mjs`.
+Postgres 11, PgBouncer in transaction mode and CockroachDB, in one pod. It covers
+exploring, exact values, permissions, cancelling, and `sslmode` and `channel_binding`
+against `psql` itself. The image versions are in `scripts/postgres-servers.mjs`.
 
 ## Documentation
 
