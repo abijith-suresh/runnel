@@ -116,7 +116,7 @@ use `$regularExpression` for a BSON regex value.
 | Command | Returns | Limits |
 | --- | --- | --- |
 | `tables` | `tables`, with names and types, views included | 1,000 tables |
-| `describe <table>` | `columns`, `primaryKey`, `foreignKeys`, `checks` and `indexes` | none |
+| `describe <table>` | `columns`, `primaryKey`, `foreignKeys`, `checks` and `indexes` | 1 MiB |
 | `query <sql>` | `columns` and `rows`, or `affected` | `--limit` rows, 512 KiB |
 
 ```sh
@@ -292,8 +292,10 @@ A Postgres connection string means what it does in `psql`: `sslmode`,
 `host` with a socket directory. Certificate files need absolute paths, and there can
 be only one host. With `sslmode=verify-full` and no root certificate, Runnel trusts the usual
 certificate authorities, where `psql` gives up. `PG*` variables and `~/.pgpass` are
-never read. Runnel refuses `require_auth` and any other parameter that starts with
-`ssl`, because a login would be less safe without them, and ignores the rest. Name a database in the connection
+never read. Runnel refuses `require_auth`, `requirepeer`, `gssencmode=require`,
+`service` and any other parameter that asks for protection it doesn't know, and
+ignores the rest. If a certificate doesn't work with channel binding, Runnel connects
+over TLS without it, unless the string has `channel_binding=require`. Name a database in the connection
 string if the user can't open `postgres` or one with their own name.
 
 Commands already running finish with the old connection string; the next one uses
