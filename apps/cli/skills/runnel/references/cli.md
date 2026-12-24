@@ -116,7 +116,7 @@ use `$regularExpression` for a BSON regex value.
 | Command | Returns | Limits |
 | --- | --- | --- |
 | `tables` | `tables`, with names and types, views included | 1,000 tables |
-| `describe <table>` | `columns`, `primaryKey`, `foreignKeys` and `indexes` | none |
+| `describe <table>` | `columns`, `primaryKey`, `foreignKeys`, `checks` and `indexes` | none |
 | `query <sql>` | `columns` and `rows`, or `affected` | `--limit` rows, 512 KiB |
 
 ```sh
@@ -125,7 +125,7 @@ runnel query 'select id, total from orders where status = $1' --params '["paid"]
 ```
 
 ```json
-{"ok":true,"data":{"env":"work","connection":"billing","db":"shop","table":"orders","type":"table","columns":[{"name":"id","type":"bigint","nullable":false,"default":"generated always as identity"},{"name":"customer_id","type":"bigint","nullable":false,"default":null},{"name":"status","type":"text","nullable":false,"default":"'open'::text"},{"name":"total","type":"numeric(10,2)","nullable":true,"default":null}],"primaryKey":["id"],"foreignKeys":[{"name":"orders_customer_id_fkey","columns":["customer_id"],"references":{"table":"customers","columns":["id"]}}],"indexes":[{"name":"orders_open","columns":["customer_id"],"unique":false,"where":"status = 'open'::text"}]}}
+{"ok":true,"data":{"env":"work","connection":"billing","db":"shop","table":"orders","type":"table","columns":[{"name":"id","type":"bigint","nullable":false,"default":"generated always as identity"},{"name":"customer_id","type":"bigint","nullable":false,"default":null},{"name":"status","type":"text","nullable":false,"default":"'open'::text"},{"name":"total","type":"numeric(10,2)","nullable":true,"default":null}],"primaryKey":["id"],"foreignKeys":[{"name":"orders_customer_id_fkey","columns":["customer_id"],"references":{"table":"customers","columns":["id"]}}],"checks":[{"name":"orders_total_check","definition":"CHECK (total >= 0::numeric)"}],"indexes":[{"name":"orders_open","columns":["customer_id"],"unique":false,"where":"status = 'open'::text"}]}}
 {"ok":true,"data":{"env":"work","connection":"billing","db":"shop","columns":[{"name":"id","type":"bigint"},{"name":"total","type":"numeric(10,2)"}],"rows":[["1","19.90"]],"truncated":"rows"}}
 {"ok":false,"error":{"code":"QueryInvalid","message":"column \"totl\" does not exist (line 1, column 12: totl from orders). Perhaps you meant to reference the column \"orders.total\"."}}
 ```
@@ -139,12 +139,19 @@ runnel query 'select id, total from orders where status = $1' --params '["paid"]
 
 - Names in `tables` and `describe` are written as in SQL, with quotes where they
   need them and with a schema where the search path doesn't find them. `describe`
-  takes them the same way. Partitions are left out in favor of their table.
+  takes them the same way. Partitions are left out in favor of their table. A column
+  of an enum type also has `values`, in the enum's order.
 - `query` takes one statement and sends it as it is. Two are refused, and neither
   runs. So are `copy` with stdin or stdout, and a statement that leaves a
   transaction open.
 - A limit doesn't stop a statement's writes: `insert … returning` with `--limit 1`
-  still inserts every row.
+  still inserts every row. The rows can also be stored when their result fails with
+  `ResultTooLarge` or `ResultInvalid`. A single row can have at most 16 MiB.
+- `affected` counts the rows that an `insert`, `update`, `delete` or `merge` changed.
+  Other statements without rows don't have it.
+- In `--params`, a list is one JSON value for a `json` or `jsonb` parameter, and a
+  Postgres array for any other type. For `jsonb[]`, each item of the list is one JSON
+  value. `null` is always SQL's `NULL`, in a Postgres array too.
 - `smallint`, `integer`, `real`, `double precision`, `boolean`, `json` and `jsonb`
   become JSON, and so do arrays of any type. Everything else is a string with
   Postgres' own text, such as `bigint`, `numeric`, dates, `bytea` and enums, and so
@@ -157,7 +164,8 @@ runnel query 'select id, total from orders where status = $1' --params '["paid"]
   connection string, a general one replaces it.
 
 CockroachDB and other databases that speak Postgres' protocol work the same way as
-far as they match Postgres. Runnel is tested with Postgres 17 and CockroachDB 25.4.
+far as they match Postgres. Runnel is tested with Postgres 11 and 17 and
+CockroachDB 25.4.
 
 ### Inputs and limits
 
@@ -280,11 +288,12 @@ credential storage needs a session D-Bus and an unlocked Secret Service keyring
 such as GNOME Keyring.
 
 A Postgres connection string means what it does in `psql`: `sslmode`,
-`sslrootcert`, `sslcert`, `sslkey`, `sslpassword`, `options`, and `host` with a
-socket directory. Certificate files need absolute paths, and there can be only one
-host. With `sslmode=verify-full` and no root certificate, Runnel trusts the usual
+`sslrootcert`, `sslcert`, `sslkey`, `sslpassword`, `channel_binding`, `options`, and
+`host` with a socket directory. Certificate files need absolute paths, and there can
+be only one host. With `sslmode=verify-full` and no root certificate, Runnel trusts the usual
 certificate authorities, where `psql` gives up. `PG*` variables and `~/.pgpass` are
-never read, and other parameters are ignored. Name a database in the connection
+never read. Runnel refuses `require_auth` and any other parameter that starts with
+`ssl`, because a login would be less safe without them, and ignores the rest. Name a database in the connection
 string if the user can't open `postgres` or one with their own name.
 
 Commands already running finish with the old connection string; the next one uses

@@ -153,19 +153,20 @@ runnel query -c billing --sql-file late.sql --params '["2026-01-01", 50]'
 `tables` and `describe` give every name as SQL needs it, with its quotes and, if
 it needs one, its schema. Copy names from there into the SQL, and quote the whole
 argument for the shell. `describe` returns a table's columns, primary key, foreign
-keys and indexes, or a view's columns. Read a few rows before you filter on a
-column whose values you don't know.
+keys, checks and indexes, or a view's columns, with the `values` an enum allows.
+Read a few rows before you filter on any other column whose values you don't know.
 
 `query` runs one statement in Postgres' own SQL. Put values in `--params`, a JSON
-array for `$1`, `$2` and so on, not into the SQL. `--sql-file` and `--params-file`
+array for `$1`, `$2` and so on, not into the SQL. A list in it is JSON for a `json`
+or `jsonb` parameter and an array otherwise, as in `where id = any($1)`. `--sql-file` and `--params-file`
 read files, or stdin for `-`. Prefer a file for SQL with quotes, `$` or a comment
 at the start.
 
 Each row is an array in the order of `columns`. A value that JSON can't hold
 exactly is a string with Postgres' own text, whatever its size: `bigint`,
-`numeric`, dates and times, `bytea` as `\x…`, `NaN`. Times are in UTC. A
-statement that returns no rows has `affected`, the number of rows it changed, if
-Postgres counts them.
+`numeric`, dates and times, `bytea` as `\x…`, `NaN`. Times are in UTC. An
+`insert`, `update`, `delete` or `merge` that returns no rows has `affected`, the
+number of rows it changed.
 
 Every query starts in a clean session and commits by itself. `begin`, `set`
 and temporary tables don't carry over, so combine what belongs together in one
@@ -279,7 +280,8 @@ to do.
 - `OperationUnsupported`: this database type doesn't have that command. Use the
   one in the message.
 - `ResultInexact`: a number is too large for plain JSON. Leave out `--format json`.
-- `ResultTooLarge`: return less, or project fewer fields.
+- `ResultTooLarge`: return less, or project fewer fields. `ResultInvalid`: return
+  something simpler. With `query`, the statement may still have written.
 - `OutputExists`: choose a new `--output` file name.
 - `ScriptTimedOut`: raise `--timeout`, or do less per run. `DatabaseTimedOut`:
   other commands stop after 15 seconds, so narrow the query or, on MongoDB, use a
@@ -298,8 +300,8 @@ to do.
 - `TerminalRequired`: only the user can do this. Ask them to run the command in
   their own terminal.
 
-A timeout, a cancellation, `ScriptFailed`, `OutcomeUnknown` or a lost connection
-doesn't mean a write failed. It may have gone through, and Runnel never repeats
+A timeout, a cancellation, `ScriptFailed`, `OutcomeUnknown`, `ResultTooLarge`,
+`ResultInvalid` or a lost connection doesn't mean a write failed. It may have gone through, and Runnel never repeats
 it. Before you run anything that writes a second time, query the data to see
 what happened. `runnel history` shows recent commands and how they ended, without
 their arguments or results.
