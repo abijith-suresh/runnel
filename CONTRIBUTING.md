@@ -93,6 +93,7 @@ dependency because it is native; everything else is bundled.
 | `npm run build` | Builds the CLI and the UI kit gallery |
 | `npm run typecheck` | Typechecks source, tests, UI and site without emitting |
 | `npm test` | Runs the test suite against `dist`; build first |
+| `npm run test:cli -- test/lifecycle.test.mts` | Runs one CLI test file against `dist` under the same local lock |
 | `npm run pack:check` | Packs the CLI, installs the tarball globally in a temporary prefix and runs the suite against it; build first |
 | `npm run test:platform` | What CI runs on Windows and macOS: build, tests, `pack:check` and `check:native-credentials` |
 | `npm run lint`, `format`, `format:check` | Biome |
@@ -108,11 +109,20 @@ dependency because it is native; everything else is bundled.
 | `npm run check:mongodb` | Check against an authenticated MongoDB in rootless Podman. CI runs it on every PR |
 | `npm run check:postgres` | Check against Postgres, PgBouncer and CockroachDB in rootless Podman. CI runs it on every PR. Takes about half a minute once the images are here, and needs `openssl` |
 
+For a single CLI regression, build once after changing the source. Pass Node's
+test options before the file path, relative to `apps/cli`. Check the output for
+the expected test name because an unmatched pattern can exit successfully.
+
+```sh
+npm run build -w @abijith-suresh/runnel
+npm run test:cli -- --test-name-pattern="twenty cold clients" test/lifecycle.test.mts
+```
+
 Before opening a PR, run `verify` and `pack:check`, and `test:e2e` when the UI or
 the site changes. CI also checks every database for real, so run its `check:` script
 when you change a provider. `verify` needs no database or credentials and never publishes or
-installs anything globally. Locally, `verify`, `test`, `pack:check` and `test:e2e` take
-turns across worktrees; set `RUNNEL_NO_TEST_LOCK=1` to skip that. Keep
+installs anything globally. Locally, `verify`, `test`, `test:cli`, `pack:check` and
+`test:e2e` take turns across worktrees; set `RUNNEL_NO_TEST_LOCK=1` to skip that. Keep
 credentials, real URIs, returned documents, catalogs and histories out of the
 repository.
 
