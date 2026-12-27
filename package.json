@@ -18,6 +18,7 @@
     "format": "biome format --write .",
     "format:check": "biome format .",
     "test": "node scripts/check-lock.mjs npm run test --workspaces --if-present",
+    "test:cli": "cd apps/cli && node ../../scripts/check-lock.mjs node --test --test-concurrency=4",
     "test:scripts": "node --test --test-concurrency=4 scripts/*.test.mjs",
     "test:platform": "npm run build && npm run test && npm run pack:check && npm run check:native-credentials",
     "pack:check": "node scripts/check-lock.mjs node scripts/pack-check.mjs",
