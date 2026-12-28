@@ -48,7 +48,7 @@
     "mongodb": "7.10.1",
     "mongodb-connection-string-url": "7.0.3",
     "pg": "8.23.1",
-    "postgres-array": "2.0.0",
+    "postgres-array": "4.0.1",
     "rolldown": "1.6.0",
     "solid-js": "2.0.6",
     "tailwindcss": "4.3.5",
