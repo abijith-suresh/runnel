@@ -1,5 +1,4 @@
 import type Client from "pg/lib/client.js";
-import { prepareValue } from "pg/lib/utils.js";
 import {
   type Json,
   LIMITS,
@@ -19,8 +18,8 @@ import { readUri } from "./uri.ts";
 import { columns, type Step, TYPE_STEPS, typeParameters } from "./values.ts";
 
 /** One of Runnel's own statements, which all return one JSON value. */
-async function read<T>(client: Client, sql: string, values: unknown[] = []) {
-  const { rows, cut } = await execute(client, sql, values.map(prepareValue), 1);
+async function read<T>(client: Client, sql: string, values: readonly Json[] = []) {
+  const { rows, cut } = await execute(client, sql, values, 1);
   if (cut) throw new RunnelError("ResultTooLarge");
   return JSON.parse(rows[0]?.[0] ?? "null") as T | null;
 }

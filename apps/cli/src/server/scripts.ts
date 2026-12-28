@@ -26,9 +26,7 @@ type Input = {
   target: ScriptTarget;
 };
 type Resolve = (target: Target) => Effect.Effect<ScriptTarget, RunnelError>;
-export interface Scripts {
-  run(input: Input, resolve: Resolve): Effect.Effect<Json, RunnelError>;
-}
+export type RunScript = (input: Input, resolve: Resolve) => Effect.Effect<Json, RunnelError>;
 
 export type ToScript =
   | { type: "run"; input: Input; deadline: number | null }
@@ -135,28 +133,28 @@ function execute(databases: Databases, input: Input, resolve: Resolve, deadline:
   });
 }
 
-export function makeScripts(databases: Databases): Effect.Effect<Scripts, never, Scope.Scope> {
+export function makeScriptRunner(
+  databases: Databases
+): Effect.Effect<RunScript, never, Scope.Scope> {
   return Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const slots = yield* Semaphore.make(4);
-    return {
-      run: (input, resolve) =>
-        Effect.gen(function* () {
-          const deadline = input.timeoutMs ? Date.now() + input.timeoutMs : null;
-          const task = execute(databases, input, resolve, deadline).pipe(
-            Effect.scoped,
-            slots.withPermit
-          );
-          const timed =
-            deadline === null
-              ? task
-              : Effect.timeoutOrElse(task, {
-                  duration: input.timeoutMs,
-                  orElse: () => Effect.fail(new RunnelError("ScriptTimedOut")),
-                });
-          const fiber = yield* Effect.forkChild(timed);
-          return yield* Fiber.join(Fiber.runIn(fiber, scope));
-        }),
-    } satisfies Scripts;
+    return (input: Input, resolve: Resolve) =>
+      Effect.gen(function* () {
+        const deadline = input.timeoutMs ? Date.now() + input.timeoutMs : null;
+        const task = execute(databases, input, resolve, deadline).pipe(
+          Effect.scoped,
+          slots.withPermit
+        );
+        const timed =
+          deadline === null
+            ? task
+            : Effect.timeoutOrElse(task, {
+                duration: input.timeoutMs,
+                orElse: () => Effect.fail(new RunnelError("ScriptTimedOut")),
+              });
+        const fiber = yield* Effect.forkChild(timed);
+        return yield* Fiber.join(Fiber.runIn(fiber, scope));
+      });
   });
 }

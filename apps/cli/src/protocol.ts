@@ -273,12 +273,11 @@ export const LIMITS = {
   resultBytes: 512 * 1024,
   names: 1000,
   skip: 2 ** 31 - 1,
-  /** Just under Node's largest timer. */
-  scriptTimeoutMs: 2 ** 31 - 101,
   /** The inclusive range of each numeric setting. */
   settings: {
     idleTimeoutMs: [0, 2 ** 31 - 1],
     poolIdleTimeoutMs: [0, 2 ** 31 - 1],
+    /** Just under Node's largest timer. */
     scriptTimeoutMs: [0, 2 ** 31 - 101],
     historyLimit: [10, 1000],
   },

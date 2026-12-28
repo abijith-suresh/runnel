@@ -40,7 +40,7 @@ export interface ProviderClient {
 }
 
 /** What every provider of the kind "document" has, and no other. */
-export interface DocumentOperations {
+export interface DocumentClient extends ProviderClient {
   collections(db: string, signal: AbortSignal): Promise<Collections>;
   describe(
     db: string,
@@ -61,16 +61,13 @@ export interface DocumentOperations {
 }
 
 /** What every provider of the kind "sql" has, and no other. */
-export interface SqlOperations {
+export interface SqlClient extends ProviderClient {
   tables(db: string, signal: AbortSignal): Promise<Tables>;
   /** `table` is written as in SQL. */
   describe(db: string, table: string, signal: AbortSignal): Promise<TableDescription>;
   /** Runs exactly one statement, and refuses more before any of them runs. */
   query(db: string, input: Query, signal: AbortSignal): Promise<Rows>;
 }
-
-export type DocumentClient = ProviderClient & DocumentOperations;
-export type SqlClient = ProviderClient & SqlOperations;
 
 /** A database type inside a script process. It is loaded there and never in the server. */
 export interface ScriptProvider {

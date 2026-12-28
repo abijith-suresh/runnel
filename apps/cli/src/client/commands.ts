@@ -436,7 +436,6 @@ async function parse(command: Command, args: string[], trailing?: string[]) {
     options,
     tokens: true,
     strict: false,
-    allowPositionals: true,
   });
   const input: Values = {};
   const { operands = {}, required } = command;

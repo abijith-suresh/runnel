@@ -39,7 +39,7 @@ import {
 import { readCredential } from "./credentials.ts";
 import type { Databases } from "./databases.ts";
 import type { history } from "./history.ts";
-import type { Scripts, ScriptTarget } from "./scripts.ts";
+import type { RunScript, ScriptTarget } from "./scripts.ts";
 import { fields, integer } from "./settings.ts";
 import { chooseConnection, chooseDatabase, storedDatabase } from "./targets.ts";
 
@@ -115,15 +115,13 @@ function seen(names: Names | null) {
 
 export function makeOperations(
   db: Databases,
-  scripts: Scripts,
+  runScript: RunScript,
   log: ReturnType<typeof history>,
   control: Control
 ) {
   const edit = makeEditor(db.forget);
   // Shutdown interrupts database work, never the reply from a completed catalog commit.
   const interruptOnStop = Effect.raceFirst(control.cancel);
-  const lookup = (input: ConnectionName) =>
-    Effect.flatMap(readCatalog, (catalog) => attempt(() => entry(catalog, input)));
   /** Asks a connection for its databases and stores the answer. */
   function load(input: ConnectionName, current: Connection) {
     return Effect.gen(function* () {
@@ -304,7 +302,8 @@ export function makeOperations(
       run: ({ env, connection, uri }) =>
         Effect.gen(function* () {
           const input = { env, connection };
-          const expected = yield* lookup(input);
+          const catalog = yield* readCatalog;
+          const expected = yield* attempt(() => entry(catalog, input));
           const { provider, host, databases } = yield* db.check(uri).pipe(interruptOnStop);
           return yield* edit(async (catalog, store) => {
             const current = entry(catalog, input, expected);
@@ -494,11 +493,9 @@ export function makeOperations(
             args = {},
             timeoutMs = catalog.settings.scriptTimeoutMs,
           } = input;
-          return scripts
-            .run({ target, path, cwd, format, args, timeoutMs }, (other) =>
-              Effect.flatMap(decodeTarget(other), (valid) => resolve(catalog, valid))
-            )
-            .pipe(Effect.map((value) => ({ format, value })));
+          return runScript({ target, path, cwd, format, args, timeoutMs }, (other) =>
+            Effect.flatMap(decodeTarget(other), (valid) => resolve(catalog, valid))
+          ).pipe(Effect.map((value) => ({ format, value })));
         }),
     },
     "server status": {

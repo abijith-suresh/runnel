@@ -39,9 +39,7 @@ export function protectScriptHandles() {
   const originals = new WeakMap<object, object>();
   const callbacks = new WeakMap<object, (...args: unknown[]) => unknown>();
   const unwrap = (value: unknown): unknown =>
-    value && (typeof value === "object" || typeof value === "function")
-      ? (originals.get(value) ?? value)
-      : value;
+    value && typeof value === "object" ? (originals.get(value) ?? value) : value;
   const failure = (error: unknown): never => {
     throw wrap(error, true);
   };

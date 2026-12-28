@@ -25,7 +25,7 @@ import { makeDatabases } from "./databases.ts";
 import { history } from "./history.ts";
 import type { startHttp } from "./http.ts";
 import { makeOperations } from "./operations.ts";
-import { makeScripts } from "./scripts.ts";
+import { makeScriptRunner } from "./scripts.ts";
 import { defaults } from "./settings.ts";
 
 export type Dispatch = (
@@ -76,7 +76,7 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
           Effect.orElseSucceed(() => defaults)
         );
         const db = yield* makeDatabases(settings.poolIdleTimeoutMs);
-        const scripts = yield* makeScripts(db);
+        const runScript = yield* makeScriptRunner(db);
         const log = history(settings.historyLimit);
         let active = 0;
         const drained = Promise.withResolvers<void>();
@@ -110,7 +110,7 @@ export function serve(paths: Runtime, record: ServerRecord, report: (error: unkn
               Effect.orElseSucceed(() => defaults.theme)
             )
           );
-        const invoke = makeOperations(db, scripts, log, {
+        const invoke = makeOperations(db, runScript, log, {
           status: () => ({
             running: true,
             pid: process.pid,
