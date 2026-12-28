@@ -46,7 +46,7 @@
     "@types/pg": "8.23.1",
     "effect": "4.2.2",
     "mongodb": "7.10.1",
-    "mongodb-connection-string-url": "7.0.3",
+    "mongodb-connection-string-url": "8.0.0",
     "pg": "8.23.1",
     "postgres-array": "2.0.0",
     "rolldown": "1.6.0",
