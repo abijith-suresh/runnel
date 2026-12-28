@@ -58,7 +58,6 @@ function Field(props: FieldProps & { children: JSX.Element }) {
   );
 }
 
-/** A labelled single-line input. */
 export function TextField(props: TextFieldProps) {
   return (
     <Field {...props}>

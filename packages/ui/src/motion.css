@@ -1,11 +1,8 @@
 /*
  * Motion utilities, imported by theme.css. The rules behind them are in MOTION.md.
  *
- * Every utility here:
- * - animates transform and opacity only (toasts also animate translate for swipes);
- * - uses transitions, not keyframes, so a reversal retargets from where it is;
- * - enters through @starting-style, so it needs no JavaScript and no animation library;
- * - scales every distance by --rn-motion, which reduced motion sets to 0, leaving a fade.
+ * Surfaces enter from @starting-style with opacity and transform transitions.
+ * Reduced motion sets --rn-motion to 0, leaving a fade.
  *
  * Exits are written against [data-closed], which Kobalte sets on closing surfaces. Kobalte
  * 2.0 unmounts a closed surface straight away, so on kit components the exit is instant;

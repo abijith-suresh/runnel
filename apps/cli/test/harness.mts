@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { createConnection } from "node:net";
+import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { TestContext } from "node:test";
@@ -61,6 +61,28 @@ export async function until(ready: () => boolean | Promise<boolean>) {
     if (Date.now() >= deadline) assert.fail("Timed out waiting for a condition");
     await delay(20);
   }
+}
+
+export async function listen(t: TestContext, serve: (socket: Socket) => void) {
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    socket.unref();
+    sockets.add(socket);
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => sockets.delete(socket));
+    serve(socket);
+  });
+  // A failed hook skips the ones after it. Do not let that keep the test process running.
+  server.unref();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await server[Symbol.asyncDispose]();
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw Error("No TCP port");
+  return address.port;
 }
 
 export function harness(t: TestContext) {

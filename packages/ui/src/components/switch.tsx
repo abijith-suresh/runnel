@@ -6,7 +6,6 @@ export interface SwitchProps {
   "aria-label": string;
 }
 
-/** Turns one thing on or off at once. */
 export function Switch(props: SwitchProps) {
   return (
     <K checked={props.checked} onChange={props.onChange} class="relative inline-flex">

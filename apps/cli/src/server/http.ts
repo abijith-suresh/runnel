@@ -23,7 +23,6 @@ const mime: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".woff2": "font/woff2",
-  ".svg": "image/svg+xml",
 };
 async function assets() {
   const root = fileURLToPath(new URL("./ui/", import.meta.url));

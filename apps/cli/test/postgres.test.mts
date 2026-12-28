@@ -319,9 +319,7 @@ for (const runs of [true, "queued"] as const)
     const cancelled = once(h.pg.events, "cancel");
     const { child, done } = h.start(["query", "select pg_sleep(60)"], "");
     const [client] = await running;
-    const closed = new Promise<void>((resolve) =>
-      h.pg.events.on("close", (id) => id === client && resolve())
-    );
+    const closed = h.pg.waitForClose(client);
     // Windows has no signals to send, and there the lost terminal connection cancels as well.
     child.kill("SIGINT");
     await done;
@@ -353,9 +351,7 @@ for (const [when, type, thinks, batches] of [
     const params = batches ? "[]" : '[["ok"]]';
     const { child, done } = h.start(["query", "insert", "--params", params, "--limit", "500"], "");
     const [client] = await running;
-    const closed = new Promise<void>((resolve) =>
-      h.pg.events.on("close", (id) => id === client && resolve())
-    );
+    const closed = h.pg.waitForClose(client);
     child.kill("SIGINT");
     await Promise.all([done, cancelled]);
     // The answer was on its way when the request to cancel came, so nothing was cancelled.
@@ -372,9 +368,7 @@ test("a request to cancel that comes before its statement is repeated", async (t
   const running = once(h.pg.events, "running");
   const { child, done } = h.start(["query", "x"], "");
   const [client] = await running;
-  const closed = new Promise<void>((resolve) =>
-    h.pg.events.on("close", (id) => id === client && resolve())
-  );
+  const closed = h.pg.waitForClose(client);
   let requests = 0;
   h.pg.events.on("cancel", () => requests++);
   child.kill("SIGINT");
@@ -496,11 +490,7 @@ type Script = NonNullable<NonNullable<Parameters<typeof postgres>[1]>["login"]>;
 const asking =
   (...requests: [code: number, text?: string][]): Script =>
   async (server) => {
-    for (const request of requests) {
-      const heard = server.heard();
-      server.ask(request);
-      await heard;
-    }
+    for (const request of requests) await server.askAndWait(request);
     server.welcome();
   };
 
@@ -529,9 +519,7 @@ test("no order of login requests gets around channel_binding=require", async (t)
     "not even a word about the login": [async (server) => server.skip(), 0],
     "an offer that is never finished": [
       async (server) => {
-        const heard = server.heard();
-        server.ask([SASL, PLUS]);
-        await heard;
+        await server.askAndWait([SASL, PLUS]);
         server.skip();
       },
       1,
@@ -586,9 +574,7 @@ test("a certificate that can't be bound to costs neither the login nor TLS", asy
     const usable = algorithm === "RSA with SHA-256";
     let first = "";
     const login: Script = async (server) => {
-      const heard = server.heard();
-      server.ask([SASL, PLUS]);
-      first = await heard;
+      first = await server.askAndWait([SASL, PLUS]);
       server.welcome();
     };
     const pg = await postgres(t, { login, tls: certificate(algorithm) });
@@ -617,9 +603,7 @@ test("a failed channel binding is no wrong password and no reason to drop TLS", 
     ["28P01", /username or password/],
   ] as const) {
     const login: Script = async (server) => {
-      const heard = server.heard();
-      server.ask([SASL, PLUS]);
-      await heard;
+      await server.askAndWait([SASL, PLUS]);
       server.fail({ code, message: "secret_word" });
     };
     const pg = await postgres(t, { login, tls: certificate("RSA with SHA-256") });

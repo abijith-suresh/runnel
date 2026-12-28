@@ -1,7 +1,7 @@
 import { Button, Combobox, Dialog, SecretField, TextField } from "@runnel/ui";
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { ErrorCode } from "../src/protocol.ts";
-import { call, environments } from "./api";
+import { call, connectionNames, environments } from "./api";
 import { createChange, freeName, inspectConnectionString, nameProblem } from "./model";
 
 /** The connection string is fine to keep; only the database behind it did not answer well. */
@@ -10,7 +10,6 @@ const connectionFailures = new Set<ErrorCode | undefined>([
   "DatabaseFailed",
   "DatabaseTimedOut",
   "DatabaseUnavailable",
-  "PermissionDenied",
 ]);
 
 export function AddDialog({ env: preferred, close }: { env?: string; close: () => void }) {
@@ -29,10 +28,7 @@ export function AddDialog({ env: preferred, close }: { env?: string; close: () =
     if (known) secret?.focus();
   });
 
-  const taken = () =>
-    environments()
-      .find((e) => e.name === env())
-      ?.connections.map((c) => c.name) ?? [];
+  const taken = () => connectionNames(env());
   const info = createMemo(() => inspectConnectionString(uri()));
   const name = () => {
     const { suggested } = info();

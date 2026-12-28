@@ -10,26 +10,23 @@ export interface ToastOptions {
 /** Shows a short message in the corner, for an outcome the page does not show by itself. */
 export function toast(message: string, options: ToastOptions = {}) {
   const tone = options.tone ?? "success";
-  return toaster.show(
-    (props) => (
-      <K
-        toastId={props.toastId}
-        class="flex w-full items-start gap-2.5 rounded-lg bg-raised py-2.5 pr-2 pl-3 text-base text-fg shadow-popover rn-toast"
+  return toaster.show((props) => (
+    <K
+      toastId={props.toastId}
+      class="flex w-full items-start gap-2.5 rounded-lg bg-raised py-2.5 pr-2 pl-3 text-base text-fg shadow-popover rn-toast"
+    >
+      <span class={cn("mt-1 inline-flex", tone === "success" ? "text-success" : "text-danger")}>
+        <Icon name={tone === "success" ? "check" : "alert"} size={14} />
+      </span>
+      <K.Title class="my-0.5 min-w-0 flex-1 wrap-anywhere">{message}</K.Title>
+      <K.CloseButton
+        aria-label="Dismiss"
+        class="inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-fg-subtle rn-press [--rn-press-scale:0.92] hover:bg-hover hover:text-fg"
       >
-        <span class={cn("mt-1 inline-flex", tone === "success" ? "text-success" : "text-danger")}>
-          <Icon name={tone === "success" ? "check" : "alert"} size={14} />
-        </span>
-        <K.Title class="my-0.5 min-w-0 flex-1 wrap-anywhere">{message}</K.Title>
-        <K.CloseButton
-          aria-label="Dismiss"
-          class="inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-fg-subtle rn-press [--rn-press-scale:0.92] hover:bg-hover hover:text-fg"
-        >
-          <Icon name="x" size={14} />
-        </K.CloseButton>
-      </K>
-    ),
-    {}
-  );
+        <Icon name="x" size={14} />
+      </K.CloseButton>
+    </K>
+  ));
 }
 
 /** Where toasts appear. Render it once, near the root of the app. */

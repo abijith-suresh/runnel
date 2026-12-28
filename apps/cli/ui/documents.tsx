@@ -100,13 +100,12 @@ function ejson(value: unknown, out: Token[] = [], depth = 0): Token[] {
   return out;
 }
 
-const tone: Record<Kind, string | undefined> = {
+const tone: Record<Exclude<Kind, "plain">, string> = {
   key: "text-code-key",
   type: "text-code-type",
   string: "text-code-string",
   number: "text-code-number",
   literal: "text-code-number",
-  plain: undefined,
 };
 /** Past this many tokens a document shows as plain text, so a huge page stays light. */
 const highlightLimit = 10_000;

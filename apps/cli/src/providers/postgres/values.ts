@@ -6,16 +6,15 @@ import { parseExact } from "../../shared/json.ts";
 
 type Convert = (text: string) => Json;
 
-// An integer this small is exact, and so is an object ID.
-const integer: Convert = Number;
 // NaN and the infinities stay text, because JSON has none.
 const float: Convert = (text) => (/^-?\d/.test(text) ? parseExact(text) : text);
 /** By the type's object ID. Any other type keeps the database's text. */
 const converters: Record<number, Convert> = {
   16: (text) => text === "t",
-  21: integer,
-  23: integer,
-  26: integer,
+  // An integer this small is exact, and so is an object ID.
+  21: Number,
+  23: Number,
+  26: Number,
   700: float,
   701: float,
   114: parseExact,
@@ -111,7 +110,6 @@ function converter([step, ...rest]: readonly Step[]): Convert {
   return (step && converters[step.oid]) ?? ((text) => text);
 }
 
-/** A name, a type and a conversion for each column. */
 export function columns(fields: readonly FieldDef[], steps: readonly Step[]) {
   return fields.map(({ name }, index) => {
     const own = steps.filter(({ column }) => column === index + 1);

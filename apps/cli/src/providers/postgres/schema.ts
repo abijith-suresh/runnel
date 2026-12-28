@@ -73,7 +73,10 @@ select json_build_object(
   'primaryKey', coalesce((
     select array_to_json(${columnNames("p.conrelid", "p.conkey")})
     from pg_catalog.pg_constraint p
-    where p.conrelid = c.oid and p.contype = 'p' and not exists (${hiddenKey("p.conrelid", "p.conkey")})
+    where p.conrelid = c.oid and p.contype = 'p' and not exists (
+      select 1 from pg_catalog.pg_attribute a
+      where a.attrelid = p.conrelid and a.attnum = any(p.conkey)
+        and pg_catalog.to_jsonb(a) ->> 'attishidden' = 'true')
   ), '[]'),
   'foreignKeys', (
     select coalesce(json_agg(json_build_object(
@@ -117,9 +120,3 @@ from pg_catalog.pg_class c
 join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 where c.oid = pg_catalog.to_regclass($1) and c.relkind in ('r', 'v', 'm', 'f', 'p')
   and pg_catalog.has_schema_privilege(n.oid, 'USAGE')`;
-
-function hiddenKey(relation: string, numbers: string) {
-  return `select 1 from pg_catalog.pg_attribute a
-    where a.attrelid = ${relation} and a.attnum = any(${numbers})
-      and pg_catalog.to_jsonb(a) ->> 'attishidden' = 'true'`;
-}

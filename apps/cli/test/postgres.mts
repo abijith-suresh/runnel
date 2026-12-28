@@ -1,9 +1,10 @@
-import { EventEmitter, once } from "node:events";
-import { createServer, type Socket } from "node:net";
+import { EventEmitter, on } from "node:events";
+import type { Socket } from "node:net";
 import type { TestContext } from "node:test";
 import { TLSSocket } from "node:tls";
 import { DATABASES, TABLE, TABLES } from "../src/providers/postgres/schema.ts";
 import { type Step, TYPE_STEPS } from "../src/providers/postgres/values.ts";
+import { listen } from "./harness.mts";
 
 type Failure = { code: string; message: string; [field: string]: string };
 export type Answer = {
@@ -27,8 +28,8 @@ export type Answer = {
 type Login = {
   /** Sends authentication requests at once, each with its code and what follows. */
   ask(...requests: [code: number, text?: string][]): void;
-  /** What the client answers next. Never settles when it says nothing more. */
-  heard(): Promise<string>;
+  /** Waits for the client's answer. Never settles when it says nothing more. */
+  askAndWait(request: [code: number, text?: string]): Promise<string>;
   /** Lets the client in. */
   welcome(): void;
   /** Sends requests like `ask` and then acts as if the client were in, without ever saying so. */
@@ -42,7 +43,6 @@ type Options = {
   password?: string;
   /** What it says to anyone who connects. */
   refuses?: Failure;
-  /** Makes it offer TLS. */
   tls?: { key: string; cert: string };
   /** Replaces the login, for a server that has its own idea of one. */
   login?: (server: Login) => Promise<void>;
@@ -117,7 +117,6 @@ export async function postgres(t: TestContext, options: Options = {}) {
   /** How many rows each portal was asked for. */
   const fetches: number[] = [];
   const events = new EventEmitter();
-  const sockets = new Set<Socket>();
   const running = new Map<number, () => void>();
   let clients = 0;
   let encryptionRequests = 0;
@@ -148,7 +147,6 @@ export async function postgres(t: TestContext, options: Options = {}) {
     let transaction = "I";
     let failed = false;
     let sql = "";
-    let params: (string | null)[] = [];
     let current: Answer = {};
     let sent = 0;
     /** Like the real one, it reads nothing more while a statement runs. */
@@ -193,7 +191,11 @@ export async function postgres(t: TestContext, options: Options = {}) {
           ask: (...requests) => socket.write(Buffer.concat(requested(requests))),
           skip: (...requests) =>
             socket.write(Buffer.concat([...requested(requests), session(), ready()])),
-          heard: () => new Promise((resolve) => (listening = resolve)),
+          askAndWait(request) {
+            const heard = new Promise<string>((resolve) => (listening = resolve));
+            this.ask(request);
+            return heard;
+          },
           welcome: enter,
           fail: (error) => socket.end(errorFrame(error)),
         });
@@ -279,13 +281,12 @@ export async function postgres(t: TestContext, options: Options = {}) {
         return socket.write(frame("1"));
       }
       if (type === "B") {
-        // No parameter formats, because Runnel sends text only.
         let at = 2;
         const formats = body.readInt16BE(at);
         at += 2 + 2 * formats;
         const count = body.readInt16BE(at);
         at += 2;
-        params = Array.from({ length: count }, () => {
+        const params = Array.from({ length: count }, () => {
           const size = body.readInt32BE(at);
           at += 4;
           if (size < 0) return null;
@@ -355,32 +356,17 @@ export async function postgres(t: TestContext, options: Options = {}) {
     });
   }
 
-  const server = createServer((socket) => {
-    socket.unref();
-    sockets.add(socket);
-    socket.on("error", () => socket.destroy());
-    socket.once("close", () => sockets.delete(socket));
-    serve(socket);
-  });
-  // A failed hook skips the ones after it. Do not let that keep the test process running.
-  server.unref();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(async () => {
-    for (const socket of sockets) socket.destroy();
-    await server[Symbol.asyncDispose]();
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") throw Error("No TCP port");
+  const port = await listen(t, serve);
   return {
-    port: address.port,
-    /** For a user called "agent". */
     uri: (rest = "/shop", password = options.password ?? "hunter2") =>
-      `postgres://agent:${encodeURIComponent(password)}@127.0.0.1:${address.port}${rest}`,
+      `postgres://agent:${encodeURIComponent(password)}@127.0.0.1:${port}${rest}`,
     startups,
     statements,
     fetches,
     events,
+    async waitForClose(client: number) {
+      for await (const [id] of on(events, "close")) if (id === client) return;
+    },
     encryptionRequests: () => encryptionRequests,
     /** How many startups came over TLS. */
     encrypted: () => encrypted,
