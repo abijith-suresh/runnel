@@ -267,9 +267,6 @@ const description =
     color: var(--rn-fg-subtle);
     user-select: none;
   }
-  .term .c {
-    color: var(--rn-fg-muted);
-  }
 
   .facts {
     display: flex;
@@ -305,6 +302,7 @@ const description =
 
   @media (prefers-reduced-motion: no-preference) {
     /* The hero, once, on load: the headline, then the line under it, then the install box, then the screen. */
+    .hero::after,
     .enter,
     [data-reveal] {
       transition-property: opacity, transform;
@@ -329,13 +327,6 @@ const description =
         opacity: 0;
         transform: scale(0.85);
       }
-    }
-
-    /* The glow behind the hero comes up with it, once. */
-    .hero::after {
-      transition-property: opacity, transform;
-      transition-duration: var(--rn-spring-slow-duration);
-      transition-timing-function: var(--rn-ease-out), var(--rn-spring-slow);
     }
   }
 

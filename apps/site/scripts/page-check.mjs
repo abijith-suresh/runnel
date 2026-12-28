@@ -10,10 +10,9 @@ import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { openChromium } from "../../../scripts/chromium.mjs";
 
-const site = resolve(fileURLToPath(import.meta.url), "../..");
+const site = resolve(import.meta.dirname, "..");
 const dist = join(site, "dist");
 const out = resolve(site, process.argv[2] ?? "test-results");
 mkdirSync(out, { recursive: true });
