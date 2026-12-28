@@ -75,19 +75,17 @@ test("server status cannot prolong idle lifetime", async (t) => {
   await until(async () => !(await h.ok("server", "status")).running);
 });
 
+const offline = {
+  env: "work",
+  connection: "db",
+  uri: "mongodb://localhost",
+  offline: true,
+};
+
 test("a sent request whose owner dies returns OutcomeUnknown and is never replayed", async (t) => {
   const h = harness(t);
   const { api } = await h.pair();
-  assert(
-    (
-      await api("connection add", {
-        env: "work",
-        connection: "db",
-        uri: "mongodb://localhost",
-        offline: true,
-      })
-    ).ok
-  );
+  assert((await api("connection add", offline)).ok);
   writeFileSync(h.file("slow"), "");
   const { done } = h.start(["databases"]);
   await until(() => existsSync(h.file("waiting")));
@@ -103,12 +101,7 @@ test("stop waits for an in-flight credential commit and refuses new work", async
   const h = harness(t);
   const { api } = await h.pair();
   writeFileSync(h.file("slow"), "");
-  const pending = api("connection add", {
-    env: "work",
-    connection: "one",
-    uri: "mongodb://localhost",
-    offline: true,
-  });
+  const pending = api("connection add", { ...offline, connection: "one" });
   await until(() => existsSync(h.file("waiting")));
   const stop = h.ok("server", "stop");
   await until(async () => (await api("overview")).error?.code === "ServerStopping");
@@ -140,16 +133,7 @@ test("socket authentication, framing and an interrupted CLI do not affect the ne
   assert.equal(h.record().token, token);
   if (process.platform === "win32") return;
   const { api } = await h.pair();
-  assert(
-    (
-      await api("connection add", {
-        env: "a",
-        connection: "b",
-        uri: "mongodb://localhost",
-        offline: true,
-      })
-    ).ok
-  );
+  assert((await api("connection add", offline)).ok);
   writeFileSync(h.file("slow"), "");
   const { child, done } = h.start(["databases"]);
   await until(() => existsSync(h.file("waiting")));
@@ -164,12 +148,7 @@ test("an upgrade lets running work finish before it replaces the server", async 
   const { api } = await h.pair();
   const old = h.record();
   writeFileSync(h.file("slow"), "");
-  const work = api("connection add", {
-    env: "work",
-    connection: "db",
-    uri: "mongodb://localhost",
-    offline: true,
-  });
+  const work = api("connection add", offline);
   await until(() => existsSync(h.file("waiting")));
   pretendUpgrade(h);
   const next = h.ok("connection", "list");
@@ -186,12 +165,7 @@ test("an upgrade still runs its command when the old server dies first", async (
   const { api } = await h.pair();
   const old = h.record();
   writeFileSync(h.file("slow"), "");
-  const work = api("connection add", {
-    env: "work",
-    connection: "db",
-    uri: "mongodb://localhost",
-    offline: true,
-  });
+  const work = api("connection add", offline);
   work.catch(() => {});
   await until(() => existsSync(h.file("waiting")));
   pretendUpgrade(h);
@@ -212,16 +186,7 @@ test("the shortest idle timeout still lets a command reach its new server", asyn
 test("stop cancels a blocked database operation and delivers its outcome", async (t) => {
   const h = harness(t);
   const { api } = await h.pair();
-  assert(
-    (
-      await api("connection add", {
-        env: "work",
-        connection: "db",
-        uri: "mongodb://localhost",
-        offline: true,
-      })
-    ).ok
-  );
+  assert((await api("connection add", offline)).ok);
   writeFileSync(h.file("slow"), "");
   const pending = h.error("Cancelled", "databases");
   await until(() => existsSync(h.file("waiting")));

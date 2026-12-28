@@ -1,7 +1,8 @@
 import { EventEmitter, once } from "node:events";
-import { createServer, type Socket } from "node:net";
+import type { Socket } from "node:net";
 import type { TestContext } from "node:test";
 import { BSON, type Document } from "mongodb";
+import { listen } from "./harness.mts";
 
 type Options = {
   databases?: string[];
@@ -36,7 +37,6 @@ function request(frame: Buffer): Document {
 export async function mongod(t: TestContext, options: Options = {}) {
   const commands: Document[] = [];
   const events = new EventEmitter();
-  const sockets = new Set<Socket>();
   const defaults = options.documents ?? [];
   const cursors = new Map<number, Document[]>();
   let nextId = 0;
@@ -132,14 +132,11 @@ export async function mongod(t: TestContext, options: Options = {}) {
       case "killCursors":
         for (const id of killed) cursors.delete(id);
         return { cursorsKilled: killed };
-      case "count":
-        return { n: documents.length };
       case "insert":
         documents.push(...inserted);
         return { n: inserted.length };
       case "update":
         return { n: 1, nModified: 1 };
-      case "ping":
       case "killSessions":
       case "endSessions":
       case "commitTransaction":
@@ -166,11 +163,7 @@ export async function mongod(t: TestContext, options: Options = {}) {
     if (!socket.destroyed) socket.write(Buffer.concat([header, data]));
   }
 
-  const server = createServer((socket) => {
-    socket.unref();
-    sockets.add(socket);
-    socket.on("error", () => socket.destroy());
-    socket.once("close", () => sockets.delete(socket));
+  const port = await listen(t, (socket) => {
     let input = Buffer.alloc(0);
     socket.on("data", (chunk) => {
       input = Buffer.concat([input, chunk]);
@@ -181,18 +174,8 @@ export async function mongod(t: TestContext, options: Options = {}) {
       }
     });
   });
-  // A failed hook skips the ones after it. Do not let that keep the test process running.
-  server.unref();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(async () => {
-    for (const socket of sockets) socket.destroy();
-    await server[Symbol.asyncDispose]();
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") throw Error("No TCP port");
   return {
-    uri: `mongodb://127.0.0.1:${address.port}/?directConnection=true`,
+    uri: `mongodb://127.0.0.1:${port}/?directConnection=true`,
     commands,
     async waitFor(name: string): Promise<Document> {
       return (
