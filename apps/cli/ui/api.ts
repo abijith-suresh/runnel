@@ -11,6 +11,10 @@ const [overview, setOverview] = createSignal<Data<"overview">>();
 
 export { overview, phase };
 export const environments = () => overview()?.environments ?? [];
+export const connectionNames = (env: string) =>
+  environments()
+    .find((e) => e.name === env)
+    ?.connections.map((c) => c.name) ?? [];
 
 // Shared by every tab of this browser. The server forgets it when it stops.
 const KEY = "runnel-session";

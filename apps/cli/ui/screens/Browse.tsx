@@ -20,7 +20,7 @@ import { check, checkFailure, createRead, enter, findConnection, userDatabases }
 import { go, href, type Place } from "../router";
 import { AddButton } from "./Connections";
 
-type Query = Input<"find"> & { limit: number; skip: number };
+type Query = Input<"find"> & { filter: string; limit: number; skip: number };
 /** One page of documents, the query behind it and where the pages before it started. */
 type Result = { query: Query; starts: number[]; found: Data<"find"> };
 type Collection = Required<Place>;
@@ -84,14 +84,13 @@ function CollectionView({ place }: { place: Collection }) {
   const { env, conn: connection, db, collection } = place;
   const result = createRead<Result>();
   const total = createRead<number>();
-  const [tried, setTried] = createSignal(false);
   const at = `${href.browse(place)} ${findConnection(env, connection)?.host}`;
   const text = () => (draft().at === at ? draft() : { at, ...blank });
   const edit = (part: Partial<typeof blank>) => setDraft({ ...text(), ...part });
 
   /** One page of a find; paging repeats the query that produced the page. */
-  async function find(query: Query, starts: number[] = []) {
-    await result.read(async (signal) => {
+  const find = (query: Query, starts: number[] = []) =>
+    result.read(async (signal) => {
       const reply = await call("find", query, signal);
       if (!reply.ok) return reply;
       const { documents, truncated } = reply.data;
@@ -99,10 +98,8 @@ function CollectionView({ place }: { place: Collection }) {
       if (!truncated && (documents.length || !query.skip)) total.set(query.skip + documents.length);
       return { ok: true, data: { query, starts, found: reply.data } };
     });
-  }
   function run() {
     const { filter, sort, limit } = text();
-    setTried(true);
     if (objectProblem(filter) || objectProblem(sort) || limitProblem(limit)) return;
     total.set();
     void find({
@@ -119,8 +116,7 @@ function CollectionView({ place }: { place: Collection }) {
   }
   const count = ({ filter }: Query) =>
     void total.read(async (signal) => {
-      const input = { env, connection, db, collection, ...(filter ? { filter } : {}) };
-      const reply = await call("count", input, signal);
+      const reply = await call("count", { env, connection, db, collection, filter }, signal);
       return reply.ok ? { ok: true, data: reply.data.count } : reply;
     });
   onSettled(run);
@@ -145,7 +141,7 @@ function CollectionView({ place }: { place: Collection }) {
             mono
             value={text().filter}
             onChange={(filter) => edit({ filter })}
-            error={tried() && objectProblem(text().filter)}
+            error={objectProblem(text().filter)}
           />
           <TextField
             class="min-w-0 flex-1"
@@ -153,7 +149,7 @@ function CollectionView({ place }: { place: Collection }) {
             mono
             value={text().sort}
             onChange={(sort) => edit({ sort })}
-            error={tried() && objectProblem(text().sort)}
+            error={objectProblem(text().sort)}
           />
           <TextField
             class="w-24"
@@ -164,7 +160,7 @@ function CollectionView({ place }: { place: Collection }) {
             mono
             value={text().limit}
             onChange={(limit) => edit({ limit })}
-            error={tried() && limitProblem(text().limit)}
+            error={limitProblem(text().limit)}
           />
           {/* As wide as its longest label and level with the fields, under their labels. */}
           <Button

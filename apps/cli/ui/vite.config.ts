@@ -12,7 +12,6 @@ export default defineConfig({
     target: "es2022",
     outDir: fileURLToPath(new URL("../dist/ui", import.meta.url)),
     emptyOutDir: true,
-    sourcemap: false,
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
   },

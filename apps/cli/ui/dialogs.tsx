@@ -1,7 +1,7 @@
 import { Button, Dialog, InlineError, SecretField, TextField, toast } from "@runnel/ui";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { AddDialog } from "./add-connection";
-import { call, environments } from "./api";
+import { call, connectionNames, environments } from "./api";
 import { createChange, forgetChecks, inspectConnectionString, nameProblem } from "./model";
 import { route } from "./router";
 
@@ -17,10 +17,6 @@ export { setDialog };
 const close = () => {
   setDialog(null);
 };
-const connections = (env: string) =>
-  environments()
-    .find((e) => e.name === env)
-    ?.connections.map((c) => c.name) ?? [];
 
 export function Dialogs() {
   createEffect(route, close);
@@ -51,7 +47,7 @@ function RenameDialog({ env, conn }: { env: string; conn?: string }) {
   const [tried, setTried] = createSignal(false);
   const change = createChange();
   const problem = () => {
-    const names = conn ? connections(env) : environments().map((e) => e.name);
+    const names = conn ? connectionNames(env) : environments().map((e) => e.name);
     return nameProblem(
       name(),
       names.filter((taken) => taken !== current)
@@ -101,7 +97,7 @@ function RenameDialog({ env, conn }: { env: string; conn?: string }) {
 }
 
 function RemoveDialog({ env, conn }: { env: string; conn?: string }) {
-  const names = () => connections(env);
+  const names = () => connectionNames(env);
   const change = createChange();
   const remove = async () => {
     const done = await change.run((signal) =>
