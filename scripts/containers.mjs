@@ -1,4 +1,3 @@
-/** What every check against a real database needs from Podman. */
 import { execFile, execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
