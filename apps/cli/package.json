@@ -44,14 +44,14 @@
     "@solidjs/web": "2.0.6",
     "@tailwindcss/vite": "4.3.5",
     "@types/pg": "8.23.1",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "mongodb": "7.10.1",
     "mongodb-connection-string-url": "7.0.3",
     "pg": "8.23.1",
     "postgres-array": "2.0.0",
-    "rolldown": "1.5.1",
+    "rolldown": "1.6.0",
     "solid-js": "2.0.6",
     "tailwindcss": "4.3.5",
-    "vite": "8.4.4"
+    "vite": "8.4.6"
   }
 }
