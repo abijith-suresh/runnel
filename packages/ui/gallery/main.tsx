@@ -1,4 +1,4 @@
-import "./gallery.css";
+import "../src/theme.css";
 import type { JSX } from "@solidjs/web";
 import { render } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
@@ -102,6 +102,19 @@ function Gallery() {
     }
   };
 
+  const ThemeSelector = () => (
+    <SegmentedControl
+      aria-label="Theme"
+      value={theme()}
+      onChange={applyTheme}
+      options={[
+        { value: "system", label: "System" },
+        { value: "light", label: "Light" },
+        { value: "dark", label: "Dark" },
+      ]}
+    />
+  );
+
   const [name, setName] = createSignal("atlas-main");
   const [secret, setSecret] = createSignal("");
   const [env, setEnv] = createSignal<string | null>("work");
@@ -119,18 +132,7 @@ function Gallery() {
         { href: "#", label: "Components", icon: "database", current: true },
         { href: "#tokens", label: "Tokens", icon: "settings" },
       ]}
-      footer={
-        <SegmentedControl
-          aria-label="Theme"
-          value={theme()}
-          onChange={applyTheme}
-          options={[
-            { value: "system", label: "System" },
-            { value: "light", label: "Light" },
-            { value: "dark", label: "Dark" },
-          ]}
-        />
-      }
+      footer={<ThemeSelector />}
     >
       <Page>
         <PageHeader title="UI kit" />
@@ -222,16 +224,7 @@ function Gallery() {
 
           <Section title="Segmented control and switch" id="s-segmented">
             <Row>
-              <SegmentedControl
-                aria-label="Theme"
-                value={theme()}
-                onChange={applyTheme}
-                options={[
-                  { value: "system", label: "System" },
-                  { value: "light", label: "Light" },
-                  { value: "dark", label: "Dark" },
-                ]}
-              />
+              <ThemeSelector />
               <Switch aria-label="Keep history" checked={on()} onChange={setOn} />
             </Row>
           </Section>

@@ -5,7 +5,6 @@ import { cn } from "./cn";
 import { Icon, type IconName } from "./icon";
 import { ListIndicator } from "./list-indicator";
 
-/** The Runnel mark and name. */
 export function Wordmark(props: { href?: string; class?: string }) {
   return (
     <a
